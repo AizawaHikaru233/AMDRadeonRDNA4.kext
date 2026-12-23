@@ -3372,7 +3372,11 @@ bool PvScanout::settled()
 	for (size_t i = 0; i < headCount; i++) {
 		const Head2 *h = heads[i];
 
-		if (h->waitClocks || (h == pvBootHead && !h->connected) || (h->hpdSeen && !h->connected))
+		if (h->waitClocks || (h == pvBootHead && !h->connected))
+			return false;
+
+		// (its EDID read three times by then, hotplugPoll: a monitor in standby that answers none of them is not waited for longer)
+		if (h->hpdSeen && !h->connected && h->hpdSame <= 14)
 			return false;
 	}
 
