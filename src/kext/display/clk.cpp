@@ -400,8 +400,10 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 		logDispclkDivider();
 	}
 	// ODM 2:1 (e.g. 4K@240Hz): Linux DML 2.1 asks for 950 MHz DCFCLK (above the 600 MHz kRaised default).
+	// rdna4-dcfclk: one that covers that stays, 0 leaves the clock alone; a lower one is a minimum too, and is back after the mode.
 	uint32_t dcfAsked = 0;
-	if (odm2 && !dcfclkOdm2Held && !Trial::option("rdna4-dcfclk", dcfAsked)) {
+	const bool dcfSet = Trial::option("rdna4-dcfclk", dcfAsked);
+	if (odm2 && !dcfclkOdm2Held && !(dcfSet && (!dcfAsked || dcfAsked >= 950))) {
 		if (!smu)
 			return false;
 		const uint32_t top = topDpmLevel(kPpclkDcfclk);
