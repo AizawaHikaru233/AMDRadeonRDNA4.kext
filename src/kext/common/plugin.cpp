@@ -1174,7 +1174,7 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 	}
 	// Low only counts while the link is up: a monitor that macOS has put to
 	// sleep may drop the pin, and takes a while to raise it again on waking.
-	h->hpdGone = present || !dev.xp().on ? 0 : h->hpdGone + 1;
+	h->hpdGone = present || !(dev.xp().on || dev.xp().linkLost) ? 0 : h->hpdGone + 1;
 	if (h->waitClocks && clocksSettled(h, dev)) {
 		h->waitClocks = false;
 		if (h == pvBootHead)
@@ -1196,7 +1196,9 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 		// is back.
 		else if (h->connected && h->hpdGone >= (Pipe2::config().dp ? 12u : 6u))
 			head2Unplugged(h);
-		else if (h->hpdBack && present && h->hpdSame == 2) {
+		// A link lost in a mode switch, as the pin dropped just then, is tried again after 3 and 7 s too.
+		else if (present && ((h->hpdBack && h->hpdSame == 2) ||
+		                     (h->connected && dev.xp().linkLost && (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14)))) {
 			h->hpdBack = false;
 			dev.secondLinkBack();
 		}

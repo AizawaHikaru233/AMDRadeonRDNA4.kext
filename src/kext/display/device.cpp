@@ -6366,10 +6366,15 @@ bool RDNA4Device::adoptSinkKind(uint8_t hpd)
 }
 
 void RDNA4Device::secondLinkBack() {
-	if (!xp().lit || !xp().on || !Pipe2::config().dp)
+	if (!xp().lit || !(xp().on || xp().linkLost) || !Pipe2::config().dp)
 		return;
 	uint8_t status[3] {};
-	if (!dpcdRead(xp().aux, 0x202, status, sizeof(status))) {
+	if (xp().linkLost) {
+		runSecondPipePart(Pipe2::Part::Sleep);
+		xp().on = pickSecondLink(xp().target.now.pixelClockKHz) && runSecondPipePart(Pipe2::Part::Wake);
+		xp().linkLost = !xp().on;
+		FBLOG("pipe2: the link lost in a mode switch trained again: %s", xp().on ? "up" : "NOT up");
+	} else if (!dpcdRead(xp().aux, 0x202, status, sizeof(status))) {
 		FBLOG("pipe2: the display's pin is back but its DPCD does not answer on AUX%u: link left alone", xp().aux);
 	} else if (DpTrain::linkUp(status, xp().link.lanes)) {
 		FBLOG("pipe2: the display's pin is back and its link is up (lanes %02x %02x, aligned %u)", status[0],
@@ -6576,6 +6581,8 @@ bool RDNA4Device::runSecondPipePart(Pipe2::Part part, size_t *steps) {
 }
 
 void RDNA4Device::setSecondPipePower(bool on) {
+	if (!on)
+		xp().linkLost = false;   // asleep or gone: the next wake or plug trains it
 	if (!xp().lit || on == xp().on)
 		return;
 	// After a wake's power loss the cold start lights the pipe (coldStartHeads): before it nothing runs (no DMUB, the AUX
@@ -6612,6 +6619,7 @@ void RDNA4Device::setSecondPipePower(bool on) {
 	// turn it on, or the next plug, runs the wake again.
 	xp().on = on && ok;
 	if (xp().on) {
+		xp().linkLost = false;
 		scdcRefresh();
 		diffAfterWake();
 		secondPipeKeepMsaIgnore();
@@ -6797,6 +6805,9 @@ bool RDNA4Device::relinkSecondPipe(uint32_t pixelClockKHz) {
 		runSecondPipePart(Pipe2::Part::Sleep);
 		xp().on = runSecondPipePart(Pipe2::Part::Wake);
 	}
+	if (ok && xp().linkLost)   // (lost in an earlier switch, up with this one)
+		xp().on = true;
+	xp().linkLost = !ok && !xp().on;
 	return ok;
 }
 
