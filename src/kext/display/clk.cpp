@@ -525,7 +525,7 @@ void RDNA4Device::smuStarted()
 
 	logDisplayClocks();
 	uhdClocks = raiseDisplayClocks();
-	uclkKnown = false;   // a firmware started again (after a power loss) has forgotten the hard minimum
+	uclkKnown = uclkHeld = false;   // a firmware started again (after a power loss) has forgotten the hard minimum
 	memoryClockFollowDisplays();
 	hdcpBegin();
 }
@@ -630,6 +630,13 @@ void RDNA4Device::memoryClockFollowDisplaysLocked()
 
 	if (uclkHeld == hold && uclkKnown)
 		return;
+
+	// Nothing held and nothing to let go: no message. A UCLK minimum from the display's mailbox caps the card even at DPM level 0
+	// (97 MHz): a memory-bound load ran at 61 % with it (1083 against 1764 passes/s, card, 2026-12-04).
+	if (!hold && !uclkHeld) {
+		uclkKnown = true;
+		return;
+	}
 
 	uint32_t lowest = 0;   // (DPM level 0's frequency)
 
