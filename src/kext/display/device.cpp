@@ -5775,17 +5775,22 @@ bool RDNA4Device::lightSecondPipe(uint32_t level, IOPhysicalAddress64 surfacePhy
 	t.depth = level == 3 ? Pipe2::Depth::Stream : Pipe2::Depth::Plane;
 	t.sinkScdc = Edid::hdmi2Caps(xp().edid, xp().edidLen).scdc;
 	t.ddcLine = ddcLine;
-	// The lit pipe scans the console from the address in its HUBP; the second
-	// surface lies in the same memory, so the same distance further on.
+	// The second surface lies in the same memory as the console, so the same
+	// distance further on for the display hub.
 	constexpr uint32_t kSurfaceLo = 0x060a, kSurfaceHi = 0x060b;   // HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS(_HIGH)
 	const uint64_t lit = regReadDmu(2, kSurfaceLo + hubpOff()) |
 	                     (static_cast<uint64_t>(regReadDmu(2, kSurfaceHi + hubpOff()) & 0xffff) << 32);
-	if (surfacePhys <= fbPhysBase || lit == 0) {
+	// From the console's own address: after a mode switch the lit pipe may scan the spare larger surface (dpPlaneMc), and a head
+	// plugged in then scanned that far behind its own, an old desktop with stripes (card, 2026-12-20)
+	uint64_t console = 0;
+	if (!consoleMcAddress(console))
+		console = lit;
+	if (surfacePhys <= fbPhysBase || console == 0) {
 		FBLOG("pipe2: not lit: no scanout address (console 0x%llx at 0x%llx, surface 0x%llx)", fbPhysBase,
-		      lit, surfacePhys);
+		      console, surfacePhys);
 		return false;
 	}
-	t.surface = lit + (surfacePhys - fbPhysBase);
+	t.surface = console + (surfacePhys - fbPhysBase);
 
 	// The plane needs its share of the DET buffer; what the lit pipes hold is
 	// theirs (taking it back means reprogramming them), an idle pipe's is
