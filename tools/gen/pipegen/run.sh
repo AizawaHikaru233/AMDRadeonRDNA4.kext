@@ -210,6 +210,10 @@ if [ $# -eq 0 ]; then
 		# DisplayPort): no scrambling, the link trained for it at run time
 		table pipe2_linux_p${p}_dp1_uhd.inc   dplink a 0 0  $p 0 0 1  3840 48 32 80  2160 3 5 54  533250 1 0 0
 		table pipe2_linux_p${p}_dp2_uhd.inc   dplink a 0 0  $p 1 1 2  3840 48 32 80  2160 3 5 54  533250 1 0 0
+		# and for a DisplayPort sink whose native mode is 2560x1440 (the AOC Q27G4ZR, rdna4-qhd2): lit at its native
+		# 2560x1440@60 (241.7 MHz, CVT-RB), with its own timings above 60 Hz as mode rows (modes-q27g4zr.txt)
+		MODES_MORE=modes-q27g4zr.txt table pipe2_linux_p${p}_dp1_qhd.inc   dplink a 0 0  $p 0 0 1  2560 48 32 80  1440 3 5 33  241700 1 1 0
+		MODES_MORE=modes-q27g4zr.txt table pipe2_linux_p${p}_dp2_qhd.inc   dplink a 0 0  $p 1 1 2  2560 48 32 80  1440 3 5 33  241700 1 1 0
 	done
 	# Pipe 0 itself on the first DisplayPort connector, at the timing the GOP lights the boot display with: what
 	# lights it again after the display hardware was started from nothing (src/kext/display/dcninit.cpp, rdna4-dcninit).

@@ -2496,8 +2496,11 @@ static int testPipe2Table() {
 			const ModeSet::DpDto now { (r.get(1, 0x006f) >> (1 + 5 * c.pipe)) & 0xf, r.get(1, 0x0081 + 4 * c.pipe),
 			                           r.get(1, 0x0082 + 4 * c.pipe) };
 			mt.dp = true;
-			mt.dpMaxKHz = DpTrain::bandwidthKbps(DpTrain::Link { 4, DpTrain::kHbr2 }) / 24;   // as the device, on this link
-			mt.vidM = ModeSet::dpVidM(to.pixelClockKHz, DpTrain::symbolClockKHz(DpTrain::kHbr2));
+			// HBR2 x4 carries 720 MHz at 8 bpc; a faster mode (the AOC Q27G4ZR's 2560x1440@200/240) is a link retrained to the
+			// sink's HBR3 x4 (1080 MHz).
+			const uint8_t rate = to.pixelClockKHz > 720000 ? DpTrain::kHbr3 : DpTrain::kHbr2;
+			mt.dpMaxKHz = DpTrain::bandwidthKbps(DpTrain::Link { 4, rate }) / 24;   // as the device, on this link
+			mt.vidM = ModeSet::dpVidM(to.pixelClockKHz, DpTrain::symbolClockKHz(rate));
 			if (!ModeSet::scaleDpDto(now, from.pixelClockKHz, to.pixelClockKHz, mt.dto))
 				return check(false, "pipe2: no DP DTO for %u kHz from %u + %u / %u", to.pixelClockKHz, now.integer,
 				             now.phase, now.modulo);
@@ -3572,10 +3575,169 @@ static int testN48N() {
 }
 
 // Every table, in turn the one in use; the first is in use again afterwards.
+// --- rdna4-qhd2: the second monitor path for an AOC Q27G4ZR-like sink (2560x1440, DisplayID with 75..240 Hz in blocks 2 and 3).
+// The fixture is made here (no serial number, no real product data): base block with the native 2560x1440@60 DTD, an empty CTA
+// block, and two DisplayID extensions with Type I detailed timings as the card read them from the monitor. The blankings are the Q27G4ZR's
+// real ones (EDID, 8 bpc): 144 Hz h 106 (8, 32), v 103 (25, 8); 75 Hz h 106, v 41; 120/100 Hz h 160, v 85/70.
+namespace {
+
+struct QhdTiming {
+	uint32_t khz;
+	uint16_t hBlank, hFront, hSync;
+	uint16_t vBlank, vFront, vSync;
+	uint32_t hz;   // whole Hz it is offered as
+};
+
+constexpr QhdTiming kQhd60 = { 241700, 160, 48, 32, 41, 3, 5, 60 };
+constexpr QhdTiming kQhdBlock2[] = {   // 240, 200, 165
+	{ 992260, 160, 48, 32, 80, 3, 5, 240 }, { 816540, 160, 48, 32, 61, 3, 5, 200 }, { 660280, 106, 8, 32, 61, 3, 5, 165 },
+};
+constexpr QhdTiming kQhdBlock3[] = {   // 144, 120, 100, 75
+	{ 592370, 106, 8, 32, 103, 25, 8, 144 }, { 497760, 160, 48, 32, 85, 3, 5, 120 }, { 410720, 160, 48, 32, 70, 3, 5, 100 },
+	{ 296130, 106, 8, 32, 41, 3, 5, 75 },
+};
+
+void putDisplayIdBlock(uint8_t *b, const QhdTiming *t, size_t n) {
+	memset(b, 0, 128);
+	b[0] = 0x70;   // DisplayID extension
+	b[1] = 0x13;   // version 1.3
+	b[2] = static_cast<uint8_t>(3 + 20 * n);   // payload: one Type I detailed timing data block
+	b[5] = 0x03;   // data block: Type I detailed timings
+	b[7] = static_cast<uint8_t>(20 * n);
+	for (size_t i = 0; i < n; i++) {
+		uint8_t *d = b + 8 + 20 * i;
+		const uint32_t clk = t[i].khz / 10 - 1;
+		auto put = [&](size_t o, uint32_t v) { d[o] = v & 0xff; d[o + 1] = static_cast<uint8_t>(v >> 8); };
+
+		d[0] = clk & 0xff; d[1] = clk >> 8 & 0xff; d[2] = clk >> 16 & 0xff;
+		d[3] = i == 0 && t == kQhdBlock2 ? 0x80 : 0;
+		put(4, 2560 - 1);
+		put(6, t[i].hBlank - 1);
+		put(8, (t[i].hFront - 1) | 0x8000);   // +hsync
+		put(10, t[i].hSync - 1);
+		put(12, 1440 - 1);
+		put(14, t[i].vBlank - 1);
+		put(16, t[i].vFront - 1);             // -vsync
+		put(18, t[i].vSync - 1);
+	}
+	uint8_t sum = 0;
+	for (size_t i = 0; i < 127; i++)
+		sum = static_cast<uint8_t>(sum + b[i]);
+	b[127] = static_cast<uint8_t>(0x100 - sum);
+}
+
+void buildQhdEdid(uint8_t out[512]) {
+	memset(out, 0, 512);
+	static const uint8_t hdr[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
+	memcpy(out, hdr, 8);
+	out[8] = 0x05; out[9] = 0xe3;   // manufacturer code only; no product, no serial number
+	out[18] = 1; out[19] = 4;
+	out[20] = 0xa5;   // digital, 8 bpc, DisplayPort
+	out[21] = 60; out[22] = 34;
+	// native DTD
+	uint8_t *d = out + 54;
+	const QhdTiming &t = kQhd60;
+	d[0] = (t.khz / 10) & 0xff; d[1] = (t.khz / 10) >> 8;
+	d[2] = 2560 & 0xff; d[3] = t.hBlank & 0xff; d[4] = static_cast<uint8_t>((2560 >> 8) << 4 | t.hBlank >> 8);
+	d[5] = 1440 & 0xff; d[6] = t.vBlank & 0xff; d[7] = static_cast<uint8_t>((1440 >> 8) << 4 | t.vBlank >> 8);
+	d[8] = t.hFront; d[9] = t.hSync; d[10] = static_cast<uint8_t>(t.vFront << 4 | t.vSync);
+	d[11] = 0; d[12] = 597 & 0xff; d[13] = 336 & 0xff; d[14] = static_cast<uint8_t>((597 >> 8) << 4 | 336 >> 8);
+	d[17] = 0x1a;   // digital separate sync, +hsync, -vsync
+	// range limits: 48-240 Hz, 30-300 kHz, 1000 MHz
+	uint8_t *r = out + 72;
+	r[3] = 0xfd; r[5] = 48; r[6] = 240; r[7] = 30; r[8] = 255; r[9] = 100;
+	out[126] = 3;
+	uint8_t sum = 0;
+	for (size_t i = 0; i < 127; i++)
+		sum = static_cast<uint8_t>(sum + out[i]);
+	out[127] = static_cast<uint8_t>(0x100 - sum);
+	// block 1: CTA, no data blocks, no DTDs
+	out[128] = 0x02; out[129] = 3; out[130] = 4;
+	sum = 0;
+	for (size_t i = 128; i < 255; i++)
+		sum = static_cast<uint8_t>(sum + out[i]);
+	out[255] = static_cast<uint8_t>(0x100 - sum);
+	putDisplayIdBlock(out + 256, kQhdBlock2, 3);
+	putDisplayIdBlock(out + 384, kQhdBlock3, 4);
+}
+
+}   // namespace
+
+static int testQhdSecond() {
+	int failures = 0;
+	static uint8_t edid[512];
+	static Modes::Mode m[Modes::MaxModes];
+
+	buildQhdEdid(edid);
+	failures += check(Edid::blockChecksumOk(edid) && Edid::blockChecksumOk(edid + 128) && Edid::blockChecksumOk(edid + 256) &&
+	                  Edid::blockChecksumOk(edid + 384), "qhd2: fixture checksums");
+
+	// The two-block EDID the second pipe read before: only the DTD's 60 Hz.
+	size_t n = Modes::build(edid, 256, Modes::Limits {}, m, Modes::MaxModes);
+	size_t qhd = 0;
+	for (size_t i = 0; i < n; i++)
+		qhd += m[i].t.hActive == 2560 && m[i].t.vActive == 1440;
+	failures += check(qhd == 1 && m[0].native && m[0].t.pixelClockKHz == 241700, "qhd2: 256 bytes give only 2560x1440@60 (%zu)", qhd);
+
+	// All four blocks: every refresh the monitor lists, from the DisplayID blocks.
+	n = Modes::build(edid, 512, Modes::Limits {}, m, Modes::MaxModes);
+	uint32_t seen = 0;
+	auto offered = [&](const QhdTiming &t) {
+		for (size_t i = 0; i < n; i++)
+			if (m[i].t.hActive == 2560 && m[i].t.vActive == 1440 && (m[i].refreshMilliHz + 500) / 1000 == t.hz &&
+			    m[i].t.pixelClockKHz == t.khz && m[i].t.hBlank == t.hBlank && m[i].t.vBlank == t.vBlank &&
+			    m[i].source == Modes::SourceDisplayId)
+				return true;
+		return false;
+	};
+	for (const QhdTiming &t : kQhdBlock2)
+		seen += offered(t);
+	for (const QhdTiming &t : kQhdBlock3)
+		seen += offered(t);
+	failures += check(seen == 7, "qhd2: 512 bytes offer the 7 DisplayID refreshes (%u)", seen);
+
+	// The cap of rdna4-qhd2=1 (650 MHz): 144 Hz stays, 165 Hz and above go.
+	n = Modes::build(edid, 512, Modes::Limits { 2560, 1440, 650000 }, m, Modes::MaxModes);
+	uint32_t top = 0;
+	for (size_t i = 0; i < n; i++)
+		if (m[i].t.hActive == 2560 && m[i].t.pixelClockKHz > top)
+			top = m[i].t.pixelClockKHz;
+	failures += check(top == 592370, "qhd2: the 650 MHz cap leaves 144 Hz as the fastest (%u kHz)", top);
+
+	// Every timing of the monitor is a known mode of each QHD table (modeRow: pixel clock and totals).
+	for (size_t i = 0; i < Pipe2::configCount(); i++) {
+		const Pipe2::Config &c = Pipe2::configAt(i);
+
+		if (!Pipe2::isQhd(c))
+			continue;
+		failures += check(c.dp && !c.y420 && !Pipe2::isUhd(c) && Pipe2::hasQhdTable(c.hpd, c.pipe) && c.pipe >= 1 &&
+		                  Pipe2::use(c.hpd, false, c.pipe, false, false, true) && Pipe2::isQhd(Pipe2::config()) &&
+		                  Pipe2::config().pipe == c.pipe && Pipe2::use(c.hpd, false, c.pipe) && !Pipe2::isQhd(Pipe2::config()),
+		                  "qhd2: table of HPD%u pipe %u is picked only with qhd", c.hpd, c.pipe);
+		Pipe2::use(c.hpd, false, c.pipe, false, false, true);
+		// two QHD pipes side by side must fit the DET (detShare: the plan's segments, else what is left down to 6)
+		failures += check(c.detSegments * 2 <= Pipe2::kDetSegmentsTotal, "qhd2: HPD%u pipe %u: DET %u segments, two do not fit in %u",
+		                  c.hpd, c.pipe, c.detSegments, Pipe2::kDetSegmentsTotal);
+		for (const QhdTiming &t : kQhdBlock2) {
+			Edid::DetailedTiming dt {};
+			dt.pixelClockKHz = t.khz; dt.hActive = 2560; dt.hBlank = t.hBlank; dt.hSyncOffset = t.hFront; dt.hSyncWidth = t.hSync;
+			dt.vActive = 1440; dt.vBlank = t.vBlank; dt.vSyncOffset = t.vFront; dt.vSyncWidth = t.vSync;
+			failures += check(Pipe2::modeKnown(dt), "qhd2: HPD%u pipe %u: 2560x1440@%u (%u kHz) is no known mode", c.hpd, c.pipe, t.hz, t.khz);
+		}
+		for (const QhdTiming &t : kQhdBlock3) {
+			Edid::DetailedTiming dt {};
+			dt.pixelClockKHz = t.khz; dt.hActive = 2560; dt.hBlank = t.hBlank; dt.hSyncOffset = t.hFront; dt.hSyncWidth = t.hSync;
+			dt.vActive = 1440; dt.vBlank = t.vBlank; dt.vSyncOffset = t.vFront; dt.vSyncWidth = t.vSync;
+			failures += check(Pipe2::modeKnown(dt), "qhd2: HPD%u pipe %u: 2560x1440@%u (%u kHz) is no known mode", c.hpd, c.pipe, t.hz, t.khz);
+		}
+	}
+	return failures;
+}
+
 static int testPipe2() {
 	int failures = 0;
 	const uint8_t first = Pipe2::config().hpd;
-	failures += check(Pipe2::configCount() == 43 && !Pipe2::use(5) && !Pipe2::use(3, false, 4) &&
+	failures += check(Pipe2::configCount() == 49 && !Pipe2::use(5) && !Pipe2::use(3, false, 4) &&
 	                  Pipe2::config().hpd == first,
 	                  "pipe2: %zu tables, the one in use is for HPD%u", Pipe2::configCount(), Pipe2::config().hpd);
 	// A DisplayPort connector has its DisplayPort table and an HDMI one (a passive DP++ adapter); an HDMI
@@ -3625,7 +3787,7 @@ static int testPipe2() {
 
 	for (size_t i = 0; i < Pipe2::configCount(); i++) {
 		const Pipe2::Config &c = Pipe2::configAt(i);
-		failures += check(Pipe2::use(c.hpd, !c.dp, c.pipe, Pipe2::isUhd(c), c.y420) && Pipe2::config().hpd == c.hpd &&
+		failures += check(Pipe2::use(c.hpd, !c.dp, c.pipe, Pipe2::isUhd(c), c.y420, Pipe2::isQhd(c)) && Pipe2::config().hpd == c.hpd &&
 		                  Pipe2::config().dp == c.dp && Pipe2::config().pipe == c.pipe &&
 		                  Pipe2::config().timing.pixelClockKHz == c.timing.pixelClockKHz,
 		                  "pipe2: no %s table for HPD%u on pipe %u", c.dp ? "DisplayPort" : "HDMI", c.hpd, c.pipe);
@@ -8084,6 +8246,7 @@ int main(int argc, char **argv) {
 
 	failures += testEdidParser();
 	failures += testModes();
+	failures += testQhdSecond();
 	failures += testPipeDiscovery();
 	failures += testDmubPayloads();
 	failures += testNdrv();

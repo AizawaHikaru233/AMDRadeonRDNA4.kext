@@ -219,6 +219,27 @@ namespace P3Hpd2Uhd {
 #include "pipe2_linux_p3_dp2_uhd.inc"
 }
 
+// The DisplayPort connectors lit at 2560x1440@60 for a QHD DisplayPort sink (an AOC Q27G4ZR, rdna4-qhd2), for each pipe.
+// Made by tools/gen/pipegen/run.sh (tools/gen/pipegen/modes-q27g4zr.txt).
+namespace P1Hpd1Qhd {
+#include "pipe2_linux_p1_dp1_qhd.inc"
+}
+namespace P1Hpd2Qhd {
+#include "pipe2_linux_p1_dp2_qhd.inc"
+}
+namespace P2Hpd1Qhd {
+#include "pipe2_linux_p2_dp1_qhd.inc"
+}
+namespace P2Hpd2Qhd {
+#include "pipe2_linux_p2_dp2_qhd.inc"
+}
+namespace P3Hpd1Qhd {
+#include "pipe2_linux_p3_dp1_qhd.inc"
+}
+namespace P3Hpd2Qhd {
+#include "pipe2_linux_p3_dp2_qhd.inc"
+}
+
 struct Table {
 	const Config               &config;
 	const Gen                  *gen;        // the plan
@@ -302,6 +323,18 @@ constexpr Table kTables[] = {
 	      countOf(P3Hpd1Uhd::kAux)),
 	table(P3Hpd2Uhd::kConfig, P3Hpd2Uhd::kGen, P3Hpd2Uhd::kModeRegs, P3Hpd2Uhd::kModeTimings, P3Hpd2Uhd::kModeValues, P3Hpd2Uhd::kAux,
 	      countOf(P3Hpd2Uhd::kAux)),
+	table(P1Hpd1Qhd::kConfig, P1Hpd1Qhd::kGen, P1Hpd1Qhd::kModeRegs, P1Hpd1Qhd::kModeTimings, P1Hpd1Qhd::kModeValues, P1Hpd1Qhd::kAux,
+	      countOf(P1Hpd1Qhd::kAux)),
+	table(P1Hpd2Qhd::kConfig, P1Hpd2Qhd::kGen, P1Hpd2Qhd::kModeRegs, P1Hpd2Qhd::kModeTimings, P1Hpd2Qhd::kModeValues, P1Hpd2Qhd::kAux,
+	      countOf(P1Hpd2Qhd::kAux)),
+	table(P2Hpd1Qhd::kConfig, P2Hpd1Qhd::kGen, P2Hpd1Qhd::kModeRegs, P2Hpd1Qhd::kModeTimings, P2Hpd1Qhd::kModeValues, P2Hpd1Qhd::kAux,
+	      countOf(P2Hpd1Qhd::kAux)),
+	table(P2Hpd2Qhd::kConfig, P2Hpd2Qhd::kGen, P2Hpd2Qhd::kModeRegs, P2Hpd2Qhd::kModeTimings, P2Hpd2Qhd::kModeValues, P2Hpd2Qhd::kAux,
+	      countOf(P2Hpd2Qhd::kAux)),
+	table(P3Hpd1Qhd::kConfig, P3Hpd1Qhd::kGen, P3Hpd1Qhd::kModeRegs, P3Hpd1Qhd::kModeTimings, P3Hpd1Qhd::kModeValues, P3Hpd1Qhd::kAux,
+	      countOf(P3Hpd1Qhd::kAux)),
+	table(P3Hpd2Qhd::kConfig, P3Hpd2Qhd::kGen, P3Hpd2Qhd::kModeRegs, P3Hpd2Qhd::kModeTimings, P3Hpd2Qhd::kModeValues, P3Hpd2Qhd::kAux,
+	      countOf(P3Hpd2Qhd::kAux)),
 	table(P1Hpd1TmdsY420::kConfig, P1Hpd1TmdsY420::kGen, P1Hpd1TmdsY420::kModeRegs, P1Hpd1TmdsY420::kModeTimings, P1Hpd1TmdsY420::kModeValues, P1Hpd1TmdsY420::kEncoding),
 	table(P1Hpd2TmdsY420::kConfig, P1Hpd2TmdsY420::kGen, P1Hpd2TmdsY420::kModeRegs, P1Hpd2TmdsY420::kModeTimings, P1Hpd2TmdsY420::kModeValues, P1Hpd2TmdsY420::kEncoding),
 	table(P2Hpd1TmdsY420::kConfig, P2Hpd1TmdsY420::kGen, P2Hpd1TmdsY420::kModeRegs, P2Hpd1TmdsY420::kModeTimings, P2Hpd1TmdsY420::kModeValues, P2Hpd1TmdsY420::kEncoding),
@@ -495,11 +528,12 @@ const Config &config() { return cur->config; }
 size_t configCount() { return kTableCount; }
 const Config &configAt(size_t i) { return kTables[i].config; }
 
-bool use(uint8_t hpd, bool tmds, uint8_t pipe, bool uhd, bool y420) {
+bool use(uint8_t hpd, bool tmds, uint8_t pipe, bool uhd, bool y420, bool qhd) {
 	const Table *fallback = nullptr;
 
 	for (const Table &t : kTables) {
-		if (t.config.hpd != hpd || t.config.pipe != pipe || isUhd(t.config) != uhd || t.config.y420 != y420)
+		if (t.config.hpd != hpd || t.config.pipe != pipe || isUhd(t.config) != uhd || isQhd(t.config) != qhd ||
+		    t.config.y420 != y420)
 			continue;
 
 		if (t.config.dp != tmds) {
@@ -536,6 +570,17 @@ void useDsc(int variant) {
 }
 
 bool isUhd(const Config &c) { return c.timing.hActive >= kUhdWidth; }
+
+bool isQhd(const Config &c) { return c.dp && c.timing.hActive == kQhdWidth && c.timing.vActive == kQhdHeight; }
+
+bool hasQhdTable(uint8_t hpd, uint8_t pipe) {
+	for (const Table &t : kTables) {
+		if (t.config.hpd == hpd && t.config.pipe == pipe && isQhd(t.config))
+			return true;
+	}
+
+	return false;
+}
 
 bool hasUhdTable(uint8_t hpd) {
 	for (const Table &t : kTables) {
