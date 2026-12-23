@@ -19637,7 +19637,21 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 // Tier 2 and Metal3: MoltenVK then writes its descriptor sets' argument buffers itself (gpuAddress, gpuResourceID), no encoder (which we lack)
 - (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier2; }
 // Mac2 as well, as every Metal 2 Mac GPU answers: ANGLE (Chrome's and WebKit's WebGL) has no Metal renderer without it
-- (BOOL)supportsFamily:(MTLGPUFamily)family { return family == 2001 || family == 2002 || family == 3001 || family == 3002 || family == MTLGPUFamilyMetal3; }   // Mac1, Mac2, Common1, Common2
+// RDNA4_APPLE_FAMILY=N: the Apple families 1 to N as well, for a program that only computes: llama.cpp and whisper.cpp take their simdgroup
+// matrix kernels from Apple7 alone. Not by default: a program that draws then picks tile shaders and imageblocks, which we lack. Anything
+// but a number from 1 to 10 changes nothing.
+- (BOOL)supportsFamily:(MTLGPUFamily)family
+{
+	static const NSInteger apple = [] {
+		const char *const env = getenv("RDNA4_APPLE_FAMILY");
+		char *end = nullptr;
+		const long n = env ? strtol(env, &end, 10) : 0;
+		return n >= 1 && n <= 10 && !*end ? n : 0;
+	}();
+	if (family >= MTLGPUFamilyApple1 && family < MTLGPUFamilyApple1 + apple)
+		return YES;
+	return family == 2001 || family == 2002 || family == 3001 || family == 3002 || family == MTLGPUFamilyMetal3;   // Mac1, Mac2, Common1, Common2
+}
 - (uint64_t)dedicatedMemorySize { return 1073741824ull; }
 - (uint64_t)deviceLinearReadOnlyTextureAlignmentBytes { return 256ull; }
 - (uint64_t)deviceLinearTextureAlignmentBytes { return 256ull; }
