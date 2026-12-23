@@ -3316,7 +3316,7 @@ bool RDNA4Device::init(IOPCIDevice *pci, IOService *ownerService) {
 	if (!extraLock)
 		extraLock = IORecursiveLockAlloc();
 	if (!memoryLock)
-		memoryLock = IOLockAlloc();
+		memoryLock = IORecursiveLockAlloc();
 	if (!auxLock)
 		auxLock = IOLockAlloc();
 	if (!hdcpLock)
@@ -3503,7 +3503,7 @@ RDNA4Device::~RDNA4Device() {
 		extraLock = nullptr;
 	}
 	if (memoryLock) {
-		IOLockFree(memoryLock);
+		IORecursiveLockFree(memoryLock);
 		memoryLock = nullptr;
 	}
 	if (onDieDisc) {

@@ -251,7 +251,15 @@ public:
 	volatile bool uhdClocks { false };   // set by smuStarted, on the compute thread
 	// memoryClockFollowDisplays runs on the compute thread (smuStarted) and the display's: two at once interleaved their
 	// SMU messages, and one's level query got the other's answer (card, 2026-12-06)
-	IOLock *memoryLock { nullptr };
+	// Recursive: everything the display asks the SMU for holds it, the DISPCLK of a mode switch as well as smuStarted
+	IORecursiveLock *memoryLock { nullptr };
+	struct SmuHold {
+		IORecursiveLock *lock;
+		explicit SmuHold(RDNA4Device &dev) : lock(dev.memoryLock) { if (lock) IORecursiveLockLock(lock); }
+		~SmuHold() { if (lock) IORecursiveLockUnlock(lock); }
+		SmuHold(const SmuHold &) = delete;
+		SmuHold &operator=(const SmuHold &) = delete;
+	};
 	bool uclkHeld { false }, uclkKnown { false };   // memoryClockFollowDisplays: what UCLK's hard minimum is now
 	bool pstateAllowed { false }, pstateKnown { false };   // memoryPstateFollowDisplays: what DCHUBBUB's arbiter is set to
 	bool pipe2DpAllowed { false };

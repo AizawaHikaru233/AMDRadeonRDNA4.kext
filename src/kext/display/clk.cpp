@@ -384,6 +384,7 @@ uint32_t RDNA4Device::dispclkForKHz(uint32_t pixelKHz) const
 
 bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 {
+	SmuHold hold(*this);
 	const uint32_t perPipeKHz = odm2 ? (pixelKHz + 1) / 2 : pixelKHz;
 	const uint32_t target = dispclkTargetKHz(), need = dispclkForKHz(perPipeKHz);
 
@@ -420,6 +421,7 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
  */
 void RDNA4Device::lowerDispclk()
 {
+	SmuHold hold(*this);
 	const uint32_t target = dispclkTargetKHz();
 
 	if (!smu || !target || dispclkHeldKHz <= target || !liveTimingValid)
@@ -439,6 +441,8 @@ void RDNA4Device::lowerDispclk()
 
 void RDNA4Device::releaseOdm2Dcfclk()
 {
+	SmuHold hold(*this);
+
 	if (!dcfclkOdm2Held || !smu)
 		return;
 	uint32_t mhz = 0;
@@ -504,6 +508,8 @@ void RDNA4Device::logDisplayClocks()
  */
 void RDNA4Device::smuStarted()
 {
+	SmuHold hold(*this);
+
 	smu = smuFind();
 	if (!smu)
 		return;
@@ -563,14 +569,10 @@ bool RDNA4Device::litBlankTooShort() const
 
 void RDNA4Device::memoryClockFollowDisplays()
 {
-	if (memoryLock)
-		IOLockLock(memoryLock);
+	SmuHold hold(*this);
 
 	memoryClockFollowDisplaysLocked();
 	memoryPstateFollowDisplays();
-
-	if (memoryLock)
-		IOLockUnlock(memoryLock);
 }
 
 /*
