@@ -207,6 +207,28 @@ uint32_t vstartupLines(const Edid::DetailedTiming &to) {
 	return lines > 0x3ff ? 0x3ff : lines;
 }
 
+bool dpStreamDown(const Target &t, Plan &out) {
+	out.count = 0;
+	out.ncmds = 0;
+	if (t.opp >= 4 || t.dig >= 4)
+		return false;
+	Builder b { out };
+	const uint32_t opp = t.opp * kOppStride;
+	const uint32_t dig = t.dig * kDigStride;
+	b.write(kDpgColourRCr + opp, t.y420 ? 0x7d007d00 : 0, "dpg colour r");
+	b.write(kDpgColourGY + opp, t.y420 ? 0x10001000 : 0, "dpg colour g");
+	b.write(kDpgColourBCb + opp, t.y420 ? 0x7d007d00 : 0, "dpg colour b");
+	b.write(kDpgDimensions + opp, dpgDims(t.from.hActive, t.from.vActive), "dpg dimensions (old)");
+	b.write(kDpgOffsetSegment + opp, 0, "dpg offset segment");
+	b.update(kDpgControl + opp, 0x71, (kDpgModeBars << 4) | 1, "dpg blank");
+	b.update(kDpVidStreamCntl + dig, 0x300, 0x200, "dp stream off at the next vblank");
+	b.update(kDpVidStreamCntl + dig, 0x1, 0, "dp video stream off");
+	b.waitClear(kDpVidStreamCntl + dig, 1u << 16, 100200, "dp stream idle", true);
+	b.update(kDpSteerFifo + dig, 0x2, 0x2, "dp steer fifo reset");
+	b.delay(60 * kMs, "idle pattern");
+	return !b.full;
+}
+
 bool build(const Target &t, Plan &out, const char **why) {
 	const char *dummy;
 	const char *&err = why ? *why : dummy;

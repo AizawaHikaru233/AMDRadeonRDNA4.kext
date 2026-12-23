@@ -53,6 +53,9 @@ size_t fecReadySteps(uint8_t link, bool ready, ModeSet::Step *out);
 // and _map_to_link). test/atomdump.cpp finds each step in the generated
 // DisplayPort tables' wake part.
 size_t streamSteps(uint8_t dig, uint8_t link, ModeSet::Step *out);
+// The opposite, as Linux has it after the transmitter went off (link_set_dpms_off): for a link that is to change its rate. Five
+// steps, each one of Linux's sleep part.
+size_t streamOffSteps(uint8_t dig, uint8_t link, ModeSet::Step *out);
 
 // The transmitter of `link`, whose connector's hot-plug pin is `hpd`
 // (counting from 1). The symbol clock goes in units of 10 kHz.
@@ -63,6 +66,10 @@ void buildEnable(Dmub::Cmd cmd, uint8_t link, uint8_t hpd, const DpTrain::Link &
 void buildDrive(Dmub::Cmd cmd, uint8_t link, uint8_t hpd, uint8_t connectorObjId, const DpTrain::Link &l,
                 uint8_t swing, uint8_t preEmphasis);
 void buildDisable(Dmub::Cmd cmd, uint8_t link, uint8_t hpd, uint8_t connectorObjId);
+// Whether DMUB's TransmitterDisable may be sent for link encoder `link`. On a link other than 0 it stopped the whole
+// card a fraction of a second after it ran (card, 2026-11-15, link 1: every register 0xffffffff, then a hard hang;
+// see pipe2.cpp's 'O' step): the register steps of the link going off run, the DMUB command does not.
+constexpr bool transmitterDisableSafe(uint8_t link) { return link == 0; }
 
 // 128b/132b HPO DP link encoder (dcn31_hpo_dp_link_encoder.c / dcn32_hpo_dp_link_encoder.c).
 // `hpoInst` is the HPO DP link encoder instance (0..1; stride 0xd4 dwords in DMU seg 2).

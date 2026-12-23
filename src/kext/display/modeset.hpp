@@ -135,6 +135,12 @@ struct Target {
 	uint64_t    surface;
 };
 
+// The running DisplayPort stream taken down for the link under it to be retrained (the first part of build(), the same
+// steps in the same order: dce110_blank_stream): the pattern generator black at the old size, the stream stopped at once,
+// waited idle, the steer FIFO reset, and the idle pattern given its 60 ms. Uses t.opp, t.dig, t.from, t.y420. The link
+// itself (sink to D3, transmitter off, training) is the caller's. False if the plan does not fit.
+bool dpStreamDown(const Target &t, Plan &out);
+
 // The first DP_VID_M (against a DP_VID_N of 0x8000) of a stream on a link with
 // this symbol clock, before the hardware measures it, and the four
 // DP_MSA_TIMING_PARAM words of a timing (enc401_stream_encoder_dp_unblank,
