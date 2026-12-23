@@ -501,6 +501,7 @@ private:
 	// The sink's DPCD over native AUX, any length (16 bytes a transfer).
 	bool dpcdRead(uint8_t aux, uint32_t address, uint8_t *data, size_t len);
 	bool dpcdWrite(uint8_t aux, uint32_t address, const uint8_t *data, size_t len);
+	bool wakeDpSink(uint8_t aux, const char *why);   // SET_POWER D0 to a sink that may be asleep
 	bool i2cTransfer(uint8_t line, uint8_t addr, const uint8_t *wr, size_t wlen, uint8_t *rd, size_t rlen);
 	bool scdcConfigure(uint8_t line, uint8_t tmdsConfig);
 	bool scdcConfigureWait(uint8_t line, uint8_t tmdsConfig);

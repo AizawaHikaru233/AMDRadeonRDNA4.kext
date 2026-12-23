@@ -1184,9 +1184,11 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 	}
 	if (hotplugLevel >= 2) {
 		// A second of high, and again after 3 and 7 s if the display's EDID
-		// was not there yet; three seconds of low.
+		// was not there yet, and for a monitor in standby after 15 s, 30 s, 1
+		// and 2 min; three seconds of low.
 		if (!h->connected && !h->waitClocks && present &&
-		    (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14))
+		    (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14 || h->hpdSame == 30 || h->hpdSame == 60 ||
+		     h->hpdSame == 120 || h->hpdSame == 240))
 			head2Plugged(h, hpd);
 		// Six seconds on DisplayPort: the test monitor drops its pin for up to
 		// 3.7 s on waking from display sleep (card, 2026-10-06). A shorter

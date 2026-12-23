@@ -1327,6 +1327,22 @@ void RDNA4Device::hdcpStop(uint8_t aux) {
 	h1 = h2 = 0;
 }
 
+// A DisplayPort monitor in standby keeps its pin high and can leave its AUX channel silent until it is told to power up: DPCD
+// SET_POWER (0x600) = D0, the first ones maybe lost to its waking. Five tries, 20 ms apart, without dpcdWrite's log lines.
+bool RDNA4Device::wakeDpSink(uint8_t aux, const char *why) {
+	const uint8_t d0 = 1;
+	for (unsigned t = 1; t <= 5; t++) {
+		const int rc = auxTransaction(aux, kActDpWrite, 0x600, &d0, 1, nullptr, 0, nullptr);
+		IOSleep(20);
+		if (rc == kReplyAck) {
+			FBLOG("wake: AUX%u acknowledged SET_POWER D0 (%s, try %u)", aux, why, t);
+			return true;
+		}
+	}
+	FBLOG("wake: AUX%u silent to SET_POWER D0 (%s)", aux, why);
+	return false;
+}
+
 void RDNA4Device::probeEDID() {
 	// Default-on since the AUX path was verified on hardware (2026-07-11);
 	// "rdna4-noedid=1" opts out if a sink misbehaves.
@@ -1404,6 +1420,20 @@ void RDNA4Device::probeEDID() {
 				viaAux = false;
 				bus = "DDC";
 				setDpDual(rec.hpdPin, true);
+			}
+		}
+
+		// Silent on both with its pin high: a DisplayPort monitor in standby. Told to power up and asked again, for 3 s, or 5 s
+		// once it has acknowledged: one found only by a later hot plug misses its paravirtual display port (numbered once).
+		if (!got && viaAux && rec.hasHpd && hpdHigh(rec.hpdPin)) {
+			bool woke = wakeDpSink(inst, "boot");
+			for (unsigned t = 1; t <= (woke ? 25u : 15u) && !got; t++) {
+				if (t == 6 || t == 11)
+					woke = wakeDpSink(inst, "boot") || woke;
+				IOSleep(200);
+				got = readEDID(inst, edid, sizeof(edid), 0);
+				if (got)
+					FBLOG("edid: connector %zu (AUX%u): answered after %u ms", i, inst, t * 200);
 			}
 		}
 
@@ -6471,7 +6501,15 @@ bool RDNA4Device::readSecondEdid(uint8_t hpd) {
 		              : readEDIDI2C(ddcLine, to, 128, start);
 	};
 
+	// Told to power up first, whether it answers or not, as amdgpu does before it reads a sink's capabilities: a monitor asleep after
+	// its link went off answered its EDID, and the training that followed failed (card, 2026-12-23).
+	const bool woke = viaAux && wakeDpSink(ddcLine, "hot plug");
 	bool got = read(edid, 0);
+
+	for (unsigned t = 0; woke && !got && t < 10; t++) {
+		IOSleep(200);
+		got = read(edid, 0);
+	}
 
 	// Another kind of sink than before on this connector: the other bus.
 	if (!got && dpConnector) {
