@@ -325,6 +325,7 @@ public:
 	// DISPCLK raised for a mode (clk.cpp): what it needs, and up to what the kext raises it.
 	static constexpr uint32_t kDispclkCeilingKHz = 1400000;
 	uint32_t dispclkHeldKHz { 0 };
+	uint32_t dispclkPendingKHz { 0 };   // the pixel clock an extra pipe is being switched to: lowerDispclk keeps what it needs
 	uint32_t dispclkForKHz(uint32_t pixelKHz) const;
 	bool raiseDispclkFor(uint32_t pixelKHz, bool odm2 = false);
 	void lowerDispclk();

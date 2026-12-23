@@ -418,8 +418,8 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 /*
  * After a mode switch: DISPCLK and DPPCLK down to what the lit pipes need now, the boot pipe's mode and each lit extra
  * pipe's, never under dispclkTargetKHz. Every pipe's DPP DTO is 0xff/0xff (the tables' dccg401_update_dpp_dto): it runs
- * at DPPCLK itself, so a lower one that still covers its mode is safe. The extra pipes never raise it; this keeps what
- * their modes need too. A refused lowering leaves a clock higher, so `held` is still a floor.
+ * at DPPCLK itself, so a lower one that still covers its mode is safe. What the extra pipes' modes need is kept too, also
+ * one being switched to. A refused lowering leaves a clock higher, so `held` is still a floor.
  */
 void RDNA4Device::lowerDispclk()
 {
@@ -432,6 +432,7 @@ void RDNA4Device::lowerDispclk()
 	for (const ExtraPipe &e : extra)
 		if (e.lit)
 			need = max(need, dispclkForKHz(e.target.now.pixelClockKHz));
+	need = max(need, dispclkForKHz(dispclkPendingKHz));
 	if (need >= dispclkHeldKHz)
 		return;
 	KLOG("DISPCLK: %u kHz held, %u kHz is enough for the lit modes now", dispclkHeldKHz, need);
