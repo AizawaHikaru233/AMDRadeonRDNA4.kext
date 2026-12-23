@@ -396,13 +396,13 @@ constexpr uint32_t kDualDcfclkKHz = 1400000;   // pixel clocks of all pipes abov
 
 /*
  * Whether all lit pipes together, the switched one at `pixelKHz` (the selected extra pipe, else the boot pipe), need ODM 2:1's DCFCLK:
- * for two 2560x1440 at 200 or 240 Hz (1.6 to 2 GHz of pixels) DML asks for the same. Only with rdna4-linkup.
+ * for two 2560x1440 at 200 or 240 Hz (1.6 to 2 GHz of pixels) DML asks for the same. Only with rdna4-linkup or rdna4-qhd2.
  */
 bool RDNA4Device::dualNeedsDcfclk(uint32_t pixelKHz, bool extraPipe)
 {
 	uint64_t totalKHz = pixelKHz;
 
-	if (!linkUpLevel())
+	if (!linkUpLevel() && !qhd2Level())
 		return false;
 	if (extraPipe && liveTimingValid && !bootReleased)
 		totalKHz += liveTiming.pixelClockKHz;

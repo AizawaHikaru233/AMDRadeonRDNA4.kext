@@ -78,8 +78,10 @@ public:
 	// The second-pipe functions below act on the selected one (selectExtra).
 	struct ExtraPipe {
 		uint8_t       pipe { 1 };          // OTG = HUBP = DPP = MPCC = OPP instance, 1 to 3
-		uint8_t       edid[256] {};        // base block plus one extension
-		size_t        edidLen { 0 };       // 0: no sink
+		// Base block, the first extension and with rdna4-qhd2 blocks 2 and 3 (E-DDC segment 1, where a DisplayID extension keeps a
+		// monitor's fast timings). Always used with edidLen.
+		uint8_t       edid[512] {};
+		size_t        edidLen { 0 };       // 0: no sink; 128, 256, 384 or 512
 		uint8_t       hpd { 0 };           // the HPD pin of the connector it is on
 		Pipe2::Target target {};           // .now: the timing the pipe runs
 		uint16_t      connectorObjId { 0 };
@@ -88,6 +90,7 @@ public:
 		bool          linkLost { false };   // on for macOS, but its link failed (relinkSecondPipe): trained when the pin is back
 		bool          moveOwed { false };  // secondPipeTo: the move to the connector in use has not completed
 		bool          uhd { false };       // its table lights it at 3840x2160 (Pipe2::isUhd)
+		bool          qhd { false };       // its table lights it at 2560x1440 over DisplayPort (Pipe2::isQhd, rdna4-qhd2)
 		bool          hdmi { false };      // its table is for an HDMI stream (on a DisplayPort connector: DP++)
 		bool          y420 { false };      // ... in YCbCr 4:2:0 (Pipe2::Config::y420)
 		bool          moveToPlan { false };   // the move owed goes to the table's own timing (adoptSinkKind)
@@ -234,6 +237,12 @@ public:
 	bool usePlanFor(uint8_t hpd);
 	bool dpSinkTakes(const Edid::DetailedTiming &t) const;
 	bool sinkTakesUhd(uint8_t hpd, bool *y420 = nullptr) const;
+	// rdna4-qhd2 (off without it): a DisplayPort sink whose native timing is 2560x1440 is lit from its connector's QHD table instead of
+	// the 1080p one, and its EDID read in four blocks. 1 = modes up to what the held DISPCLK covers, 2 = up to 720 MHz, 3 = up to
+	// what the sink's link carries (two pixels a cycle).
+	static uint32_t qhd2Level();
+	bool sinkTakesQhd(uint8_t hpd) const;
+	uint8_t lateSinkHpd { 0 };   // probeEDID: a sink on this pin answered only after retries: its first link is trained again
 	bool adoptSinkKind(uint8_t hpd);
 	bool secondPipeY420(const Edid::DetailedTiming &t) const;
 	// DET buffer shares when a pipe is lit (lightSecondPipe).

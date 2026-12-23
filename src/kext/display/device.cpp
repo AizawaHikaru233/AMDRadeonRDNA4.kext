@@ -675,8 +675,20 @@ bool RDNA4Device::readEDID(uint8_t inst, uint8_t *edid, size_t count,
 
 	// Blocks past the first two: the E-DDC segment pointer first (I2C 0x30), as Linux's drm_do_probe_ddc_edid
 	// writes it; only for a segment above 0, which some sinks refuse.
-	if (segment && auxTransaction(inst, kActI2CWriteMot, kDdcSegment, &segment, 1, nullptr, 0, &rb) != kReplyAck)
-		return false;
+	if (segment) {
+		bool segOk = false;
+		for (uint8_t t = 0; t < kAuxRetry && !segOk; t++) {
+			const int rc = auxTransaction(inst, kActI2CWriteMot, kDdcSegment, &segment, 1, nullptr, 0, &rb);
+			if (rc == kReplyAck)
+				segOk = true;
+			else if (rc == kReplyAuxDefer || rc == kReplyI2CDefer)
+				IODelay(500);   // a sink that is busy asks again (as the offset write below does)
+			else
+				return false;   // NACK or no reply
+		}
+		if (!segOk)
+			return false;
+	}
 
 	// Point the sink's read pointer at `start` with an I2C write. MOT keeps
 	// the I2C START asserted across the reads that follow.
@@ -1432,8 +1444,11 @@ void RDNA4Device::probeEDID() {
 					woke = wakeDpSink(inst, "boot") || woke;
 				IOSleep(200);
 				got = readEDID(inst, edid, sizeof(edid), 0);
-				if (got)
+				if (got) {
 					FBLOG("edid: connector %zu (AUX%u): answered after %u ms", i, inst, t * 200);
+					if (qhd2Level())   // (its link is trained once more after lighting, lightSecondPipe)
+						lateSinkHpd = rec.hpdPin;
+				}
 			}
 		}
 
@@ -1519,8 +1534,24 @@ void RDNA4Device::probeEDID() {
 				readSecondDpSink(inst);
 			// The extension says whether the sink has SCDC (Edid::hdmi2Caps).
 			if (edid[126] > 0 && (viaAux ? readEDID(inst, xp().edid + 128, 128, 128)
-			                             : readEDIDI2C(inst, xp().edid + 128, 128, 128)))
+			                             : readEDIDI2C(inst, xp().edid + 128, 128, 128))) {
 				xp().edidLen = 256;
+				// rdna4-qhd2: blocks 2 and 3 as well (E-DDC segment 1), as readSecondEdid reads them at a hot plug: the
+				// DisplayID extension with a monitor's 165, 200 and 240 Hz timings is there. A block that does not read, or
+				// whose checksum is wrong, ends the list (block indices stay contiguous).
+				if (viaAux && qhd2Level()) {
+					memset(xp().edid + 256, 0, sizeof(xp().edid) - 256);
+					for (uint8_t b = 2; b <= edid[126] && b < sizeof(xp().edid) / 128; b++) {
+						uint8_t *block = xp().edid + b * 128;
+						if (!readEDID(inst, block, 128, static_cast<uint8_t>((b & 1) * 128), static_cast<uint8_t>(b / 2)) ||
+						    !Edid::blockChecksumOk(block)) {
+							memset(block, 0, 128);
+							break;
+						}
+						xp().edidLen = (b + 1u) * 128;
+					}
+				}
+			}
 		}
 	}
 	selectExtra(0);
@@ -1533,7 +1564,15 @@ void RDNA4Device::probeEDID() {
 		FBLOG("edid: no EDID on the lit pipe's connector (HPD%u): taking the sink on HPD%u for the boot display",
 		      pipe.hpd, xp().hpd);
 		memcpy(edidData, xp().edid, sizeof(edidData));
-		edidLen = xp().edidLen;
+		edidLen = xp().edidLen < sizeof(edidData) ? xp().edidLen : sizeof(edidData);   // edidData holds two blocks
+		// blocks 2 and 3 (rdna4-qhd2) go where readMoreEdidBlocks keeps them for the boot display
+		edidMoreLen = 0;
+		if (xp().edidLen > sizeof(edidData)) {
+			edidMoreLen = xp().edidLen - sizeof(edidData);
+			if (edidMoreLen > sizeof(edidMore))
+				edidMoreLen = sizeof(edidMore);
+			memcpy(edidMore, xp().edid + sizeof(edidData), edidMoreLen);
+		}
 		xp().edidLen = 0;
 		xp().hpd = 0;
 		xp().sink = {};
@@ -5741,7 +5780,7 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 			return kIOReturnIOError;
 		}
 		// (leaving ODM 2:1 let go of its DCFCLK, which two fast pipes need as well)
-		const bool held = toDsc || !linkUpLevel() || raiseDispclkFor(m.t.pixelClockKHz);
+		const bool held = toDsc || (!linkUpLevel() && !qhd2Level()) || raiseDispclkFor(m.t.pixelClockKHz);
 		if (!held)
 			FBLOG("modes: switch to id %u: DCFCLK for it not held", m.id);
 		if (toDsc || Edid::sameTiming(m.t, liveTiming)) {   // (it runs already)
@@ -5862,11 +5901,11 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		return kIOReturnUnsupported;
 	}
 	// The plane's DET segments for the mode next to the other pipes and the compressed buffer: the buffer shrinks to what the mode
-	// needs (rdna4-linkup: 10 to 13 segments at 144 to 240 Hz next to a second display's), and a mode with no share
+	// needs (rdna4-linkup / rdna4-qhd2: 10 to 13 segments at 144 to 240 Hz next to a second display's), and a mode with no share
 	// left is refused before anything is stopped (clampDet to 0 would write DCHUBBUB_DET0_CTRL = 0, an underflow at once).
 	if (back.used && known) {
 		const Pipe2::Config &dc = Pipe2::config();
-		if (linkUpLevel()) {
+		if (linkUpLevel() || qhd2Level()) {
 			freeIdleDet(dc);
 			uint32_t othersDet = 0;
 			for (uint32_t i = 0; i < 4; i++)
@@ -5874,8 +5913,8 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 					othersDet += regReadDmu(dc.detSeg, dc.detCtrl[i]) & 0x1f;
 			(void)shrinkCompbuf(dc, othersDet, Pipe2::modeDetSegments(m.t));
 		}
-		// Refused only with rdna4-linkup; without it the switch runs as before.
-		if (linkUpLevel() && !secondPipeDet(m.t)) {
+		// Refused only with rdna4-linkup / rdna4-qhd2; without them the switch runs as before.
+		if ((linkUpLevel() || qhd2Level()) && !secondPipeDet(m.t)) {
 			FBLOG("modes: switch to id %u refused: no DET segments for %u kHz next to the other pipes", m.id, m.t.pixelClockKHz);
 			return kIOReturnUnsupported;
 		}
@@ -5884,7 +5923,7 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 	// once): a switch to a mode with none is refused above, so this is the way back to the running one, with the table's value.
 	auto clampPlane = [&](size_t count, const Edid::DetailedTiming &to) {
 		const uint32_t det = secondPipeDet(to);
-		if (det || !linkUpLevel())
+		if (det || !(linkUpLevel() || qhd2Level()))
 			clampDet(modeRegs, count, det);
 	};
 	auto aim = [&](const Edid::DetailedTiming &from, const Edid::DetailedTiming &to) {
@@ -6284,6 +6323,13 @@ bool RDNA4Device::lightSecondPipe(uint32_t level, IOPhysicalAddress64 surfacePhy
 		FBLOG("pipe2: not lit: no DisplayPort sink with a link for the mode on AUX%u", ddcLine);
 		return false;
 	}
+	// DISPCLK/DPPCLK for the table's pixel clock, as a boot display's mode switch raises them (a no-op while
+	// what the kext holds covers it).
+	if ((linkUpLevel() || qhd2Level() >= 2) && !raiseDispclkFor(c.timing.pixelClockKHz, false, true)) {
+		FBLOG("pipe2: not lit: DISPCLK %u kHz for %u kHz not held (held %u)", dispclkForKHz(c.timing.pixelClockKHz),
+		      c.timing.pixelClockKHz, dispclkHeldKHz);
+		return false;
+	}
 
 	Pipe2::Target t {};
 	t.litHubp = pipe.hubp;
@@ -6374,6 +6420,17 @@ bool RDNA4Device::lightSecondPipe(uint32_t level, IOPhysicalAddress64 surfacePhy
 		if (ok) {
 			logUnderflow("pipe2: after lighting");
 			snapAfterLight(*plan);
+		}
+		// A monitor that answered its EDID only after retries (waking up after the restart) confirmed the first training but
+		// showed black, the cursor too, until a later link training (card, 2026-12-09: a switch to 165 Hz brought the
+		// picture). Its link trained once more, a moment after it was lit.
+		if (ok && c.dp && lateSinkHpd && lateSinkHpd == c.hpd) {
+			lateSinkHpd = 0;
+			IOSleep(2000);
+			FBLOG("pipe2: the sink on HPD%u answered late at boot: its link trained again", c.hpd);
+			runSecondPipePart(Pipe2::Part::Sleep);
+			xp().on = pickSecondLink(c.timing.pixelClockKHz) && runSecondPipePart(Pipe2::Part::Wake);
+			secondPipeKeepMsaIgnore();
 		}
 		// With the stream lit, what the plane would still change.
 		t.depth = Pipe2::Depth::Plane;
@@ -6635,7 +6692,7 @@ void RDNA4Device::selectExtra(size_t slot) {
 void RDNA4Device::useSlotTable() {
 	// Its connector's table, or until it has a sink its pipe's first.
 	const ExtraPipe &x = xp();
-	if (!x.hpd || !Pipe2::use(x.hpd, x.lit ? x.hdmi : dpDual(x.hpd), x.pipe, x.uhd, x.y420))
+	if (!x.hpd || !Pipe2::use(x.hpd, x.lit ? x.hdmi : dpDual(x.hpd), x.pipe, x.uhd, x.y420, x.qhd))
 		Pipe2::use(3, false, x.pipe);
 }
 
@@ -6650,6 +6707,73 @@ static const Pipe2::Config *uhdConfigFor(uint8_t hpd, bool dp, bool y420 = false
 	}
 
 	return nullptr;
+}
+
+/* The 2560x1440 table of the connector on that pin for that pipe, or nullptr. */
+static const Pipe2::Config *qhdConfigFor(uint8_t hpd, uint8_t pipe)
+{
+	for (size_t i = 0; i < Pipe2::configCount(); i++) {
+		const Pipe2::Config &c = Pipe2::configAt(i);
+
+		if (c.hpd == hpd && c.pipe == pipe && c.dp && !c.y420 && Pipe2::isQhd(c))
+			return &c;
+	}
+
+	return nullptr;
+}
+
+uint32_t RDNA4Device::qhd2Level()
+{
+	uint32_t v = 0;
+
+	return Trial::option("rdna4-qhd2", v) ? v : 0;
+}
+
+/*
+ * Whether the pipe's sink, on that pin, is a DisplayPort monitor whose native timing is 2560x1440 and which its
+ * connector's QHD table (for this pipe) can light on a link it trains. Only with rdna4-qhd2, and only for a sink that
+ * does not take 3840x2160 (the caller asks sinkTakesUhd first).
+ */
+bool RDNA4Device::sinkTakesQhd(uint8_t hpd) const
+{
+	if (!qhd2Level() || !Pipe2::hasDpTable(hpd) || dpDual(hpd))
+		return false;
+
+	const Pipe2::Config *c = qhdConfigFor(hpd, xp().pipe);
+
+	if (!c)
+		return false;
+
+	Edid::DetailedTiming pref {};
+
+	if (!Edid::preferredTiming(xp().edid, xp().edidLen, pref) || pref.hActive != Pipe2::kQhdWidth ||
+	    pref.vActive != Pipe2::kQhdHeight)
+		return false;
+
+	// The table lights the pipe at its own timing (2560x1440@60); the sink must train a link for that. A sink whose
+	// preferred timing is a faster one (240 Hz as the DTD) is lit at the table's and switched afterwards.
+	DpTrain::Link link {};
+
+	if (!xp().sink.maxRate || !DpTrain::pickLink(xp().sink, c->timing.pixelClockKHz, 24, link))
+		return false;
+
+	// ... and the head starts in exactly that timing (head2BuildTable): a 2560x1440 monitor whose own 60 Hz timing is another
+	// (CVT-RB with -vsync, a different clock) would leave the head without a start mode, black; it takes the 1080p table.
+	auto *list = static_cast<Modes::Mode *>(IOMalloc(sizeof(Modes::Mode) * Modes::MaxModes));
+	if (!list)
+		return false;
+	Modes::Limits lim {};
+	lim.maxHActive = c->timing.hActive;
+	lim.maxVActive = c->timing.vActive;
+	const size_t n = Modes::build(xp().edid, xp().edidLen, lim, list, Modes::MaxModes);
+	bool listed = false;
+	for (size_t i = 0; i < n && !listed; i++)
+		listed = Edid::sameTiming(list[i].t, c->timing);
+	IOFree(list, sizeof(Modes::Mode) * Modes::MaxModes);
+	if (!listed)
+		FBLOG("pipe2: HPD%u: the monitor's EDID has no 2560x1440 timing of the QHD table's (%u kHz): not lit from it", hpd,
+		      c->timing.pixelClockKHz);
+	return listed;
 }
 
 /*
@@ -6801,12 +6925,16 @@ bool RDNA4Device::usePlanFor(uint8_t hpd) {
 	bool y420 = xp().y420;
 	const bool uhd = xp().lit ? xp().uhd : uhdClocks && sinkTakesUhd(hpd, &y420);
 	const bool hdmi = xp().lit ? xp().hdmi : dpDual(hpd);
-	if (!Pipe2::use(hpd, hdmi, xp().pipe, uhd, y420))
+	// A QHD DisplayPort monitor (rdna4-qhd2) takes its connector's 2560x1440 table in place of the 1080p one; a lit pipe keeps its.
+	// Not for a pipe that moves between connectors (only HDMI streams move) or without the table: then as before.
+	const bool qhd = xp().lit ? xp().qhd : !uhd && !hdmi && sinkTakesQhd(hpd);
+	if (!Pipe2::use(hpd, hdmi, xp().pipe, uhd, y420, qhd))
 		return false;
 	if (Pipe2::config().dp && !pipe2DpAllowed) {
-		Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420);
+		Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420, Pipe2::isQhd(was));
 		return false;
 	}
+	xp().qhd = qhd;
 	xp().uhd = uhd;
 	xp().y420 = Pipe2::config().y420;
 	xp().hdmi = !Pipe2::config().dp;
@@ -6827,6 +6955,7 @@ bool RDNA4Device::adoptSinkKind(uint8_t hpd)
 	const bool hdmi = dpDual(hpd);
 	bool y420 = false;
 	const bool uhd = uhdClocks && sinkTakesUhd(hpd, &y420);
+	const bool qhd = !uhd && !hdmi && sinkTakesQhd(hpd);
 
 	if (!xp().lit || hpd != was.hpd || !Pipe2::hasDpTable(hpd) || hdmi == xp().hdmi)
 		return false;
@@ -6836,14 +6965,15 @@ bool RDNA4Device::adoptSinkKind(uint8_t hpd)
 		xp().on = false;
 	}
 
-	if (!Pipe2::use(hpd, hdmi, xp().pipe, uhd, y420) || (Pipe2::config().dp && !pipe2DpAllowed)) {
-		Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420);
+	if (!Pipe2::use(hpd, hdmi, xp().pipe, uhd, y420, qhd) || (Pipe2::config().dp && !pipe2DpAllowed)) {
+		Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420, Pipe2::isQhd(was));
 		FBLOG("pipe2: HPD%u has another kind of sink, and no table for it: the pipe stays off", hpd);
 		return false;
 	}
 
 	xp().hdmi = hdmi;
 	xp().uhd = uhd;
+	xp().qhd = qhd;
 	xp().y420 = Pipe2::config().y420;
 	xp().moveOwed = true;
 	xp().moveToPlan = true;
@@ -6927,16 +7057,16 @@ bool RDNA4Device::secondPipeTo(uint8_t hpd) {
 		if (!ok) {
 			FBLOG("pipe2: not moved from HPD%u to HPD%u: only between connectors with an HDMI "
 			      "stream the boot display does not use", was.hpd, hpd);
-			Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420);
+			Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420, Pipe2::isQhd(was));
 			return false;
 		}
 		FBLOG("pipe2: moving from HPD%u (DIG%u, link %u) to HPD%u (DIG%u, link %u) at %ux%u, %u kHz", was.hpd,
 		      was.dig, was.link, to.hpd, to.dig, to.link, xp().target.now.hActive, xp().target.now.vActive,
 		      xp().target.now.pixelClockKHz);
 		if (xp().on) {   // the old link down first, by its own table
-			Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420);
+			Pipe2::use(was.hpd, !was.dp, xp().pipe, Pipe2::isUhd(was), was.y420, Pipe2::isQhd(was));
 			runSecondPipePart(Pipe2::Part::Sleep);
-			Pipe2::use(hpd, !to.dp, xp().pipe, Pipe2::isUhd(to), to.y420);
+			Pipe2::use(hpd, !to.dp, xp().pipe, Pipe2::isUhd(to), to.y420, Pipe2::isQhd(to));
 			xp().on = false;
 		}
 		xp().target.encoderObjId = path.encoderObjId;
@@ -6977,7 +7107,7 @@ bool RDNA4Device::secondPipeTo(uint8_t hpd) {
 bool RDNA4Device::readSecondEdid(uint8_t hpd) {
 	AtomBios::DisplayPath path {};
 	uint8_t ddcLine = 0;
-	uint8_t edid[256] {};
+	uint8_t edid[512] {};   // up to four blocks (rdna4-qhd2); the others read two
 	static const uint8_t sig[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
 	if (!pathForHpd(hpd, path, &ddcLine))
 		return false;
@@ -7032,9 +7162,25 @@ bool RDNA4Device::readSecondEdid(uint8_t hpd) {
 		return false;
 	// The extension says whether the sink has SCDC and carries more modes.
 	const bool ext = edid[126] > 0 && read(edid + 128, 128);
-	xp().edidLen = ext ? 256 : 128;
+	size_t len = ext ? 256 : 128;
+	// rdna4-qhd2: blocks 2 and 3 as well, from E-DDC segment 1 as readMoreEdidBlocks reads them for the boot display (a
+	// monitor's DisplayID extension, with its 200 and 240 Hz timings, is there). AUX only; a block that does not read, or
+	// whose checksum is wrong, ends the list (block indices must stay contiguous, Translator::init), and one the base block
+	// does not announce is not asked for.
+	if (ext && viaAux && qhd2Level())
+		for (uint8_t b = 2; b <= edid[126] && b < sizeof(edid) / 128; b++) {
+			uint8_t *block = edid + b * 128;
+
+			if (!readEDID(ddcLine, block, 128, static_cast<uint8_t>((b & 1) * 128), static_cast<uint8_t>(b / 2)) ||
+			    !Edid::blockChecksumOk(block))
+				break;
+
+			len = (b + 1u) * 128;
+		}
+	xp().edidLen = len;
 	xp().hpd = hpd;
-	memcpy(xp().edid, edid, sizeof(edid));
+	memset(xp().edid, 0, sizeof(xp().edid));   // no stale tail of a longer EDID of another monitor
+	memcpy(xp().edid, edid, len);
 	xp().target.sinkScdc = Edid::hdmi2Caps(xp().edid, xp().edidLen).scdc;   // it may be another monitor
 	return true;
 }
@@ -7202,6 +7348,21 @@ Modes::Limits RDNA4Device::secondPipeModeLimits() const {
 	if (adaptorKHz && adaptorKHz < lim.maxPixelClockKHz)
 		lim.maxPixelClockKHz = adaptorKHz;
 
+	// A QHD table's pipe (rdna4-qhd2): level 1 up to what the default DISPCLK of 650 MHz covers (2560x1440@144), also where
+	// rdna4-linkup holds it higher; 2 up to one pixel a clock (720 MHz, needs raiseDispclkFor); 3 above it as well, at two
+	// pixels a clock (the DIG and DP FIFO steps of the generated tables).
+	if (Pipe2::isQhd(Pipe2::config())) {
+		const uint32_t level = qhd2Level();
+		// Level 1: DISPCLK less raiseDispclkFor's margin (dispclkForKHz adds 4%).
+		// Without a DISPCLK target (rdna4-dispclk=0) nothing is raised at any level: the firmware's 300 MHz.
+		const uint32_t target = dispclkTargetKHz();
+		const uint32_t cap = !target ? 300000 : level >= 3 ? lim.maxPixelClockKHz : level == 2 ? 720000 :
+		                     min(target, 650000u) - min(target, 650000u) / 25;
+
+		if (cap && cap < lim.maxPixelClockKHz)
+			lim.maxPixelClockKHz = cap;
+	}
+
 	return lim;
 }
 
@@ -7297,6 +7458,9 @@ bool RDNA4Device::relinkSecondPipe(uint32_t pixelClockKHz) {
 	if (ok && xp().linkLost)   // (lost in an earlier switch, up with this one)
 		xp().on = true;
 	xp().linkLost = !ok && !xp().on;
+	// The training wrote DPCD 0x107 afresh: variable refresh's ignore-MSA bit is set again (on the link that runs now).
+	if (xp().on)
+		secondPipeKeepMsaIgnore();
 	return ok;
 }
 
@@ -7517,6 +7681,17 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 	const Pipe2::Config &c = Pipe2::config();
 	const uint32_t otgOffset = c.pipe * Pipe::Reg::kOtgStride;
 	const char *why = "";
+	// The DET share first: the compressed buffer gives up what the mode's segments need next to the other pipes' (before
+	// secondPipeModeOk counts the segments left).
+	if (linkUpLevel() || qhd2Level()) {
+		const Pipe2::Config &dc = Pipe2::config();
+		freeIdleDet(dc);
+		uint32_t othersDet = 0;
+		for (uint32_t i = 0; i < 4; i++)
+			if (i != dc.pipe)
+				othersDet += regReadDmu(dc.detSeg, dc.detCtrl[i]) & 0x1f;
+		(void)shrinkCompbuf(dc, othersDet, Pipe2::modeDetSegments(m.t));
+	}
 	if (!secondPipeModeOk(m.t, &why)) {
 		FBLOG("pipe2: switch to id %u refused: %s", m.id, why);
 		return kIOReturnUnsupported;
@@ -7564,7 +7739,8 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 		t.y420 = secondPipeY420(to);
 		t.nextra = Pipe2::encodingSteps(t.y420, work->extra, Pipe2::kMaxModeSteps);
 		t.nextra += Pipe2::modeSteps(to, work->extra + t.nextra, Pipe2::kMaxModeSteps - t.nextra);
-		clampDet(work->extra, t.nextra, secondPipeDet(to));
+		if (const uint32_t det = secondPipeDet(to))
+			clampDet(work->extra, t.nextra, det);
 		if (!ModeSet::build(t, *plan, &why))
 			return false;
 		why = "a step failed";
@@ -7584,6 +7760,9 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 		IOFree(work, sizeof(Work));
 		return kIOReturnUnsupported;
 	}
+	// UCLK held before the pipe runs the faster mode (memoryClockFollowDisplays below only follows once it runs).
+	if (xp().qhd)
+		memoryClockFollowDisplays(&m.t, true);
 	FBLOG("pipe2: switching to id %u %ux%u@%u.%03u (%u kHz), request timing %s", m.id, m.t.hActive, m.t.vActive,
 	      m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
 	      Pipe2::modeKnown(m.t) ? "for this mode" : "of the lit mode");
@@ -7611,6 +7790,8 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 		memoryClockFollowDisplays();   // (a 4K-class mode holds the memory clock)
 		logUnderflow("pipe2: after the switch");
 		diffAfterWake();
+	} else if (xp().qhd) {
+		memoryClockFollowDisplays();   // (the hold asked for above follows what runs)
 	}
 
 	return ok ? kIOReturnSuccess : kIOReturnIOError;
