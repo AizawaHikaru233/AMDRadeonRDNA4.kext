@@ -2593,6 +2593,9 @@ void RDNA4Device::displayPowerNote(bool on, const char *path, const char *result
 
 // The memory clock is held for a fast mode's picture only: let go once the stream is off, held again before it is back.
 void RDNA4Device::setDisplayPower(bool on) {
+	// auxLock covers one AUX transfer; a link training is many, and nothing of this may come between them: a mode switch
+	// (applyModeRaw, retraining the link) and this hold ExtraHold.
+	ExtraHold hold(*this);
 	if (on && !coldStartPending) {   // (after a power loss coldStart does it, with the SMU up)
 		bootStream = true;
 		memoryClockFollowDisplays();
@@ -2605,6 +2608,7 @@ void RDNA4Device::setDisplayPower(bool on) {
 }
 
 void RDNA4Device::switchDisplayPower(bool on) {
+	ExtraHold hold(*this);   // (bootInputRestart calls it directly)
 	if (bootReleased) {   // its connector is a head's now (releaseBootPipe)
 		displayPowerNote(on, "request", "ignored: the boot pipe is released");
 		return;
@@ -2732,6 +2736,32 @@ void RDNA4Device::switchDisplayPower(bool on) {
 			if (!dpcdRead(sinkAuxInst, 0x202, st, sizeof(st)) || !DpTrain::linkUp(st, 4)) {
 				FBLOG("power: DP 2.1 UHBR link dropped in D3 (%02x %02x %02x): relighting", st[0], st[1], st[2]);
 				(void)relightBootPipe(true, &liveTiming);
+			}
+		}
+		// rdna4-linkup: a link trained up (HBR3) may not have survived the sink's D3 (or the sink came back on a lower rate): it is
+		// trained again at the rate the stream runs on, and the stream started over it.
+		if (linkUpLevel() && !coldStartPending && !uhbrLit && !dscLit && !odm2Lit && sinkAuxValid && bootDpLinkKnown && pipe.link == 0 &&
+		    pipe.signal == Pipe::Signal::DpSst && liveTimingValid) {
+			// A link that was never trained up is the firmware's, which the sink keeps through D3 as before: only a link the
+			// kext trained up (larger than the firmware's) is looked at. The sink needs a moment to lock after D3 (a read
+			// at once finds it unaligned): up to 100 ms in 10 ms steps, retrained only if it is still not as trained.
+			// (rdna4-linkup=2 trains a degraded link up before the mode table records bootDpLinkKHzFirmware: the GOP's own counts)
+			const uint32_t gopKHz = bootDpLinkKHzGop ? bootDpLinkKHzGop : bootDpLinkKHzFirmware;
+			const bool trainedUp = DpTrain::bandwidthKbps(bootDpLink) / 24 > gopKHz;
+			uint8_t set[2] {}, st[3] {};
+			bool answered = false, asTrained = false;
+			for (unsigned i = 0; trainedUp && i <= 10 && !asTrained; i++) {
+				if (i)
+					IOSleep(10);
+				answered = dpcdRead(sinkAuxInst, 0x100, set, sizeof(set)) && dpcdRead(sinkAuxInst, 0x202, st, sizeof(st));
+				asTrained = answered && set[0] == bootDpLink.rate && (set[1] & 0x1f) == bootDpLink.lanes &&
+				            DpTrain::linkUp(st, bootDpLink.lanes);
+			}
+			if (trainedUp && !asTrained) {
+				FBLOG("power: DP link not as trained after D3 (%s: rate 0x%02x lanes 0x%02x, status %02x %02x %02x; wanted %u "
+				      "lane(s) at 0x%02x): training again", answered ? "read" : "unreadable", set[0], set[1], st[0], st[1], st[2],
+				      bootDpLink.lanes, bootDpLink.rate);
+				(void)retrainBootLink("display wake");
 			}
 		}
 		FBLOG("power: display on (sink D0 %s, stream 0x%08x -> 0x%08x)",
@@ -3470,6 +3500,9 @@ bool RDNA4Device::init(IOPCIDevice *pci, IOService *ownerService) {
 	if (PE_parse_boot_argn("rdna4-dptrain", &dpTrainLevel, sizeof(dpTrainLevel)) && dpTrainLevel)
 		noteBootDpLink();
 
+	// rdna4-linkup=2: a degraded link of the firmware's trained up first, the mode table is built from the link that results.
+	upgradeDegradedBootLink();
+
 	// Needs the boot timing (discoverPipe) and the sink's EDID (probeEDID).
 	buildModeTable();
 
@@ -3626,6 +3659,15 @@ void RDNA4Device::buildModeTable() {
 		const DpTrain::Link link = bootDpLink;
 		const bool known = bootDpLinkKnown;
 		bootDpLinkKHz = known ? DpTrain::bandwidthKbps(link) / 24 : 0;
+		// rdna4-linkup: what the sink's largest link carries at 8 bpc is offered too, as a mode switch trains it up (the
+		// firmware's link is kept for what it carries; modes above it are only listed when a table of Linux's is known, below).
+		bootDpLinkKHzFirmware = bootDpLinkKHz;
+		linkUpOffered = known && linkUpLevel() && pipe.link == 0 && !DpTrain::isUhbr(link.rate) && !dscLit && !uhbrLit && !coldBoot;
+		if (linkUpOffered && bootLinkUpgradable()) {
+			const uint32_t topKHz = DpTrain::bandwidthKbps(DpTrain::sinkMaxLink(bootDpSink)) / 24;
+			if (topKHz > bootDpLinkKHz)
+				bootDpLinkKHz = topKHz;
+		}
 		lim.maxPixelClockKHz = bootDpMaxKHz();
 		FBLOG("modes: DisplayPort modes up to %u kHz (link %u lane(s) at 0x%02x: %u kHz at 8 bpc; DISPCLK %u kHz; boot "
 		      "%u kHz)", lim.maxPixelClockKHz, link.lanes, link.rate, bootDpLinkKHz, dispclkTargetKHz(),
@@ -3638,6 +3680,26 @@ void RDNA4Device::buildModeTable() {
 	edidAllLen = edidLen == sizeof(edidData) ? edidLen + edidMoreLen : edidLen;
 	if (modesetRequested && edidLen)
 		modeCount = Modes::build(edidAll, edidAllLen, lim, modeTable, Modes::MaxModes);
+	// rdna4-linkup: a mode above what the firmware's link carries is only offered if a switch to it can run (a request timing
+	// of Linux's for it, as applyModeRaw requires; the link is trained up for it then).
+	if (linkUpOffered && modeCount) {
+		const uint32_t firmwareKHz = bootDpLinkKHzFirmware;
+		// (the boot pipe applyModeRaw runs these tables for: OTG0, HUBP0, DIG0 on HPD1)
+		const bool tables = pipe.otg == 0 && pipe.hubp == 0 && pipe.dig == 0 && pipe.hpd == 1 && Pipe2::use(1, false, 0, true);
+		size_t kept = 0;
+		for (size_t i = 0; i < modeCount; i++) {
+			const bool beyond = modeTable[i].t.pixelClockKHz > firmwareKHz;
+			if (beyond && !(tables && Pipe2::modeKnown(modeTable[i].t))) {
+				FBLOG("modes: %ux%u@%u.%03u (%u kHz) not offered: above the firmware's link and no request timing of Linux's for it",
+				      modeTable[i].t.hActive, modeTable[i].t.vActive, modeTable[i].refreshMilliHz / 1000,
+				      modeTable[i].refreshMilliHz % 1000, modeTable[i].t.pixelClockKHz);
+				continue;
+			}
+			modeTable[kept++] = modeTable[i];
+		}
+		modeCount = kept;
+		useSlotTable();
+	}
 
 	Edid::BaseInfo base {};
 	if (edidLen && Edid::parseBaseBlock(edidData, edidLen, base)) {
@@ -3965,7 +4027,7 @@ static const char *triesText(const DpTrain::Report &rep, char *out, size_t cap) 
 }
 
 DpTrain::Result RDNA4Device::trainLink(uint8_t aux, uint8_t link, uint8_t hpd, uint8_t conn, const DpTrain::Sink &sink,
-                                       const DpTrain::Link &settings, bool offFirst, DpTrain::Report &rep) {
+                                       const DpTrain::Link &settings, bool offFirst, DpTrain::Report &rep, bool streamOff) {
 	const bool uhbr = DpTrain::isUhbr(settings.rate);
 	struct Ctx {
 		RDNA4Device  *dev;
@@ -4045,6 +4107,13 @@ DpTrain::Result RDNA4Device::trainLink(uint8_t aux, uint8_t link, uint8_t hpd, u
 	};
 	if (offFirst && !io.phyOff(&ctx))
 		return rep.result = DpTrain::Result::Io;
+	// Linux's link_set_dpms_off goes on after the transmitter is off: the stream encoder, the back end's feed and the symbol
+	// clock off, before the PHY's PLL changes rate (DpPhy::streamSteps puts them back).
+	if (offFirst && streamOff) {
+		ModeSet::Step off[DpPhy::kMaxSteps];
+		if (!runSteps(off, DpPhy::streamOffSteps(pipe.dig, link, off), nullptr, 0, "dptrain", otgOff()))
+			return rep.result = DpTrain::Result::Io;
+	}
 	return DpTrain::bringUp(io, sink, settings, &rep);
 }
 
@@ -4096,26 +4165,63 @@ DpTrain::Result RDNA4Device::retrainBootLink(const char *why) {
 	HdcpHold hdcp(*this, bootAux());
 	// The stream stops feeding the link while it is down, as for display
 	// sleep, and the transmitter goes off before it is brought up again.
+	// rdna4-linkup: Linux's link_set_dpms_off order, as for a link upgrade (the stream stopped and idle, the sink to D3, the
+	// transmitter, stream encoder, back end feed and symbol clock off before the PHY's PLL changes rate).
+	const bool full = linkUpLevel() != 0;
 	const uint32_t kDpVidStreamCntl = 0x2122 + digOff();
 	const uint32_t stream = regReadDmu(2, kDpVidStreamCntl);
 	FBLOG("dptrain: %s: retraining %u lane(s) at rate 0x%02x on link %u (AUX%u, HPD%u), stream 0x%08x", why,
 	      bootDpLink.lanes, bootDpLink.rate, pipe.link, sinkAuxInst, pipe.hpd, stream);
 	logBootLink("before");
-	regWriteDmu(2, kDpVidStreamCntl, stream & ~1u);
+	if (!full) {
+		regWriteDmu(2, kDpVidStreamCntl, stream & ~1u);
+	} else if (!bootStreamDown()) {
+		FBLOG("dptrain: %s: the stream did not stop: link left alone", why);
+		return DpTrain::Result::Io;
+	} else {
+		const uint8_t d3 = 0x02;
+		(void)dpcdWrite(sinkAuxInst, 0x600, &d3, 1);
+		IODelay(1000);
+	}
 	DpTrain::Report rep {};
 	const DpTrain::Result r = trainLink(sinkAuxInst, pipe.link, pipe.hpd, static_cast<uint8_t>(path.connectorObjId & 0xff),
-	                                    bootDpSink, bootDpLink, true, rep);
+	                                    bootDpSink, bootDpLink, true, rep, full);
+	// rdna4-linkup: a link that did not train is dark, the next mode switch trains the sink's largest again (planBootLink). Set
+	// before the mode switch below, which reads it (a stale true from an earlier failure would have planBootLink train this
+	// good link a second time) and which may set it itself.
+	if (full)
+		bootLinkDead = r != DpTrain::Result::Ok;
 	// The video back, unless display sleep had it off. With the transmitter
 	// having been off, the stream only starts again if the stream encoder is
 	// first tied to the link, as amdgpu does between training and unblank, and
 	// then started the way a mode switch starts it (card, 2026-10-06: without
 	// either the link trained and the screen stayed black).
-	if (r == DpTrain::Result::Ok && (stream & 1)) {
+	if (!full && r == DpTrain::Result::Ok && (stream & 1)) {
 		ModeSet::Step s[DpPhy::kMaxSteps];
 		runSteps(s, DpPhy::streamSteps(pipe.dig, pipe.link, s), nullptr, 0, "dptrain", otgOff());
 		if (applyMode(Modes::Mode { currentModeId, liveTiming, liveTiming.refreshMilliHz(), false, Modes::SourceBoot }) !=
 		    kIOReturnSuccess)
 			regWriteDmu(2, kDpVidStreamCntl, stream);
+	}
+	// rdna4-linkup: the same, but the stream is started with the plane as it is (restartBootStream; a mode switch's surfaceLatched
+	// wants the stream bit, which is off here) or, where the console is stretched, by a mode switch to the live mode with the
+	// stream bit back first.
+	if (full && r == DpTrain::Result::Ok) {
+		ModeSet::Step s[DpPhy::kMaxSteps];
+		runSteps(s, DpPhy::streamSteps(pipe.dig, pipe.link, s), nullptr, 0, "dptrain", otgOff());
+		bootKeepMsaIgnore();   // the training wrote DPCD 0x107 afresh
+		if (stream & 1) {
+			const Edid::DetailedTiming now = liveTimingValid ? liveTiming : bootTiming;
+			if (bootStreamRestartable()) {
+				if (!restartBootStream(now))
+					regWriteDmu(2, kDpVidStreamCntl, stream);
+			} else {
+				regWriteDmu(2, kDpVidStreamCntl, stream);
+				if (applyMode(Modes::Mode { currentModeId, liveTiming, liveTiming.refreshMilliHz(), false, Modes::SourceBoot }) !=
+				    kIOReturnSuccess)
+					FBLOG("dptrain: %s: the stream did not start again after the retrain (stretched console)", why);
+			}
+		}
 	}
 	char tries[160];
 	FBLOG("dptrain: %s after %u attempt(s) (%s): swing %u, pre-emphasis %u, lanes %02x %02x, aligned %u; stream 0x%08x",
@@ -4147,6 +4253,278 @@ void RDNA4Device::followConsole() {
 		return;
 	fbPhysBase = bar + (lit - vram);
 	owner->setProperty("Console,BaseAddress", fbPhysBase, 64);
+}
+
+// The display came back (the poll saw the pin high and settled) while no link is trained (bootLinkDead: neither the larger link
+// nor the old one trained, the stream is off). Nothing else would start it: the next mode switch trains the sink's largest again
+// (planBootLink) and lights the stream, so the live mode is switched to once, now that the sink is there. A link that trains but whose
+// stream does not start leaves bootLinkDead as the switch set it (set again by the next return).
+void RDNA4Device::recoverDeadBootLink() {
+	if (!bootLinkDead || !linkUpLevel())
+		return;
+	FBLOG("dptrain: the display is back with no link trained: a mode switch to the live mode trains the sink's largest again");
+	const Edid::DetailedTiming now = liveTimingValid ? liveTiming : bootTiming;
+	if (applyMode(Modes::Mode { currentModeId, now, now.refreshMilliHz(), false, Modes::SourceBoot }) != kIOReturnSuccess)
+		FBLOG("dptrain: the mode switch after the display's return failed (%s)", bootLinkDead ? "no link trained" : "link trained, stream not started");
+}
+
+// rdna4-linkup (off without it): the boot display's link trained up to the sink's largest, for modes that the
+// firmware's link does not carry (2560x1440 at 200 and 240 Hz need HBR3 x4; the firmware trains HBR2 x4, or after a bad start
+// one lane at RBR). 1 = when a mode switch needs it, and the mode list offers what the larger link carries; 2 = also at
+// attach, before the mode table, when the firmware's link is a degraded one.
+uint32_t RDNA4Device::linkUpLevel() {
+	uint32_t v = 0;
+	return Trial::option("rdna4-linkup", v) ? v : 0;
+}
+
+bool RDNA4Device::bootLinkUpgradable() {
+	if (!linkUpLevel() || !pipe.valid() || pipe.signal != Pipe::Signal::DpSst || pipe.link != 0 || pipe.hpd < 1 ||
+	    !bootDpLinkKnown || !sinkAuxValid || dscLit || uhbrLit || odm2Lit || bootReleased || coldStartHolds())
+		return false;
+	// Link encoder 0 only (DMUB's transmitter disable stops the card on any other, see DpPhy::transmitterDisableSafe).
+	const DpTrain::Link top = DpTrain::sinkMaxLink(bootDpSink);
+	// A link that did not come back (bootLinkDead) is trained again, up to the sink's largest even if that is what it had.
+	return !DpTrain::isUhbr(bootDpLink.rate) && (bootLinkDead || top.lanes > bootDpLink.lanes || top.rate > bootDpLink.rate);
+}
+
+// DP_PIXEL_FORMAT's component depth to 8 bpc and the MSA's MISC0 with it (as tryForce8bpc does for the experiment
+// rdna4-8bpc=1): a 10 bpc stream of the firmware's is too wide for a link that carries the 8 bpc one. The stream is down.
+bool RDNA4Device::setBootDp8bpc(const char *why) {
+	const uint32_t fmtReg = 0x211f + digOff(), colReg = 0x2120 + digOff();
+	const uint32_t pf = regReadDmu(2, fmtReg), col = regReadDmu(2, colReg);
+	if (pf == 0xFFFFFFFF || col == 0xFFFFFFFF)
+		return false;
+	const uint32_t pfNew = (pf & ~0x700u) | (1u << 8), colNew = (col & ~0xFF000000u) | (0x20u << 24);
+	regWriteDmu(2, fmtReg, pfNew);
+	regWriteDmu(2, colReg, colNew);
+	// (the OPP formatter's FMT_BIT_DEPTH_CONTROL is left as the firmware has it; logged to see what it is)
+	FBLOG("linkup: %s: 8 bpc: DP_PIXEL_FORMAT 0x%08x -> 0x%08x, MSA_COLORIMETRY 0x%08x -> 0x%08x, FMT_BIT_DEPTH_CONTROL 0x%08x",
+	      why, pf, regReadDmu(2, fmtReg), col, regReadDmu(2, colReg), regReadDmu(2, 0x1841 + pipe.opp * Pipe::Reg::kOppStride));
+	return ((regReadDmu(2, fmtReg) >> 8) & 7) == 1;
+}
+
+void RDNA4Device::planBootLink(const Edid::DetailedTiming &to, DpTrain::StreamChoice &out) {
+	out = DpTrain::StreamChoice { DpTrain::LinkNeed::Fits, bootDpLink, false };
+	// Where the link cannot be looked at or must not be changed, a mode the firmware's link carries goes on as before; one
+	// above it (the mode list offers it because the link can be trained up) is refused, not run on a link too small for it.
+	const uint32_t carriedKHz = bootDpLinkKHzFirmware ? bootDpLinkKHzFirmware : (bootTimingValid ? bootTiming.pixelClockKHz : 0);
+	const bool beyond = to.pixelClockKHz > carriedKHz;
+	if (!linkUpLevel() || !pipe.valid() || pipe.signal != Pipe::Signal::DpSst || pipe.link != 0 || !sinkAuxValid || dscLit ||
+	    uhbrLit || odm2Lit || bootReleased || coldStartHolds()) {
+		if (linkUpLevel() && beyond)
+			out.need = DpTrain::LinkNeed::TooBig;
+		return;
+	}
+	// A link that did not come back after a failed upgrade: the next mode switch trains the sink's largest again that
+	// carries it, instead of running the plan on a dark link or refusing it for good.
+	if (bootLinkDead && bootDpLinkKnown && !DpTrain::isUhbr(bootDpLink.rate)) {
+		const DpTrain::Link top = DpTrain::sinkMaxLink(bootDpSink);
+		const unsigned depth = (regReadDmu(2, 0x211f + digOff()) >> 8) & 7;
+		const uint64_t kbps = DpTrain::bandwidthKbps(top);
+		if (kbps / 24 < to.pixelClockKHz) {
+			out.need = DpTrain::LinkNeed::TooBig;
+		} else {
+			out = DpTrain::StreamChoice { DpTrain::LinkNeed::Upgrade, top, depth == 2 && kbps / 30 < to.pixelClockKHz };
+			FBLOG("linkup: the link is dark after a failed upgrade: %u kHz trains the sink's largest again (%u lane(s), rate "
+			      "0x%02x)", to.pixelClockKHz, top.lanes, top.rate);
+		}
+		return;
+	}
+	DpTrain::Sink sink {};
+	DpTrain::Link cur {};
+	bool aligned = false;
+	if (!readBootDpLink(sink, cur, &aligned) || !aligned) {
+		if (beyond)
+			out.need = DpTrain::LinkNeed::TooBig;
+		return;
+	}
+	// The stream format as dpSurfaceClockLimit takes it: RGB at 8 or 10 bpc, MSA colour in step with it.
+	const uint32_t format = regReadDmu(2, 0x211f + digOff()), color = regReadDmu(2, 0x2120 + digOff());
+	const uint32_t misc = regReadDmu(2, 0x2124 + digOff());
+	const unsigned depth = (format >> 8) & 7;
+	if ((format & 0x10031) || (misc & 0xc0) || (color & 0x06000000) || (color >> 29) != depth || (depth != 1 && depth != 2)) {
+		FBLOG("linkup: stream format 0x%x, MSA color 0x%x misc 0x%x is not one that is understood: the link is left alone",
+		      format, color, misc);
+		if (beyond)
+			out.need = DpTrain::LinkNeed::TooBig;
+		return;
+	}
+	bootDpSink = sink;
+	bootDpLink = cur;
+	bootDpLinkKnown = true;
+	out = DpTrain::chooseStream(sink, cur, to.pixelClockKHz, depth == 2);
+	FBLOG("linkup: %u kHz at %u bpc on %u lane(s) at rate 0x%02x (sink: %u lane(s), rate 0x%02x): %s%s", to.pixelClockKHz,
+	      depth == 2 ? 10u : 8u, cur.lanes, cur.rate, sink.maxLanes, sink.maxRate,
+	      out.need == DpTrain::LinkNeed::Fits ? "the link carries it" :
+	      out.need == DpTrain::LinkNeed::Upgrade ? "the link is trained up" : "no link of the sink's carries it",
+	      out.force8bpc ? ", at 8 bpc" : "");
+}
+
+// The stream stopped the way a mode switch starts (ModeSet::dpStreamDown).
+bool RDNA4Device::bootStreamDown() {
+	// A plan of its own: the caller (applyModeRaw) holds the mode switch's plan in modePlan, which this must not overwrite.
+	auto *down = static_cast<ModeSet::Plan *>(IOMalloc(sizeof(ModeSet::Plan)));
+	if (!down)
+		return false;
+	ModeSet::Target t {};
+	t.opp = pipe.opp;
+	t.dig = pipe.dig;
+	t.from = liveTimingValid ? liveTiming : bootTiming;
+	const bool ok = ModeSet::dpStreamDown(t, *down) && runPlan(*down);
+	IOFree(down, sizeof(ModeSet::Plan));
+	return ok;
+}
+
+bool RDNA4Device::bootStreamRestartable() {
+	ModeSet::Target t {};
+	ModeSet::DpDto dto {};
+	// A console the firmware stretches onto the timing (DSCL autocal) has a viewport smaller than the timing: starting the
+	// stream again writes the timing's size as viewport (ModeSet::build) and would show a corrupt picture.
+	return bootPipeTarget(t) && !t.scalerOff && readDpDto(pipe.otg, dto);
+}
+
+// The boot display's stream started again at `timing` (nothing else changes: its pixel-rate DTO as it runs, the plane
+// kept), on the link as it is now.
+bool RDNA4Device::restartBootStream(const Edid::DetailedTiming &timing) {
+	ModeSet::Target t {};
+	ModeSet::DpDto dto {};
+	const char *why = "";
+	if (!bootPipeTarget(t) || !readDpDto(pipe.otg, dto)) {
+		FBLOG("linkup: the stream is not started again: no pipe target or pixel-rate DTO");
+		return false;
+	}
+	const uint32_t linkKHz = DpTrain::bandwidthKbps(bootDpLink) / 24;
+	// The plane as it is: the console's pitch and a scaler the firmware left on are not this plane's (bootPipeTarget gave them
+	// for a switch to a mode of the console's size).
+	t.scalerOff = false;
+	t.pitchPx = 0;
+	t.dp = true;
+	t.from = t.to = timing;
+	t.dto = dto;
+	t.dpMaxKHz = linkKHz > timing.pixelClockKHz ? linkKHz : timing.pixelClockKHz;
+	t.vidM = ModeSet::dpVidM(timing.pixelClockKHz, DpTrain::symbolClockKHz(bootDpLink.rate));
+	auto *plan = static_cast<ModeSet::Plan *>(IOMalloc(sizeof(ModeSet::Plan)));
+	if (!plan) {
+		FBLOG("linkup: the stream is not started again: no memory");
+		return false;
+	}
+	const bool ok = ModeSet::build(t, *plan, &why) && runPlan(*plan);
+	IOFree(plan, sizeof(ModeSet::Plan));
+	FBLOG("linkup: the stream %s again at %ux%u (%u kHz) on %u lane(s) at rate 0x%02x, DP_VID_M 0x%x%s%s",
+	      ok ? "runs" : "did NOT start", timing.hActive, timing.vActive, timing.pixelClockKHz, bootDpLink.lanes,
+	      bootDpLink.rate, t.vidM, *why ? ": " : "", why);
+	return ok;
+}
+
+// A link up for a larger stream than the firmware's, in Linux's order (link_set_dpms_off, then link_set_dpms_on up to the
+// training): the stream blanked, stopped and waited idle with its steer FIFO reset and the idle pattern given its time
+// (ModeSet::dpStreamDown), the sink to D3, the transmitter and link encoder off, the sink to D0 , `want`
+// trained, the stream encoder tied to the link (DpPhy::streamSteps). The stream stays off; the caller
+// starts it. If `want` does not train, the old link is trained again (*oldBack true) and false returned; with both
+// failing the display is dark (*oldBack false). Link encoder 0 only.
+bool RDNA4Device::upgradeBootDpLink(const DpTrain::Link &want, bool force8bpc, const char *why, bool *oldBack) {
+	if (oldBack)
+		*oldBack = false;
+	AtomBios::DisplayPath path {};
+	if (!bootLinkUpgradable() || !pathForHpd(pipe.hpd, path)) {
+		FBLOG("linkup: %s: not done: the boot link is not one that is trained up", why);
+		return false;
+	}
+	const bool wasDead = bootLinkDead;   // cleared only once a link trained
+	const DpTrain::Link old = bootDpLink;
+	const uint8_t connector = static_cast<uint8_t>(path.connectorObjId & 0xff);
+	FBLOG("linkup: %s: %u lane(s) at rate 0x%02x -> %u lane(s) at rate 0x%02x on link %u (AUX%u, HPD%u)", why, old.lanes,
+	      old.rate, want.lanes, want.rate, pipe.link, sinkAuxInst, pipe.hpd);
+	logBootLink("linkup before");
+	breadcrumb("linkup: stream down");
+	if (!bootStreamDown()) {
+		FBLOG("linkup: %s: the stream did not stop: link left alone", why);
+		return false;
+	}
+	if (force8bpc && !setBootDp8bpc(why)) {
+		// 992 MHz at 10 bpc does not fit the larger link either: nothing is changed, the old link is still the one trained
+		// (the stream is down; the caller starts the previous mode again on it).
+		FBLOG("linkup: %s: DP_PIXEL_FORMAT did not take 8 bpc: the link is left as it is", why);
+		if (oldBack)
+			*oldBack = !wasDead;   // (a dark link is not one to start the old mode on)
+		return false;
+	}
+	const uint8_t d3 = 0x02;   // dp_disable_link_phy: the sink to D3, not looked at whether it took that
+	(void)dpcdWrite(sinkAuxInst, 0x600, &d3, 1);
+	IODelay(1000);
+	char tries[160];
+	DpTrain::Report rep {};
+	breadcrumb("linkup: train");
+	DpTrain::Result r = trainLink(sinkAuxInst, pipe.link, pipe.hpd, connector, bootDpSink, want, true, rep, true);
+	FBLOG("linkup: %s: %u lane(s) at rate 0x%02x: %s after %u attempt(s) (%s): swing %u, pre-emphasis %u, lanes %02x %02x, "
+	      "aligned %u", why, want.lanes, want.rate, DpTrain::resultName(r), rep.attempts,
+	      triesText(rep, tries, sizeof(tries)), rep.swing, rep.preEmphasis, rep.status[0], rep.status[1], rep.status[2] & 1);
+	DpTrain::Link now = want;
+	if (r != DpTrain::Result::Ok) {
+		// Back to the link the firmware had: the stream is off and stays so, the caller puts the previous mode back.
+		DpTrain::Report back {};
+		(void)dpcdWrite(sinkAuxInst, 0x600, &d3, 1);   // the sink to D3 again, as before the first training
+		IODelay(1000);
+		r = trainLink(sinkAuxInst, pipe.link, pipe.hpd, connector, bootDpSink, old, true, back, true);
+		FBLOG("linkup: %s: the old link (%u lane(s) at rate 0x%02x): %s after %u attempt(s)", why, old.lanes, old.rate,
+		      DpTrain::resultName(r), back.attempts);
+		now = old;
+		if (oldBack)
+			*oldBack = r == DpTrain::Result::Ok;
+		bootLinkDead = r != DpTrain::Result::Ok;
+	}
+	if (r == DpTrain::Result::Ok) {
+		ModeSet::Step s[DpPhy::kMaxSteps];
+		(void)runSteps(s, DpPhy::streamSteps(pipe.dig, pipe.link, s), nullptr, 0, "linkup", otgOff());
+		bootDpLink = now;
+		bootLinkDead = false;   // a link trained (the larger one or the old one)
+		bootKeepMsaIgnore();   // the training wrote DPCD 0x107 afresh: variable refresh's ignore-MSA bit is set again
+	}
+	logBootLink("linkup after");
+	return r == DpTrain::Result::Ok && now.lanes == want.lanes && now.rate == want.rate;
+}
+
+// rdna4-linkup=2, at attach: a degraded link of the firmware's (less than HBR2 on four lanes: one lane at RBR, 800x600) is
+// trained up before the mode table is built (its link limit, the console and the larger DP surface follow from the link),
+// and the stream started again at the boot timing.
+void RDNA4Device::upgradeDegradedBootLink() {
+	if (linkUpLevel() < 2 || !rmmio || !pipe.valid() || pipe.signal != Pipe::Signal::DpSst || !bootTimingValid ||
+	    !bootTiming.pixelClockKHz || !sinkAuxValid)
+		return;
+	if (!bootDpLinkKnown)
+		noteBootDpLink();
+	if (!bootLinkUpgradable() || DpTrain::bandwidthKbps(bootDpLink) >= DpTrain::bandwidthKbps(DpTrain::Link { 4, DpTrain::kHbr2 }))
+		return;
+	// The stream is started again at the boot timing afterwards, on the plane as it is: not where the firmware stretches a
+	// smaller console, or where the pixel-rate DTO cannot be read (the link is then left as it is, the picture kept).
+	if (!bootStreamRestartable()) {
+		FBLOG("linkup: degraded boot link not trained up: the stream could not be started again after it (stretched console "
+		      "or no pixel-rate DTO)");
+		return;
+	}
+	const DpTrain::Link want = DpTrain::sinkMaxLink(bootDpSink);
+	bool oldBack = false;
+	bootDpLinkKHzGop = static_cast<uint32_t>(DpTrain::bandwidthKbps(bootDpLink) / 24);   // the display wake's trainedUp compares with this
+	bool up = upgradeBootDpLink(want, false, "degraded boot link", &oldBack);
+	// The sink's largest link did not train (2026-12-10, boot 12:39: four lanes at HBR3, no clock recovery on two attempts, the
+	// next boot's did): the way down a DisplayPort source takes, a lower rate on the same lanes, as long as it is more than the
+	// link the firmware left (HBR2 on four lanes carries 1440p at 165 Hz, HBR the 1080p ones). A mode switch trains up again.
+	static const uint8_t kFallbackRates[] = { DpTrain::kHbr2, DpTrain::kHbr };
+	for (size_t i = 0; !up && oldBack && i < sizeof(kFallbackRates); i++) {
+		const DpTrain::Link lower { want.lanes, kFallbackRates[i] };
+		if (kFallbackRates[i] >= want.rate || DpTrain::bandwidthKbps(lower) <= DpTrain::bandwidthKbps(bootDpLink))
+			continue;
+		FBLOG("linkup: degraded boot link: the sink's largest link did not train: %u lane(s) at rate 0x%02x next", lower.lanes,
+		      lower.rate);
+		up = upgradeBootDpLink(lower, false, "degraded boot link (lower rate)", &oldBack);
+	}
+	if (up || oldBack) {
+		if (!restartBootStream(bootTiming))
+			FBLOG("linkup: the boot display's stream did not start again: dark");
+	} else {
+		FBLOG("linkup: the boot display's link is down: dark");
+	}
+	noteBootDpLink();   // what the sink has now (the mode table is built from it)
 }
 
 // The console's address as the display hub counts it: the memory controller's VRAM base (the MM hub's
@@ -4532,13 +4910,17 @@ bool RDNA4Device::coldStart(uint32_t &relight) {
 	FBLOG("dcninit: %s%s%s; OTG0 measured %u.%03u Hz, HUBP0_DCHUBP_CNTL 0x%08x", ok ? "boot pipe lit again" : "FAILED",
 	      *why ? ": " : "", why, mHz / 1000, mHz % 1000, regReadDmu(2, 0x05f4));
 	// Lit at the table's timing, with the table's request timing: the mode it ran before the power loss set again.
+	if (ok)
+		bootLinkDead = false;   // the cold start trained the link afresh
 	const Modes::Mode *desktop = dpAperture ? findMode(currentModeId) : nullptr;
 	if (ok && !dscLit && (desktop || !nearTiming(wanted, table))) {
 		liveTiming = reqTiming = table;
 		liveTimingValid = reqTimingValid = true;
 		const Modes::Mode previous {currentModeId, wanted, wanted.refreshMilliHz(), false, Modes::SourceBoot};
 		surfaceRecovery = false;   // a hardware reset invalidates a warm modeset snapshot
+		coldRestoring = true;   // the link is the one this cold start just trained: a mode above it may train it up
 		const IOReturn back = applyMode(desktop ? *desktop : previous);
+		coldRestoring = false;
 		if (desktop && back != kIOReturnSuccess)
 			ok = false;
 		FBLOG("dcninit: the mode before the power loss (%ux%u at %u kHz) set again: %s (0x%x)", wanted.hActive, wanted.vActive,
@@ -5055,7 +5437,14 @@ uint32_t RDNA4Device::dpSurfaceClockLimit() {
 			return 0;
 		}
 	}
-	return DpTrain::bandwidthKbps(link) / (depth == 1 ? 24u : 30u);
+	const uint32_t carried = DpTrain::bandwidthKbps(link) / (depth == 1 ? 24u : 30u);
+	// rdna4-linkup: a mode switch trains the link up to the sink's largest and sends 8 bpc if the stream needs it.
+	if (linkUpLevel() && pipe.link == 0 && !DpTrain::isUhbr(link.rate) && !dscLit && !uhbrLit && !coldStartHolds()) {
+		const uint32_t upKHz = DpTrain::bandwidthKbps(DpTrain::sinkMaxLink(sink)) / 24;
+		if (upKHz > carried)
+			return upKHz;
+	}
+	return carried;
 }
 
 bool RDNA4Device::singleDpPipe() const {
@@ -5111,7 +5500,11 @@ void RDNA4Device::prepareDpSurface(uint64_t extraSlotsBytes, uint64_t displayLim
 		return FBLOG("modes: no larger DP surface: the boot pipe DP table is unavailable");
 	struct Restore { RDNA4Device &dev; ~Restore() { dev.useSlotTable(); } } restore { *this };
 	const auto &model = Pipe2::config().timing;   // the generator's backing surface for this table
-	const uint32_t dispclk = clocksExpected ? dispclkTargetKHz() : 0;
+	// rdna4-linkup: DISPCLK is raised for a faster mode (raiseDispclkFor), so the budget is its ceiling less the margin, as
+	// bootDpMaxKHz has it; without it the clock the firmware's target gives.
+	uint32_t dispclk = clocksExpected ? dispclkTargetKHz() : 0;
+	if (dispclk && linkUpLevel())
+		dispclk = kDispclkCeilingKHz - kDispclkCeilingKHz / 25;
 	const uint32_t clock = max(dispclk, bootTiming.pixelClockKHz);
 	if (!clock)
 		return FBLOG("modes: no larger DP surface: no display clock budget at attach");
@@ -5315,6 +5708,8 @@ bool RDNA4Device::applyPanelRotation() {
 }
 
 IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
+	// Before raiseDispclkFor, which reads the heads' state (extra[]): a hot-plug cannot change it meanwhile (the lock is recursive).
+	ExtraHold hold(*this);
 	bootStream = true;
 	// Into or out of the DSC stream: pipe 0 lit again from the other table; a mode other than the 3840x2160 table's is
 	// then switched to from there as usual.
@@ -5345,13 +5740,19 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 				      applyModeRaw(*was) == kIOReturnSuccess ? "done" : "FAILED");
 			return kIOReturnIOError;
 		}
-		if (toDsc || Edid::sameTiming(m.t, liveTiming)) {
+		// (leaving ODM 2:1 let go of its DCFCLK, which two fast pipes need as well)
+		const bool held = toDsc || !linkUpLevel() || raiseDispclkFor(m.t.pixelClockKHz);
+		if (!held)
+			FBLOG("modes: switch to id %u: DCFCLK for it not held", m.id);
+		if (toDsc || Edid::sameTiming(m.t, liveTiming)) {   // (it runs already)
 			if (onDpSurface()) {
 				currentModeId = m.id;
 				__atomic_store_n(&dpActiveId, largerThanConsole(m.t) ? m.id : 0, __ATOMIC_RELEASE);
 			}
 			return kIOReturnSuccess;
 		}
+		if (!held)
+			return kIOReturnUnsupported;
 	}
 	if (bootReleased) {
 		FBLOG("modes: switch to id %u refused: the boot pipe is released, its connector is a head's", m.id);
@@ -5363,7 +5764,6 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		return kIOReturnUnsupported;
 	}
 	// Only an enumerated EDID mode can use the reserved larger plane.
-	ExtraHold hold(*this);
 	const bool larger = largerThanConsole(m.t);
 	const auto *listed = larger ? findMode(m.id) : nullptr;
 	if (larger && (!dpAperture || !listed || !Edid::sameTiming(listed->t, m.t))) {
@@ -5380,7 +5780,7 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		return kIOReturnUnsupported;
 	}
 
-	// DisplayPort: the link stays as the firmware trained it and only the
+	// DisplayPort: the link stays as it is trained (but for rdna4-linkup, below) and only the
 	// stream is retimed, so the pixel clock comes from the DTO running now,
 	// scaled. Both it and DP_VID_M are read once, before anything changes.
 	ModeSet::DpDto dtoNow {};
@@ -5399,6 +5799,18 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		// Above the boot clock only on the kext's DISPCLK (raised when the firmware runs), not the GOP's.
 		t.dpMaxKHz = uhdClocks ? bootDpMaxKHz() : bootTiming.pixelClockKHz;
 	}
+	// rdna4-linkup: the link the mode needs, worked out before anything changes (the plan below is built for it).
+	DpTrain::StreamChoice link { DpTrain::LinkNeed::Fits, bootDpLink, false };
+	if (dp && linkUpLevel()) {
+		planBootLink(m.t, link);
+		if (link.need == DpTrain::LinkNeed::TooBig) {
+			FBLOG("modes: switch to id %u refused: no link of the sink's carries %u kHz", m.id, m.t.pixelClockKHz);
+			return kIOReturnUnsupported;
+		}
+	}
+	// The symbol clock DP_VID_M is computed against: of the link the stream will run on (the one trained up to, if that
+	// is needed), not the running value scaled (that was measured on the old link).
+	uint8_t vidRate = link.need == DpTrain::LinkNeed::Upgrade ? link.target.rate : bootDpLink.rate;
 	// The plane's request timing (HUBP DLG/TTU, DET) for the mode: Linux's DML values from the boot display's table
 	// (pipe 0 on the first DisplayPort connector), as the second pipes take theirs. Without them the plane keeps the
 	// request timing it has, which is the GOP's boot mode's until a switch with values replaced it: a mode that has to
@@ -5449,6 +5861,32 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		      m.t.pixelClockKHz, reqTiming.hActive, reqTiming.vActive, reqTiming.pixelClockKHz);
 		return kIOReturnUnsupported;
 	}
+	// The plane's DET segments for the mode next to the other pipes and the compressed buffer: the buffer shrinks to what the mode
+	// needs (rdna4-linkup: 10 to 13 segments at 144 to 240 Hz next to a second display's), and a mode with no share
+	// left is refused before anything is stopped (clampDet to 0 would write DCHUBBUB_DET0_CTRL = 0, an underflow at once).
+	if (back.used && known) {
+		const Pipe2::Config &dc = Pipe2::config();
+		if (linkUpLevel()) {
+			freeIdleDet(dc);
+			uint32_t othersDet = 0;
+			for (uint32_t i = 0; i < 4; i++)
+				if (i != dc.pipe)
+					othersDet += regReadDmu(dc.detSeg, dc.detCtrl[i]) & 0x1f;
+			(void)shrinkCompbuf(dc, othersDet, Pipe2::modeDetSegments(m.t));
+		}
+		// Refused only with rdna4-linkup; without it the switch runs as before.
+		if (linkUpLevel() && !secondPipeDet(m.t)) {
+			FBLOG("modes: switch to id %u refused: no DET segments for %u kHz next to the other pipes", m.id, m.t.pixelClockKHz);
+			return kIOReturnUnsupported;
+		}
+	}
+	// The plane's DET share next to the other pipes. With rdna4-linkup a share of 0 never goes into the register (an underflow at
+	// once): a switch to a mode with none is refused above, so this is the way back to the running one, with the table's value.
+	auto clampPlane = [&](size_t count, const Edid::DetailedTiming &to) {
+		const uint32_t det = secondPipeDet(to);
+		if (det || !linkUpLevel())
+			clampDet(modeRegs, count, det);
+	};
 	auto aim = [&](const Edid::DetailedTiming &from, const Edid::DetailedTiming &to) {
 		t.from = from;
 		t.to = to;
@@ -5456,11 +5894,11 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		t.nextra = 0;
 		if (back.used && Pipe2::modeKnown(to)) {
 			t.nextra = Pipe2::modeSteps(to, modeRegs, Pipe2::kMaxModeSteps);
-			clampDet(modeRegs, t.nextra, secondPipeDet(to));
+			clampPlane(t.nextra, to);
 		} else if (back.used && bootReqCount && bootTimingValid && Edid::sameTiming(to, bootTiming)) {
 			memcpy(modeRegs, bootReqSteps, bootReqCount * sizeof(modeRegs[0]));
 			t.nextra = bootReqCount;
-			clampDet(modeRegs, t.nextra, secondPipeDet(to));
+			clampPlane(t.nextra, to);
 		}
 		if (!dp)
 			return;
@@ -5470,6 +5908,8 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		// stream runs. Seed it from the running value, or as on four HBR3 lanes.
 		t.vidM = vidMNow ? static_cast<uint32_t>(static_cast<uint64_t>(vidMNow) * to.pixelClockKHz / dtoFromKHz)
 		                 : static_cast<uint32_t>(0x8000ull * to.pixelClockKHz / 810000);
+		if (linkUpLevel() && bootDpLinkKnown)
+			t.vidM = ModeSet::dpVidM(to.pixelClockKHz, DpTrain::symbolClockKHz(vidRate));
 	};
 	aim(liveTiming, m.t);
 	const char *why = "";
@@ -5483,7 +5923,8 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 	      static_cast<unsigned long>(modePlan.count), static_cast<unsigned long>(modePlan.ncmds),
 	      !t.nextra ? "kept" : toBoot ? "the GOP's, as it was at boot" : "for this mode");
 	if (dp)
-		FBLOG("modes: DisplayPort, link untouched: DTO %u + %u / %u -> %u + %u / %u, DP_VID_M 0x%x -> 0x%x",
+		FBLOG("modes: DisplayPort, link %s: DTO %u + %u / %u -> %u + %u / %u, DP_VID_M 0x%x -> 0x%x",
+		      link.need == DpTrain::LinkNeed::Upgrade ? "to be trained up" : "untouched",
 		      dtoNow.integer, dtoNow.phase, dtoNow.modulo, t.dto.integer, t.dto.phase, t.dto.modulo,
 		      vidMNow, t.vidM);
 	if (movePlane) {
@@ -5492,6 +5933,8 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		undo.to = liveTiming;
 		undo.dto = dtoNow;
 		undo.vidM = vidMNow;
+		if (linkUpLevel() && bootDpLinkKnown)   // (the seed on the link the stream will run on; the hardware measures it)
+			undo.vidM = ModeSet::dpVidM(liveTiming.pixelClockKHz, DpTrain::symbolClockKHz(vidRate));
 		returnMc = bootScanout();
 		returnPitch = (regReadDmu(2, Pipe::Reg::kHubpSurfacePitch) & 0xffff) + 1;
 		const uint32_t viewport = regReadDmu(2, Pipe::Reg::kHubpViewportDim);
@@ -5508,7 +5951,38 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 			return kIOReturnUnsupported;
 		surfaceRecovery = true;
 	}
-	bool applied = runPlan(modePlan);
+	// rdna4-linkup: the link (and the stream's depth) the mode needs, with the stream down and the plan not yet run; if that
+	// fails the previous mode is put back below, on the old link when it trained again.
+	bool linkReady = true, linkDead = false;
+	if (dp && linkUpLevel()) {
+		if (link.need == DpTrain::LinkNeed::Upgrade) {
+			bool oldBack = false;
+			linkReady = upgradeBootDpLink(link.target, link.force8bpc, "mode switch", &oldBack);
+			if (!linkReady) {
+				linkDead = bootLinkDead;
+				vidRate = bootDpLink.rate;
+				FBLOG("modes: switch to id %u: the larger link did not come up, the old link %s", m.id,
+				      oldBack ? "is trained again" : linkDead ? "is NOT back either: the display is dark" : "was left as it is");
+				// The way back (movePlane's surfaceReturn) was built for the larger link: its DP_VID_M seed goes with the rate
+				// the stream runs on now.
+				if (movePlane && !linkDead) {
+					const uint32_t vidReg = 0x2128 + digOff();
+					const uint32_t vidBack = ModeSet::dpVidM(liveTiming.pixelClockKHz, DpTrain::symbolClockKHz(vidRate)) & 0xffffff;
+					for (size_t i = 0; i < surfaceReturn.count; i++) {
+						ModeSet::Step &st = surfaceReturn.steps[i];
+						if (st.op == ModeSet::Op::Update && st.seg == 2 && st.dword == vidReg && st.mask == 0xffffff)
+							st.value = vidBack;
+					}
+				}
+			}
+		} else if (link.force8bpc) {
+			linkReady = bootStreamDown() && setBootDp8bpc("mode switch");
+		}
+		// UCLK held before the stream is lit at the faster mode, not after (as relightBootPipe does).
+		if (linkReady)
+			memoryClockFollowDisplays(&m.t);
+	}
+	bool applied = linkReady && runPlan(modePlan);
 	uint64_t periodNs = 0;
 	if (applied && movePlane) {
 		applied = surfaceLatched(t.surface, t.pitchPx, m.t.hActive, m.t.vActive);
@@ -5546,6 +6020,15 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 		return kIOReturnSuccess;
 	}
 
+	if (dp && linkUpLevel())
+		memoryClockFollowDisplays();   // (the hold asked for above follows what runs)
+	// Neither the larger link nor the old one trained: nothing is started on a link that is not up (the stream stays off, the
+	// plane was not moved yet, so there is nothing to put back); the display is dark until a link comes up.
+	if (linkDead) {
+		surfaceRecovery = false;
+		FBLOG("modes: switch to id %u failed: no link is trained, the stream stays off (the display is dark)", m.id);
+		return kIOReturnIOError;
+	}
 	if (movePlane) {
 		const bool restored = restoreDpPlane();
 		FBLOG("modes: surface switch failed, previous plane %s", restored ? "restored" : "recovery pending");
@@ -7094,7 +7577,7 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 	};
 	// DISPCLK for the mode before the pipe runs it, as the boot display's switch does it
 	dispclkPendingKHz = m.t.pixelClockKHz;
-	if (!raiseDispclkFor(m.t.pixelClockKHz)) {
+	if (!raiseDispclkFor(m.t.pixelClockKHz, false, true)) {
 		FBLOG("pipe2: switch to id %u refused: DISPCLK %u kHz for it not held (held %u)", m.id,
 		      dispclkForKHz(m.t.pixelClockKHz), dispclkHeldKHz);
 		dispclkPendingKHz = 0;

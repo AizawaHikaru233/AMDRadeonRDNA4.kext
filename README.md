@@ -441,6 +441,7 @@ default).
 | `rdna4-pvmac2=1` | The paravirtual device reports Mac GPU family 2: WebGL in Safari (Chrome's does not run yet). |
 | `rdna4-pvscaled=0` | No scaled modes larger than the monitor. |
 | `rdna4-pvfast=0` | Each size at the refresh nearest 60 Hz, not its fastest. |
+| `rdna4-linkup=1` | The boot display's DisplayPort link trained up to the monitor's largest (HBR3) when a mode needs it, for 2560x1440 at 200 and 240 Hz; `2`: also a link the firmware left degraded, at start-up (default off). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | The firmware's display firmware, not the kext's own; the display engine as the firmware left it, not started from nothing; a real cold start from a reset card. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | The clock minimums asked of the power-management firmware (`rdna4-dispclk=0`: clocks left alone, no 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Where compute jobs run (2, the default: address spaces from a pool, one per app; 1: two shared kernel queues and eight address spaces); recovery from a hung job off. |

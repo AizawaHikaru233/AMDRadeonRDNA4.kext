@@ -322,13 +322,17 @@ public:
 	// the kext holds (dispclkTargetKHz); the boot pixel clock if either is not known. The link is not retrained.
 	uint32_t bootDpMaxKHz();
 	uint32_t bootDpLinkKHz { 0 };   // what the firmware's link carries at 8 bpc, read when the mode table is built
+	uint32_t bootDpLinkKHzFirmware { 0 };   // the same before rdna4-linkup counts the sink's largest link in (bootDpLinkKHz)
+	uint32_t bootDpLinkKHzGop { 0 };   // what the GOP's own link carried, before rdna4-linkup=2 trained it up (0: it did not)
+	bool linkUpOffered { false };      // the mode table was built for a link trained up on demand (rdna4-linkup)
 	uint32_t dispclkTargetKHz() const;
 	// DISPCLK raised for a mode (clk.cpp): what it needs, and up to what the kext raises it.
 	static constexpr uint32_t kDispclkCeilingKHz = 1400000;
 	uint32_t dispclkHeldKHz { 0 };
 	uint32_t dispclkPendingKHz { 0 };   // the pixel clock an extra pipe is being switched to: lowerDispclk keeps what it needs
 	uint32_t dispclkForKHz(uint32_t pixelKHz) const;
-	bool raiseDispclkFor(uint32_t pixelKHz, bool odm2 = false);
+	bool raiseDispclkFor(uint32_t pixelKHz, bool odm2 = false, bool extraPipe = false);   // extraPipe: for the selected extra pipe
+	bool dualNeedsDcfclk(uint32_t pixelKHz, bool extraPipe);
 	void lowerDispclk();
 	void releaseOdm2Dcfclk();
 	bool dcfclkOdm2Held { false };
@@ -337,6 +341,29 @@ public:
 	// lost its power comes back without either: the firmware's own training left the Samsung with one lane (card, 2026-12-22).
 	bool bootLinkFits();
 	bool dscOrUhbrLit() const { return dscLit || uhbrLit; }
+	// rdna4-linkup (off without it): 1 = the boot display's link is trained up to the sink's largest (HBR3 x4) when a mode needs
+	// it, and the mode list offers what that carries; 2 = also at attach, before the mode table, when the firmware trained less
+	// than HBR2 on four lanes. Without it the firmware's link is left alone.
+	static uint32_t linkUpLevel();
+	// Whether the boot display's link may be trained up at all: DisplayPort on link encoder 0, a known 8b/10b link of a sink that
+	// has a larger one, nothing but the plain stream lit.
+	bool bootLinkUpgradable();
+	// The stream down, the sink to D3, the transmitter off, `want` trained, the stream encoder tied to the link: the stream stays
+	// off for the caller to start. On failure the old link is trained again (*oldBack). force8bpc: DP_PIXEL_FORMAT to 8 bpc
+	// while the stream is down.
+	bool upgradeBootDpLink(const DpTrain::Link &want, bool force8bpc, const char *why, bool *oldBack);
+	bool setBootDp8bpc(const char *why);
+	// What a mode switch of the boot display needs of its link (DpTrain::chooseStream, from the link and stream format as they are
+	// now); Fits without rdna4-linkup or where the format is not one that is understood.
+	void planBootLink(const Edid::DetailedTiming &to, DpTrain::StreamChoice &out);
+	bool bootStreamDown();
+	// Whether the boot display's stream can be started again at the timing it runs (restartBootStream): its pipe target and its
+	// pixel-rate DTO read, and no console the firmware stretches (the plane's viewport and scaler are kept as they are).
+	bool bootStreamRestartable();
+	bool restartBootStream(const Edid::DetailedTiming &timing);
+	void upgradeDegradedBootLink();
+	bool bootLinkDead { false };   // neither the larger link nor the old one trained: the display is dark
+	void recoverDeadBootLink();    // the display is back and the link is dead: a mode switch to the live mode
 	bool bootLinkLost { false };   // it does not: the running mode counts as not set, so that setting it lights the pipe again
 	// rdna4-dcninit=1, a test of lighting the displays when nothing set them up, on a warm card, in a cold start's
 	// order: once the kext's DMUB firmware runs and the display clocks are raised (smuStarted). The lit extra pipes
@@ -367,6 +394,8 @@ public:
 	class RDNA4Compute *compute { nullptr };   // the runtime beside this device (its sleep and wake: see sleepWakeMessage)
 	bool coldBoot { false };   // also from a wake (rdna4-syssleep): the card lost its power and its state
 	bool coldStartPending { false };   // a wake's power loss whose cold start (coldStartHeads) has not run yet
+	bool coldRestoring { false };      // coldStart() sets the mode from before the power loss: link planning is not held back
+	bool coldStartHolds() const { return coldStartPending && !coldRestoring; }
 	void captureGopState();    // the GOP's scanout address, DCHUB timer and boot link, for a later cold start
 	uint32_t vramMark { 0 };   // what sleepWakeMessage wrote into VRAM before sleep (0: nothing)
 	uint32_t sleepRebar[6] {};   // the Resizable BAR controls before sleep (OpenCore's sizes: a power loss sets the defaults)
@@ -593,10 +622,12 @@ private:
 	bool readReceiverCaps(uint8_t aux, uint8_t (&caps)[16]);   // DPCD 0x000, or the extended block at 0x2200 (Linux's rule)
 	void readDscCaps(uint8_t aux, DpTrain::Sink &sink, const char *who);   // DPCD 1.4: the sink's DSC decoder, logged
 	void readUhbrCaps(uint8_t aux, const uint8_t caps[16], DpTrain::Sink &sink, const char *who);   // DP 2.x: 128b/132b UHBR & LTTPR caps, logged
-	void memoryClockFollowDisplays();   // UCLK held at its top level for a 4K-class extra display or a fast boot mode (clk.cpp)
+	// UCLK held at its top level for a 4K-class extra display or a fast boot mode (clk.cpp); `pending`: a mode about to be lit, on
+	// the selected extra pipe or the boot pipe
+	void memoryClockFollowDisplays(const Edid::DetailedTiming *pending = nullptr, bool extraPipe = false);
 	bool raiseDisplayClocks();
 	uint32_t topDpmLevel(uint32_t clk);
-	void memoryClockFollowDisplaysLocked();
+	void memoryClockFollowDisplaysLocked(const Edid::DetailedTiming *pending, bool extraPipe);
 	void memoryPstateFollowDisplays();   // memory clock changes allowed while the lit modes' blanks hide them (clk.cpp)
 	bool litBlankTooShort() const;       // a lit mode's vertical blank too short to hide a memory clock switch (clk.cpp)
 	void logDisplayClocks();
@@ -683,7 +714,7 @@ private:
 	bool runSteps(const ModeSet::Step *steps, size_t count, const Dmub::Cmd *cmds, size_t ncmds,
 	              const char *tag, uint32_t otgOffset, const Pipe2::AuxWrite *aux = nullptr);
 	DpTrain::Result trainLink(uint8_t aux, uint8_t link, uint8_t hpd, uint8_t conn, const DpTrain::Sink &sink,
-	                          const DpTrain::Link &settings, bool offFirst, DpTrain::Report &rep);
+	                          const DpTrain::Link &settings, bool offFirst, DpTrain::Report &rep, bool streamOff = false);
 	// The second pipe on DisplayPort: its sink's capabilities (with its EDID),
 	// and the link for the mode it is to carry (xp().aux, .sink, .link).
 	bool readSecondDpSink(uint8_t aux);
