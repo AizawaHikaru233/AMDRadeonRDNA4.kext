@@ -4001,9 +4001,15 @@ DpTrain::Result RDNA4Device::trainLink(uint8_t aux, uint8_t link, uint8_t hpd, u
 		ModeSet::Step s[DpPhy::kMaxSteps];
 		Dmub::Cmd cmd;
 		if (x->uhbr) {
+			if (!DpPhy::transmitterDisableSafe(x->link))
+				return x->steps(s, DpPhy::hpoOffSteps(x->hpoInst, s));
 			DpPhy::buildHpoDisable(cmd, x->link, x->hpd);
 			return x->dmub(cmd) && x->steps(s, DpPhy::hpoOffSteps(x->hpoInst, s));
 		}
+		// DMUB's TransmitterDisable on a link other than 0 stopped the whole card (pipe2.cpp 'O'): there the register steps
+		// of the link going off run and the transmitter stays on, as the second pipe's sleep leaves it.
+		if (!DpPhy::transmitterDisableSafe(x->link))
+			return x->steps(s, DpPhy::offSteps(x->link, s));
 		DpPhy::buildDisable(cmd, x->link, x->hpd, x->conn);
 		return x->dmub(cmd) && x->steps(s, DpPhy::offSteps(x->link, s));
 	};
