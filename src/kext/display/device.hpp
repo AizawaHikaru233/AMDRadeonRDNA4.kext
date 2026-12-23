@@ -261,6 +261,7 @@ public:
 		SmuHold &operator=(const SmuHold &) = delete;
 	};
 	bool uclkHeld { false }, uclkKnown { false };   // memoryClockFollowDisplays: what UCLK's hard minimum is now
+	bool uclkPinned { false };   // rdna4-uclk holds UCLK at its top level (raiseDisplayClocks)
 	bool pstateAllowed { false }, pstateKnown { false };   // memoryPstateFollowDisplays: what DCHUBBUB's arbiter is set to
 	bool pipe2DpAllowed { false };
 	bool readSecondEdid(uint8_t hpd);

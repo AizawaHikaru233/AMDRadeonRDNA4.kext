@@ -465,6 +465,7 @@ bool RDNA4Device::raiseDisplayClocks()
 	uint32_t dispclk = 0;
 	bool met = true;
 
+	uclkPinned = false;
 	if (Trial::option("rdna4-dispclk", dispclk) && !dispclk)
 		return false;
 
@@ -475,8 +476,16 @@ bool RDNA4Device::raiseDisplayClocks()
 		if (mhz == kTopLevel)
 			mhz = topDpmLevel(c.id);
 
-		if (mhz && !smuSetHardMin(c.id, c.name, mhz) && c.required)
+		const bool held = mhz && smuSetHardMin(c.id, c.name, mhz);
+
+		if (mhz && !held && c.required)
 			met = false;
+
+		if (held && c.id == kPpclkUclk) {
+			const uint32_t top = topDpmLevel(kPpclkUclk);
+
+			uclkPinned = top && mhz >= top;
+		}
 	}
 
 	logDispclkDivider();
@@ -578,7 +587,7 @@ void RDNA4Device::memoryClockFollowDisplays()
 /*
  * Memory clock changes allowed at any time (allowMemoryPstate) while every lit
  * mode's vertical blank hides a switch, or while UCLK is already held at its
- * top DPM level (uclkHeld: no UCLK switch can underflow a short-blank mode,
+ * top DPM level (uclkHeld, or rdna4-uclk with that level or more: no UCLK switch can underflow a short-blank mode,
  * while keeping DCHUBBUB_ARB_DRAM_STATE_CNTL open avoids 2.7 s FCLK/SMU
  * P-state stalls at 4K@240Hz). Otherwise the GOP's setting is kept so a short
  * blank with free UCLK is never forced through a switch (rdna4-pstateallow=0:
@@ -588,7 +597,7 @@ void RDNA4Device::memoryClockFollowDisplays()
 void RDNA4Device::memoryPstateFollowDisplays()
 {
 	const bool fit = !litBlankTooShort();
-	const bool allow = fit || (uclkKnown && uclkHeld);
+	const bool allow = fit || (uclkKnown && uclkHeld) || uclkPinned;
 
 	if (pstateAllowed == allow && pstateKnown)
 		return;
