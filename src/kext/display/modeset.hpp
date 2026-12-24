@@ -169,6 +169,11 @@ bool scaleDpDto(const DpDto &now, uint32_t fromKHz, uint32_t toKHz, DpDto &out);
 // (scrambling on, clock at a quarter rate) above it, as write_scdc_data has it.
 constexpr uint32_t kMaxTmdsKHz      = 600000;
 constexpr uint32_t kScrambleFromKHz = 340000;
+
+// DisplayPort: the DIG takes two pixels a cycle from here (a stream above the 720 MHz DPREFCLK; Linux's
+// enc401_set_dig_input_mode and enc401_stream_encoder_dp_unblank). DIGn_DIG_FIFO_CTRL0 [9:8] = 1 and
+// DPn_DP_VID_TIMING [15:14] = 1 above it, 0 at or below it.
+constexpr uint32_t kTwoPixelsFromKHz = 720000;
 constexpr uint32_t scdcTmdsConfig(uint32_t pixelClockKHz) { return pixelClockKHz > kScrambleFromKHz ? 3 : 0; }
 // The TMDS clock of an HDMI stream at 8 bpc: the pixel clock, or half of it in
 // YCbCr 4:2:0 (dce110_resource_build_pipe_hw_param).

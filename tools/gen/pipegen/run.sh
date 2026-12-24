@@ -240,6 +240,13 @@ python3 "$here/mkgolden.py" "$B/dp-trace.txt" "$(git -C "$L" rev-parse HEAD)" > 
 cp -f "$B/dp_retime_linux.inc" "$repo/test/ref/dp_retime_linux.inc"
 echo "wrote test/ref/dp_retime_linux.inc"
 
+# The same above 720 MHz (two pixels a cycle in the DIG and the DP stream encoder, the DTO's integer part 1): the AOC Q27G4ZR's
+# 2560x1440@240 (992260 kHz, 8 bpc, four HBR3 lanes), for the host test of the engine's two-pixel rule.
+"$B/pipegen" dp 0 0 0 1  2560 48 32 80  1440 3 5 72  992260 1 0 0 > "$B/dp-hi-trace.txt"
+python3 "$here/mkgolden.py" "$B/dp-hi-trace.txt" "$(git -C "$L" rev-parse HEAD)" > "$B/dp_retime_hi_linux.inc"
+cp -f "$B/dp_retime_hi_linux.inc" "$repo/test/ref/dp_retime_hi_linux.inc"
+echo "wrote test/ref/dp_retime_hi_linux.inc"
+
 # The reference for the host test of DisplayPort link training (src/kext/io/dp/dptrain.cpp, src/kext/io/dp/dpphy.cpp): Linux lighting
 # a DisplayPort stream on pipe 1, four lanes at HBR2, against simulated sinks ("kind:swing:pre", see pipegen.c)
 # that ask for different lane drive, through DIG0 on link 0 (HPD1); a:1:3 never equalises: Linux's four

@@ -363,6 +363,9 @@ bool build(const Target &t, Plan &out, const char **why) {
 			b.write(kDpMsaParam1 + dig + i, msa[i], msaWhat[i]);
 
 		// --- setup_dio_stream_encoder: enc35_enable_fifo ---
+		// OUTPUT_PIXEL_PER_CYCLE: two above 720 MHz (enc401_set_dig_input_mode), one at or below it.
+		const bool twoPixels = t.to.pixelClockKHz > kTwoPixelsFromKHz;
+		b.update(kDigFifoCtrl0 + dig, 0x3u << 8, twoPixels ? 0x1u << 8 : 0, "dig fifo pixels per cycle");
 		b.update(kDigFifoCtrl0 + dig, 0x1fu << 2, 7u << 2, "dig fifo start level 7");
 		b.update(kDigFifoCtrl0 + dig, 0x2, 0x2, "dig fifo reset");
 		b.delay(10, "dig fifo reset");
@@ -372,6 +375,7 @@ bool build(const Target &t, Plan &out, const char **why) {
 
 		// --- enc401_stream_encoder_dp_unblank ---
 		b.update(kDpVidTiming + dig, 1u << 8, 0, "dp m/n measurement off");
+		b.update(kDpVidTiming + dig, 0x3u << 14, twoPixels ? 0x1u << 14 : 0, "dp vid timing pixels per cycle");
 		b.update(kDpVidN + dig, 0xffffff, 0x8000, "dp vid n");
 		b.update(kDpVidM + dig, 0xffffff, t.vidM & 0xffffff, "dp vid m (first value)");
 		b.update(kDpVidTiming + dig, 1u << 8, 1u << 8, "dp m/n measurement on");
