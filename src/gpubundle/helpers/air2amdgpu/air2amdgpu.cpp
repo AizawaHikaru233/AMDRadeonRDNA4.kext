@@ -2148,8 +2148,10 @@ static std::string legalize(Function &k) {
 			                 },
 			                 wrapTexel, r);
 		};
-		auto refused = [&]() {   // a write to another level; a sample's minimum LOD, run-time offset, or any offset into an array
+		auto refused = [&]() {   // a write to another level; a sample's minimum LOD, run-time offset, or any offset into an array; a gather's
 			const unsigned n = c->arg_size();
+			if (tex.starts_with("gather_") && !tex.contains("_cube"))   // (.., i1, offset, [component], access)
+				return n > 4 && !isa<Constant>(c->getArgOperand(n - (tex.contains("texture_") ? 3 : 2)));
 			if (tex.starts_with("write_texture_"))   // (.., value, level, access)
 				return n > 2 && !tex.contains("_buffer_") && !match(c->getArgOperand(n - 2), m_Zero());
 			if (!tex.starts_with("sample_") || tex.starts_with("sample_texture_2d.") || n < 7)
