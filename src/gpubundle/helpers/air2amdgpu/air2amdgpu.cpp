@@ -1943,6 +1943,12 @@ static std::string legalize(Function &k) {
 	for (Instruction &i : instructions(k))
 		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->getCalledFunction()->getName().starts_with("air."))
 			airCalls.push_back(c);
+	for (Instruction &i : instructions(k))
+		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->getCalledFunction()->getName() == "llvm.agx3.yield") {
+			// a pause in a loop that waits for another threadgroup (MPS's decoupledLookback_scan_*): of 64 clocks or so here
+			IRBuilder<>(c).CreateIntrinsic(Intrinsic::amdgcn_s_sleep, {}, {ConstantInt::get(Type::getInt32Ty(c->getContext()), 1)});
+			gone.push_back(c);
+		}
 	for (CallInst *c : airCalls) {
 		Function *f = c->getCalledFunction();
 		StringRef name = f->getName().drop_front(4);
@@ -4280,11 +4286,12 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	remaindersOf16(*entry);
 	if (!errors->first.empty())
 		return "LLVM cannot compile it: " + errors->first;
-	// A call of something that has no code: built, it would jump to address 0 and hang the ring.
+	// A call of something that has no code: built, it would jump to address 0 and hang the ring. Apple's own backend intrinsics too
+	// (llvm.agx2.f32matmad4x4 in MPS's Winograd convolutions): isIntrinsic() goes by the "llvm." of the name alone.
 	for (Function &f : m)
 		for (Instruction &i : instructions(f))
 			if (auto *c = dyn_cast<CallBase>(&i))
-				if (auto *callee = dyn_cast<Function>(c->getCalledOperand()->stripPointerCasts()); callee && callee->isDeclaration() && !callee->isIntrinsic())
+				if (auto *callee = dyn_cast<Function>(c->getCalledOperand()->stripPointerCasts()); callee && callee->isDeclaration() && callee->getIntrinsicID() == Intrinsic::not_intrinsic)
 					return callee->getName().str() + " is not supported yet";
 	if (getenv("RDNA4_AIR2AMDGPU_IR"))   // the module as it goes to the code generator (llc takes it)
 		entry->getParent()->print(errs(), nullptr);
