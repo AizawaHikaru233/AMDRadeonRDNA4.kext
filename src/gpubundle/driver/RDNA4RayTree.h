@@ -37,6 +37,22 @@ static uint64_t rtBytes(uint64_t primitives, uint64_t data, uint64_t geometries)
 static uint64_t rtRecordBytes(uint64_t instances) { return (16 + 4 * kRtInstanceWords * instances + kRtNodeBytes - 1) & ~(uint64_t)(kRtNodeBytes - 1); }
 static uint64_t rtInstanceBytes(uint64_t instances) { return rtRecordBytes(instances) + (sizeof(RtBoxes) + 4) * std::max(instances, (uint64_t)1); }
 
+// Makes sure rtBuild can sort a primitive by its centre: one with a NaN in it, how Vulkan and Direct3D mark one that is not there, or a triangle
+// without an end becomes a point, a triangle no ray meets. A box without an end ends far out.
+static float rtFar(float x) { return fabsf(x) > 1e37f ? copysignf(1e37f, x) : x; }
+static void rtPlaceable(RtTri *t)
+{
+	for (float &x : t->v) {
+		if (t->flags & kRtBox)
+			x = rtFar(x);
+		if (!(fabsf(x) <= 1e37f)) {
+			memset(t->v, 0, sizeof t->v);
+			t->flags &= ~kRtBox;
+			return;
+		}
+	}
+}
+
 // Half the surface area of a box (the SAH's measure; the factor does not change which split is cheapest).
 static float rtArea(const float lo[3], const float hi[3])
 {
@@ -277,8 +293,8 @@ static RtTri rtWorldBox(const float m[3][4], const float box[6], uint32_t instan
 			const double a = (double)m[r][c] * box[c], b = (double)m[r][c] * box[3 + c];
 			lo += fmin(a, b), hi += fmax(a, b), most += fmax(fabs(a), fabs(b));
 		}
-		t.v[r] = t.v[6 + r] = (float)(lo - most * 0x1p-18);
-		t.v[3 + r] = (float)(hi + most * 0x1p-18);
+		t.v[r] = t.v[6 + r] = rtFar((float)(lo - most * 0x1p-18));
+		t.v[3 + r] = rtFar((float)(hi + most * 0x1p-18));
 	}
 	t.prim = instance;
 	return t;

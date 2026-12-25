@@ -5522,6 +5522,7 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 					return rdna4Error([NSString stringWithFormat:@"box %lu of geometry %u is past its buffer", (unsigned long)i, geom], 0);
 				memcpy(to->v, vb + i * step, 24);
 				memcpy(to->v + 6, vb + i * step, 12);
+				rtPlaceable(to);
 				continue;
 			}
 			for (int k = 0; k < 3; k++) {
@@ -5536,6 +5537,7 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 						p[r] = m[r][0] * q[0] + m[r][1] * q[1] + m[r][2] * q[2] + m[r][3];
 				}
 			}
+			rtPlaceable(to);
 		}
 		geom++;
 	}
@@ -5673,8 +5675,8 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 		rtMatrix(inst, rows, a);
 		const float det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
 		                  a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-		if (!blas || fabsf(det) < 1e-20f)
-			continue;   // no structure, or a degenerate transform: an instance no ray meets (address 0)
+		if (!blas || !(fabsf(det) >= 1e-20f) || !isfinite(det) || !isfinite(a[0][3]) || !isfinite(a[1][3]) || !isfinite(a[2][3]))
+			continue;   // no structure, or a transform that is degenerate or not finite: an instance no ray meets (address 0)
 		float inv[3][3];
 		for (int r = 0; r < 3; r++)
 			for (int k = 0; k < 3; k++) {   // the adjugate's (r, k): the cofactor of (k, r)
