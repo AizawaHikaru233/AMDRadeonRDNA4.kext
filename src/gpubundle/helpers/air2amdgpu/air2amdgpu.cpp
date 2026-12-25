@@ -2066,8 +2066,13 @@ static std::string legalize(Function &k) {
 		const auto [op, type] = name.rsplit('.');   // e.g. "min.s" and "i32", "sqrt" and "f32", "wg" and "barrier"
 		// no intersection functions: rtlib.c's traversal takes none. A null texture: what MPS's depthwise convolution fills the slots of
 		// a texture array it does not use with.
+		// A null event: every event is one, as what makes others (simdgroup_async_copy) is refused, and waiting for them is nothing.
+		if (name == "wait_simdgroup_events") {
+			gone.push_back(c);
+			continue;
+		}
 		if (name == "get_null_intersection_function_table" || name.starts_with("get_null_texture") || name == "get_null_instance_acceleration_structure" ||
-		    name == "get_null_primitive_acceleration_structure") {
+		    name == "get_null_primitive_acceleration_structure" || name == "get_null_simdgroup_event") {
 			c->replaceAllUsesWith(ConstantPointerNull::get(cast<PointerType>(c->getType())));
 			gone.push_back(c);
 			continue;
