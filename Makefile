@@ -432,6 +432,7 @@ test: $(MACHSYM_TEST) $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $
 	$(MMIO_GUARD_TEST)
 	sh test/machsym-test.sh $(MACHSYM_TEST)
 	sh test/translator-test.sh $(AIR2AMDGPU)
+	sh test/translator-functions-test.sh $(AIR2AMDGPU)
 	sh test/test-efi.sh
 	bash test/check-isa.sh
 
