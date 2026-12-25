@@ -5294,7 +5294,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		                                                                  PointerType::get(ctx, 4)), Align(8));
 		// the element: per vertex, per instance (step rate 0: always the first), or constant
 		// The rate counts from the base instance: base + (instance - base) / rate.
-		Value *first = f->getArg(kBaseInstance);
+		Value *first = point ? static_cast<Value *>(b.getInt32(0)) : f->getArg(kBaseInstance);   // (a control point's is read in a function of its own)
 		Value *steps = b.CreateUDiv(b.CreateSub(instance, first), b.CreateSelect(b.CreateICmpEQ(rate, b.getInt32(0)), b.getInt32(1), rate));
 		Value *perInstance = b.CreateSelect(b.CreateICmpEQ(rate, b.getInt32(0)), b.getInt32(0), b.CreateAdd(first, steps));
 		Value *element = b.CreateSelect(b.CreateICmpEQ(step, b.getInt32(1)), vid, b.CreateSelect(b.CreateICmpEQ(step, b.getInt32(2)), perInstance,
