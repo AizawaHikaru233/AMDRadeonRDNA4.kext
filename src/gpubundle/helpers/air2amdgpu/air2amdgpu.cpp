@@ -327,12 +327,32 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
 
 // Metal's unpack_<unorm|snorm><4x8|2x16|10a2>_to_float, unpack_unorm565_to_float and unpack_unorm4x8_srgb_to_float (an integer into float2
 // to float4, or half) and pack_float_to_<...> (back, rounded to nearest, a NaN as 0); null for the others. The first component is in the
-// lowest bits, the 565's too (as Apple's compiler for its AMD cards has it).
+// lowest bits, the 565's too (as Apple's compiler for its AMD cards has it). And reads of rg11b10f<T> and rgb9e5<T>, floats for all that AIR
+// calls them unorm: 11, 11 and 10 bits as a half's without its sign and lowest bits; three 9-bit integers times 2^(the top 5 bits - 24).
 static Value *packOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 	const bool unpack = op.consume_front("unpack.");
 
 	if (!unpack && !op.consume_front("pack."))
 		return nullptr;
+	if (unpack && (op == "unorm.rg11b10f" || op == "unorm.rgb9e5")) {
+		Value *bits = c->getArgOperand(0), *r = PoisonValue::get(c->getType());
+		auto *vt = dyn_cast<FixedVectorType>(c->getType());
+		if (!vt || vt->getNumElements() != 3 || !bits->getType()->isIntegerTy(32))
+			return nullptr;
+		const bool shared = op.ends_with("e5");
+		Value *scale = b.CreateBitCast(b.CreateShl(b.CreateAdd(b.CreateLShr(bits, 27), b.getInt32(127 - 24)), 23), b.getFloatTy());
+		for (unsigned k = 0; k < 3; k++) {
+			Value *v;
+			if (shared) {
+				v = b.CreateFMul(b.CreateUIToFP(b.CreateAnd(b.CreateLShr(bits, 9 * k), 0x1ff), b.getFloatTy()), scale);
+			} else {
+				Value *half = k < 2 ? b.CreateShl(b.CreateAnd(b.CreateLShr(bits, 11 * k), 0x7ff), 4) : b.CreateShl(b.CreateLShr(bits, 22), 5);
+				v = b.CreateBitCast(b.CreateTrunc(half, b.getInt16Ty()), b.getHalfTy());
+			}
+			r = b.CreateInsertElement(r, b.CreateFPCast(v, vt->getElementType()), k);
+		}
+		return r;
+	}
 
 	const bool srgb = op.consume_back(".srgb"), snorm = op.consume_front("snorm");
 
