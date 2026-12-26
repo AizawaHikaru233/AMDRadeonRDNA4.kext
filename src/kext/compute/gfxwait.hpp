@@ -24,17 +24,20 @@ struct GfxWaves {
 			otherVmid = v, otherPasid = wavePasid;
 	}
 	bool onlyOthers() const { return otherVmid && !mine; }
+	bool onlyMine() const { return mine && !otherVmid; }
+	bool none() const { return !mine && !otherVmid; }
 };
 
 // One wait, in any unit of time: past `patience` it goes on while something moves, up to `most` in all.
 struct GfxStall {
 	uint64_t start, patience, most, still;
 	uint64_t movedAt { 0 }, where { 0 };
-	uint32_t seen { 0 };
+	uint32_t seen { 0 }, empty { 0 };
+	static constexpr uint32_t kEmpty = 4;
 
 	enum class Next {
 		Wait,
-		Look,   // nothing moved for `still`: hung, unless another client's waves run (then othersRun)
+		Look,   // nothing moved for `still`: look whose waves run, and ask hung()
 		End,    // `most` is over
 	};
 	// at: where the CP is; fence: the client's last one reached; busy: work is known that moves neither
@@ -47,11 +50,20 @@ struct GfxStall {
 			where = at;
 			seen = fence;
 			movedAt = now;
+			empty = 0;
 			return Next::Wait;
 		}
 		return now - movedAt > still ? Next::Look : Next::Wait;
 	}
-	void othersRun(uint64_t now) { movedAt = now; }
+	// After a look: the client's own waves, and nobody else's, hang. With nobody's at all the pipe may just be between two dispatches (one's
+	// caches written back, the next queue put on): that is a hang only when it was so in kEmpty looks, `still` apart, with nothing moving.
+	bool hung(uint64_t now, const GfxWaves &waves) {
+		if (waves.onlyMine())
+			return true;
+		movedAt = now;
+		empty = waves.otherVmid ? 0 : empty + 1;
+		return empty >= kEmpty;
+	}
 };
 
 #endif

@@ -4844,7 +4844,7 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	nanoseconds_to_absolutetime(static_cast<uint64_t>(kStillMs) * 1000000, &still);
 	GfxStall stall { t0, span, moving, still };
 	stall.seen = *fenceCpu;
-	bool done = false, behind = false, late = false;
+	bool done = false, behind = false, late = false, own = false;
 	for (uint32_t polls = firstPoll;; polls++) {
 		gfxPump();   // (debug.rdna4_gfxq0depth: the IB waited for may still be held)
 		done = fenceReached(*fenceCpu, fence);
@@ -4863,12 +4863,13 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 		}
 		if (next == GfxStall::Next::Look) {
 			const GfxWaves waves = gfxWavesFor(c, true);
-			if (!waves.otherVmid)
+			if (stall.hung(now, waves)) {
+				own = waves.mine;
 				break;
-			if (!behind)
+			}
+			if (waves.otherVmid && !behind)
 				RLOG("vmid %u: gfx fence %u waits behind address space %u = PASID %u (%s)", c.vmid, fence, waves.otherVmid, waves.otherPasid, why);
-			behind = true;
-			stall.othersRun(now);
+			behind |= waves.otherVmid != 0;
 		}
 		if (sleepAbortWanted()) {              // P7: a sleep was requested: end the wait WITHOUT wedging the ring (a timeout would halt PFP/ME)
 			waitAborted = true;
@@ -4915,12 +4916,16 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 		return true;
 	}
 	RLOG("vmid %u: gfx fence %u not reached after %u ms, %s (%s)", c.vmid, fence, static_cast<uint32_t>(ns / 1000000),
-	     late ? "as long as a wait may last" : "nothing moving for 30 ms", why);
+	     late ? "as long as a wait may last" : own ? "its own waves run and nothing moves" : "nothing moves and nobody's waves run", why);
 	if (!c.gfxOutstanding)
 		return false;   // it was given up before, with the client's queue: nothing of its is on the ring to end
 	const uint32_t newest = c.gfxFences[c.gfxOutstanding - 1];
 	for (uint32_t i = 0; late && i < 2; i++) {   // (twice: the one ended may have had more than one behind it)
-		const GfxWaves waves = gfxWavesFor(c, false);
+		GfxWaves waves = gfxWavesFor(c, false);
+		for (uint32_t ms = 0; ms < 20 && waves.none() && !fenceReached(*fenceCpu, newest); ms++) {   // (between two dispatches)
+			IOSleep(1);
+			waves = gfxWavesFor(c, false);
+		}
 		if (!waves.onlyOthers())
 			break;
 		if (gfxEndOther(c, waves, newest, why)) {

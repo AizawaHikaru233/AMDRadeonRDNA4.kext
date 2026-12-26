@@ -26,10 +26,8 @@ static Outcome wait(uint64_t patience, uint64_t otherEnds, uint64_t own, bool wa
 			w.note(hw2(10), 26);
 		else if (waves)
 			w.note(hw2(2), 3);
-		if (next == GfxStall::Next::Look && w.onlyOthers()) {
-			stall.othersRun(now);
+		if (next == GfxStall::Next::Look && !stall.hung(now, w))
 			continue;
-		}
 		return { t, false, w.onlyOthers() };
 	}
 }
@@ -45,11 +43,30 @@ int main() {
 	assert(!o.done && o.at == 2001 && o.othersHeld);
 	o = wait(2000, ~0ull, 5);
 	assert(!o.done && o.at == 2001 && o.othersHeld);
-	// The client's own work hangs: as soon as before, with and without waves
-	for (bool waves : { true, false }) {
-		o = wait(50, 0, ~0ull, waves);
-		assert(!o.done && !o.othersHeld && o.at == 82);
+	// The client's own work hangs: as soon as before with its waves on the pipe, and 0.1 s later without any
+	o = wait(50, 0, ~0ull);
+	assert(!o.done && !o.othersHeld && o.at == 82);
+	o = wait(50, 0, ~0ull, false);
+	assert(!o.done && !o.othersHeld && o.at >= 170 && o.at <= 180);
+	// One dispatch of 80 ms after another in front, with 3 ms between them when nobody's waves run and the CP has not moved yet: wherever a
+	// look falls, the wait goes on (WindowServer lost its queue to one that fell between them, 2026-12-26)
+	unsigned between = 0;
+	for (uint64_t shift = 0; shift < 83; shift++) {
+		GfxStall s { 0, 50, 2000, 30 };
+		for (uint64_t now = 0; now <= 1900; now++) {
+			const uint64_t t = now + shift;
+			const auto next = s.step(now, t / 83, 7, false);
+			assert(next != GfxStall::Next::End);
+			if (next != GfxStall::Next::Look)
+				continue;
+			GfxWaves w { 3, 2 };
+			if (t % 83 < 80)
+				w.note(hw2(10), 26);
+			between += w.none();
+			assert(!s.hung(now, w));
+		}
 	}
+	assert(between > 0);
 	// ... or behind another one's: 30 ms after that ended
 	o = wait(50, 500, ~0ull);
 	assert(!o.done && !o.othersHeld && o.at >= 530 && o.at <= 532);
