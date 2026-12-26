@@ -4766,6 +4766,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	};
 	int primitiveArgument = -1;   // fragment: its [[primitive_id]]
 	bool waveArgs = false;        // fragment: told its lane or how many there are: kept in waves of 32, as such kernels are
+	bool readsPlace = false;   // a fragment function's [[render_target_array_index]] or [[viewport_array_index]] (record "PLCE")
 	for (const MDOperand &op : inputs->operands()) {
 		const auto *a = cast<MDNode>(op);
 		const unsigned index = static_cast<unsigned>(mdInt(a, 0));
@@ -4904,9 +4905,9 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			waveArgs = true;
 		}
 		else if (!vertex && kind == "air.render_target_array_index")
-			from[index] = 14;
+			from[index] = 14, readsPlace = true;
 		else if (!vertex && kind == "air.viewport_array_index")
-			from[index] = 15;
+			from[index] = 15, readsPlace = true;
 		else
 			return std::string(vertex ? "vertex" : "fragment") + " input " + kind + " is not supported yet";
 	}
@@ -4984,12 +4985,11 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			if (getenv("RDNA4_DRAW_SCRATCH"))
 				clipMember = static_cast<int>(k);
 		}
-		// The layer: the host runs the draw once for each layer of a layered pass, and a primitive of another layer is put outside the
-		// view (MetalGraphicsPlayground's cube faces, a draw of six instances). ponytail: the vertex work six times over; the hardware's
-		// own (the misc position export, PA_CL_VS_OUT_CNTL, slices in the colour block) when that shows.
+		// The layer: exported for the hardware, for the native driver only (as the point size); a primitive of a layer the host's draw does
+		// not go into is put outside the view (MetalGraphicsPlayground's cube faces, a draw of six instances)
 		else if (vertex && kind == "air.render_target_array_index")
 			layerMember = static_cast<int>(k);
-		// the viewport likewise: the host runs the draw once for each, with that viewport and scissor
+		// the viewport likewise
 		else if (vertex && kind == "air.viewport_array_index")
 			viewportMember = static_cast<int>(k);
 		// [[sample_mask]]: exported (MRTZ's third channel; vkQuake's ambient-occlusion pass on MSAA)
@@ -5022,6 +5022,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	// draw's pixels from its vertices (the rows a draw reading its own target needs copied: Core Animation's menu-bar blends are quads of
 	// the bar's rows with a scissor of the whole 4K target, 2026-11-20).
 	uint32_t posm[3] = {};
+	const bool exportsIndices = (layerMember >= 0 || viewportMember >= 0) && getenv("RDNA4_DRAW_SCRATCH");   // (header bit 19)
 	if (vertex && position >= 0)
 		for (BasicBlock &bb : *air)
 			if (auto *ret = dyn_cast<ReturnInst>(bb.getTerminator()); ret && ret->getReturnValue()) {
@@ -5486,22 +5487,31 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		if (noPosition)
 			r = ConstantVector::get({ConstantFP::get(f32, 2.0), ConstantFP::get(f32, 2.0), ConstantFP::get(f32, 2.0), ConstantFP::get(f32, 1.0)});
 		Value *p = r->getType()->isStructTy() ? b.CreateExtractValue(r, static_cast<unsigned>(position)) : r;
+		Value *indices = b.getInt32(0);   // the layer | the viewport << 16, each less the host's first
 		for (const auto &[member, slot] : {std::pair<int, uint32_t>{layerMember, RDNA4_MTLC_TABLE_LAYER}, {viewportMember, RDNA4_MTLC_TABLE_VIEWPORT}}) {
 			if (member < 0)
 				continue;
 			// of another layer or viewport than the host's: outside the view (x, y, z = 2w)
 			Value *at = b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(slot)), PointerType::get(ctx, 4));
 			Value *drawn = b.CreateAlignedLoad(b.getInt32Ty(), at, Align(4));
-			Value *mine = b.CreateAdd(b.CreateZExtOrTrunc(b.CreateExtractValue(r, static_cast<unsigned>(member)), b.getInt32Ty()), b.getInt32(1));
-			Value *other = b.CreateAnd(b.CreateICmpNE(drawn, b.getInt32(0)), b.CreateICmpNE(drawn, mine));
+			Value *mine = b.CreateZExtOrTrunc(b.CreateExtractValue(r, static_cast<unsigned>(member)), b.getInt32Ty());
+			mine = b.CreateSub(mine, b.CreateAnd(drawn, 0xffff));
+			Value *inside = b.CreateICmpULT(mine, b.CreateLShr(drawn, 16)), *other = b.CreateAnd(b.CreateICmpNE(drawn, b.getInt32(0)), b.CreateNot(inside));
+			mine = b.CreateSelect(inside, mine, b.getInt32(0));
+			indices = b.CreateOr(indices, member == viewportMember ? b.CreateShl(mine, 16) : mine);
 			Value *w = b.CreateExtractElement(p, 3), *away = b.CreateFMul(w, ConstantFP::get(b.getFloatTy(), 2.0));
 			Value *outside = b.CreateInsertElement(b.CreateVectorSplat(4, away), w, 3);
 			p = b.CreateSelect(other, outside, p);
 		}
-		std::vector<Value *> positions {p};   // pos0, then those there are of: the point size, clip distances 0-3, 4-7
+		std::vector<Value *> positions {p};   // pos0, then those there are of: the point size and the indices, clip distances 0-3, 4-7
 		if (pointSizeMember >= 0) {   // x: a point's diameter in pixels
 			Value *size = b.CreateFPExt(b.CreateExtractValue(r, static_cast<unsigned>(pointSizeMember)), b.getFloatTy());
 			positions.push_back(b.CreateInsertElement(ConstantAggregateZero::get(v4f32), size, uint64_t(0)));
+		}
+		if (exportsIndices) {   // z: the layer in bits 0-10, the viewport in bits 16-19 (Mesa's ac_nir_export_position, gfx9+)
+			if (pointSizeMember < 0)
+				positions.push_back(ConstantAggregateZero::get(v4f32));
+			positions.back() = b.CreateInsertElement(positions.back(), b.CreateBitCast(indices, b.getFloatTy()), 2);
 		}
 		if (clipMember >= 0) {
 			Value *all = b.CreateExtractValue(r, static_cast<unsigned>(clipMember));
@@ -5788,6 +5798,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	                          ((vertex ? writesThroughPointer : written != 0) || writesTexture || readsFramebuffer || ordered ? 1u << 17 : 0)};
 	out.hsaco.assign(reinterpret_cast<const char *>(head), sizeof(head));
 	out.hsaco += code.str();
+	if (exportsIndices)   // bit 19 of the last word, a fragment stage's depth
+		out.hsaco[30] |= 8;
 	for (const Var &v : vars) {
 		const uint32_t entry[2] = {v.hash, (v.flat ? 1u : 0u) | (v.sprite ? 2u : 0u) | (v.primitive ? 4u : 0u)};
 		out.hsaco.append(reinterpret_cast<const char *>(entry), sizeof(entry));
@@ -5818,6 +5830,10 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	if (scratch) {
 		const uint32_t scrt[2] = {0x54524353 /* "SCRT" */, static_cast<uint32_t>(scratch)};
 		out.hsaco.append(reinterpret_cast<const char *>(scrt), sizeof(scrt));
+	}
+	if (readsPlace) {   // {"PLCE", 1}: a fragment function that reads the layer or the viewport it is drawn into: a draw for each
+		const uint32_t place[2] = {0x45434c50 /* "PLCE" */, 1};
+		out.hsaco.append(reinterpret_cast<const char *>(place), sizeof(place));
 	}
 	if (patch) {   // {"TESS", the corners of its patches | the control points it says they have << 8 (0: it does not say)}
 		const uint32_t tess[2] = {0x53534554 /* "TESS" */, (mdString(patch, 1) == "quad" ? 4u : 3u) |

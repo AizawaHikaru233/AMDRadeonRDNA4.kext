@@ -2394,6 +2394,7 @@ static NSUInteger unitsOf(NSUInteger texels, NSUInteger block) { return (texels 
 - (BOOL)mipInVram:(NSUInteger)level;
 - (BOOL)vramTarget;
 - (BOOL)tiled;          // a render target in 64KB_2D tiles: no address of a row, its blits go through copyTiled:
+- (void)colourLayers:(uint32_t)count words:(uint32_t[6])w;   // what the colour block is told to draw into `count` slices, this one the first
 - (void)storedImage:(uint32_t[8])t format:(uint32_t)raw select:(uint32_t)sel;   // its T# as another T# format of as many bytes and its DST_SEL
 - (BOOL)managedInVram;   // a managed texture that moveToVram: moved to the card's memory: the CPU reaches it through the kext (transferTarget)
 - (BOOL)copyVideoPlaneToMipBase:(RDNA4MTLTexture *)dst size:(MTLSize)size error:(NSError * __autoreleasing *)error;
@@ -3314,6 +3315,19 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 		t[3] = (t[3] & 0x0fffffffu) | 11u << 28;
 	t[1] |= (uint32_t)(_chainLevels - 1) << 12 | first << 25;   // MAX_MIP, BASE_LEVEL
 	t[3] |= (first + (uint32_t)levels - 1) << 15;               // LAST_LEVEL
+}
+
+// CB_COLOR0_BASE, VIEW (SLICE_MAX), VIEW2 (MIP_LEVEL), ATTRIB2 (MIP0_WIDTH, MIP0_HEIGHT), ATTRIB3 (MIP0_DEPTH, MAX_MIP, RESOURCE_TYPE 2D),
+// BASE_EXT: Mesa's ac_init_gfx12_cb_surface. The same memory as an array's T#: the hardware's own pitches for its size, and with mip levels
+// the whole chain and the level's number in it
+- (void)colourLayers:(uint32_t)count words:(uint32_t[6])w
+{
+	const uint64_t at = _chainLevels ? self.gpuBase - _offset + _chainAt : self.gpuBase;
+	const uint32_t wide = (uint32_t)(_chainLevels ? _chainWidth : _width), high = (uint32_t)(_chainLevels ? _chainHeight : _height);
+	w[0] = (uint32_t)(at >> 8), w[1] = (count - 1) << 14, w[2] = (uint32_t)_chainFirst;
+	w[3] = (wide - 1) << 16 | (high - 1);
+	w[4] = 1u << 24 | (_chainLevels ? (uint32_t)_chainLevels - 1 : 0) << 19 | (count - 1);
+	w[5] = (uint32_t)(at >> 40) & 0xff;
 }
 
 - (void)arrayDescriptor:(uint32_t[8])t level:(NSUInteger)level
@@ -7123,7 +7137,8 @@ enum { kMaxBufferIndex = 31, kTableBuffers = 31 };   // a stage's table holds bu
 // the arguments as text} (reflection), {"SCRT", u32 its bytes of scratch a lane} for a shader that uses scratch (older translations
 // have none: drawn as if it fits the ring), {"TESS", corners | control points << 8} for a post-tessellation one, and last {"ROGS", u32 the code's dword} for a fragment shader with raster order groups.
 enum { kRgfxMagic = 0x58464752u, kHead = 8, kTxrd = 0x44525854u, kTxwr = 0x52575854u, kPosm = 0x4d534f50u, kScrt = 0x54524353u,
-       kMrts = 0x5354524du, kArgr = 0x52475241u, kRogs = 0x53474f52u, kPsfl = 0x4c465350u, kTess = 0x53534554u };
+       kMrts = 0x5354524du, kArgr = 0x52475241u, kRogs = 0x53474f52u, kPsfl = 0x4c465350u, kTess = 0x53534554u,
+       kPlce = 0x45434c50u };
 
 enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 
@@ -7152,6 +7167,7 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 // write, by its header, among them: zeros); 0: to target 0 only
 @property (readonly, direct) uint32_t mrtExports;
 // the fragment function has raster order groups (its blob's ROGS record): run once a pixel and primitive, overlapping ones in their order
+@property (readonly, direct) BOOL readsPlace;            // the fragment code reads the layer or viewport it is drawn into (the blob's PLCE record)
 @property (readonly, direct) BOOL rasterOrdered;
 @property (readonly, direct) BOOL wave64;                // the fragment code is for waves of 64 pixels (the blob's PSFL record)
 @property (readonly, direct) BOOL keepsPixels;           // the fragment code never discards a pixel nor writes memory (the same record)
@@ -7172,6 +7188,13 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 @property (readonly, direct) uint32_t dynamicAttributes;   // by attribute location, not buffer index
 @property (readonly, direct) const uint32_t *attributes;    // the vertex descriptor as the vertex stage's records (RDNA4_MTLC_TABLE_ATTRIBUTES), 31 x 4
 @end
+
+// The layers of a layered pass (0: not one) and the viewports (0: the draw's own) that one draw goes into, its vertex shader naming each
+// primitive's
+typedef struct {
+	uint32_t layers, viewports;
+	struct { float rect[4], range[2]; uint32_t scissor[4]; } viewport[16];   // as RDNA4Draw's viewport, depthRange and scissor
+} RDNA4Several;
 
 // One draw as recorded: everything the device needs to run it.
 enum { kStageTextures = 16 };   // a stage's table holds samplers 0-15 and the textures that have levels (src/kext/include/rdna4mtlc.h)
@@ -7194,9 +7217,10 @@ typedef struct {
 	uint32_t scissor[4];                // x, y, width, height in pixels (the whole target when none was set)
 	uint32_t covered[4];                // what of it the draw can write: its vertices' bounds where those are known (bound:), else the scissor
 	uint32_t attachment;                // the colour attachment the draw goes into (RDNA4_MTLC_TABLE_ATTACHMENT)
-	uint32_t layer;                     // the layer + 1 of a layered pass the draw runs for, 0 all (RDNA4_MTLC_TABLE_LAYER)
-	uint32_t viewportIndex;             // the viewport + 1 of several the draw runs for, 0 all (RDNA4_MTLC_TABLE_VIEWPORT)
+	uint32_t layer;                     // the layers of a layered pass the draw runs for, 0 all (RDNA4_MTLC_TABLE_LAYER)
+	uint32_t viewportIndex;             // the viewports of several the draw runs for, 0 all (RDNA4_MTLC_TABLE_VIEWPORT)
 	uint32_t view, into[2];             // which view of an amplified draw's | how many << 16; the layer and viewport it goes into (RDNA4_MTLC_STATE_VIEW)
+	const RDNA4Several *several;        // (while it runs) every layer and viewport in this one draw: the target, depth and stencil the first's
 	const uint32_t *levelT;             // for shaders that sample explicit levels: 7 T#s (levels 1-7) for each texture of levelMask, stage 0's
 	uint16_t levelMask[2];              // textures then stage 1's, each in ascending order (levelT NULL: none recorded)
 	const uint64_t *handles;            // for shaders that use texture handles: per stage, textures 31-127's T# slots (else NULL)
@@ -8140,6 +8164,7 @@ static BOOL readsPrimitiveId(NSData *blob)
 	MTLPixelFormat _formats[8];
 	uint32_t _textures[2], _posm[2];   // _posm: 0 or 1 + the attribute, the buffer
 	uint32_t _scratchBytes;
+	BOOL _readsPlace;
 	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ;
 	patches::Kind _tessellation;
 	uint32_t _waitAt;                  // the dword of the fragment code that is its s_wait_event
@@ -8356,9 +8381,10 @@ static BOOL integerFormat(MTLPixelFormat f)
 		if (_blob[k].length < 4 * kHead || h[0] != kRgfxMagic || h[1] != (uint32_t)k + 1 || h[2] > room[k] || (h[7] & 0xffff) > RDNA4_MTLC_VALUES ||
 		    4ull * kHead + h[2] + 8ull * (h[7] & 0xffff) > _blob[k].length)
 			return rdna4Error([NSString stringWithFormat:@"%@: not a %s shader that fits its slot", fn[k].name, k ? "fragment" : "vertex"], 0);
-		// (several attachments: the PV host's choice; bit 17 writes memory, 18 dual source (vertex: picks its layer), 19 depth; the vertex
-		// stage's 20-23: its clip distances, 24: reads an attribute past 15, 29: picks its viewport, 30: exports a point's size)
-		if (h[7] & 0x7fff0000u & ~(k ? 0x7fff0000u : 0x61f70000u))
+		// (several attachments: the PV host's choice; bit 17 writes memory, 18 dual source (vertex: picks its layer), 19 depth (vertex:
+		// exports its layer and viewport); the vertex stage's 20-23: its clip distances, 24: reads an attribute past 15, 29: picks its
+		// viewport, 30: exports a point's size)
+		if (h[7] & 0x7fff0000u & ~(k ? 0x7fff0000u : 0x61ff0000u))
 			return rdna4Error([NSString stringWithFormat:@"%@: attributes 0x%x not supported yet", fn[k].name, h[7]], 0);
 	}
 	const uint32_t *vs = (const uint32_t *)_blob[0].bytes, *ps = (const uint32_t *)_blob[1].bytes;
@@ -8389,6 +8415,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 		}
 		if (next && (const uint8_t *)(next + 2) <= end && next[0] == kScrt)
 			_scratchBytes = MAX(_scratchBytes, next[1]), next += 2;
+		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kPlce)
+			_readsPlace = YES, next += 2;
 		if (!k && next && (const uint8_t *)(next + 2) <= end && next[0] == kTess) {
 			const MTLTessellationControlPointIndexType type = desc.tessellationControlPointIndexType;
 			_tessellation = { .corners = next[1] & 0xff, .points = next[1] >> 8, .partition = (uint32_t)desc.tessellationPartitionMode,
@@ -8494,6 +8522,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 - (uint32_t)views { return _views; }
 - (uint32_t)scratchBytes { return _scratchBytes; }
 - (BOOL)rasterOrdered { return _rasterOrdered; }
+- (BOOL)readsPlace { return _readsPlace; }
 - (BOOL)wave64 { return _wave64; }
 - (BOOL)keepsPixels { return _keepsPixels; }
 - (BOOL)perSample { return _perSample; }
@@ -10765,8 +10794,9 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	RDNA4MTLCommandBuffer *_commandBuffer;
 	RDNA4MTLTexture *_targets[8];   // the pass's colour attachments of this device
 	// A layered pass (renderTargetArrayLength): each colour attachment's array or cube and level, its layers _layerCount; a pipeline
-	// whose vertex shader writes [[render_target_array_index]] draws once into each layer (RDNA4_MTLC_TABLE_LAYER)
+	// whose vertex shader writes [[render_target_array_index]] draws into every layer (RDNA4_MTLC_TABLE_LAYER)
 	RDNA4MTLTexture *_layered[8];
+	uint32_t _wholeLayers;   // bit k: attachment k has a slice for each of them, the same distance apart
 	NSUInteger _layeredLevel[8], _layerCount;
 	NSUInteger _layerBase[8];   // the attachment's slice: layer l of the pass is its slice _layerBase + l
 	DrawStep *_lastStep;   // its last recorded draw (for DrawStep::next only)
@@ -10930,6 +10960,8 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 		if (pass.renderTargetArrayLength > 1 && slices > 1) {
 			_layered[i] = (RDNA4MTLTexture *)a.texture, _layeredLevel[i] = a.level, _layerCount = pass.renderTargetArrayLength;
 			_layerBase[i] = volume ? a.depthPlane : a.slice;
+			if (_layered[i].slicePitch && t.samples <= 1 && !t.tiled && _layerBase[i] + _layerCount <= slices)
+				_wholeLayers |= 1u << i;
 			for (NSUInteger l = 1; l < _layerCount && _layerBase[i] + l < slices; l++)
 				if (RDNA4MTLTexture *layer = [_layered[i] level:a.level slice:_layerBase[i] + l]) {
 					[layers addObject:layer];
@@ -11645,7 +11677,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 
 - (void)setViewport:(MTLViewport)viewport { [self setViewports:&viewport count:1]; }
 - (void)setScissorRect:(MTLScissorRect)rect { [self setScissorRects:&rect count:1]; }
-// Several of them matter to a vertex shader that writes [[viewport_array_index]] only: such a draw runs once for each. Any other uses the first.
+// Several of them matter to a vertex shader that writes [[viewport_array_index]] only. Any other uses the first.
 - (void)setViewports:(const MTLViewport[])v count:(NSUInteger)n
 {
 	if (n)
@@ -11893,11 +11925,12 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		const BOOL picksLayer = pipeline && (pipelineVs[7] >> 18 & 1), picksViewport = pipeline && (pipelineVs[7] >> 29 & 1);
 		const NSUInteger layers = pipeline && !rasterizationOff && (picksLayer || layerFrom) ? _layerCount : 0;
 		NSArray<RDNA4MTLTexture *> *depthLayers = layers ? _depthLayers : nil, *stencilLayers = layers ? _stencilLayers : nil;
-		// (a draw that picks its viewport: once a viewport. ponytail: primitives of different viewports that overlap blend by viewport, not in their order)
+		// (a draw that picks its viewport: through each)
 		std::vector<MTLViewport> viewports;
 		std::vector<MTLScissorRect> scissors;
 		if (pipeline && !rasterizationOff && (picksViewport || viewportFrom))
 			viewports = _viewports, scissors = _scissors;
+		const uint32_t wholeLayers = _wholeLayers;
 		NSMutableArray *layerOf = layers ? [NSMutableArray arrayWithCapacity:8] : nil;   // {texture, level, first slice} of each attachment, or NSNull
 		for (uint32_t k = 0; layers && k < 8; k++)
 			[layerOf addObject:_layered[k] ? @[ _layered[k], @(_layeredLevel[k]), @(_layerBase[k]) ] : (id)[NSNull null]];
@@ -12148,6 +12181,47 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			if (why)
 				return why;
 
+			// Every layer and viewport in one draw: the hardware puts a primitive where its vertices say. RDNA4_LAYERDRAWS=0: a draw for each
+			// layer and viewport, the other primitives outside the view, as also where one draw cannot be: a translation that does not export
+			// them, layers that are not slices the same distance apart (multisampled ones, a depth of fewer slices, stand-ins of one level)
+			// and a fragment shader that may read its target (framebuffer fetch), which is one layer's image. ponytail: that one is told by
+			// the header's bit for writing memory too, so a layered draw whose fragments write buffers is a draw a layer still. Nor a view of an
+			// amplified draw whose mapping moves it to another layer or viewport, nor a fragment function that asks which it is drawn into
+			// (STATE_INTO, the draw's). ponytail: nor layers for a shader that exports several attachments at once: attachment 0 alone gets
+			// its slices below
+			static const BOOL layerDraws = !getenv("RDNA4_LAYERDRAWS") || atoi(getenv("RDNA4_LAYERDRAWS"));
+			RDNA4Several several;
+			bool atOnce = layerDraws && (layers || !viewports.empty()) && (pipeline.vs[7] >> 19 & 1) && !(layers && (pipeline.ps[7] >> 17 & 1)) &&
+			              !layerFrom && !viewportFrom && !pipeline.readsPlace && !(layers && pipeline.mrtExports);
+			if (atOnce && layers) {
+				auto apart = [&](NSArray<RDNA4MTLTexture *> *of, bool stencil) {   // the depth block's slices: as many bytes as its levels take
+					RDNA4MTLTexture *first = of.firstObject;
+					bool are = of.count >= layers && first.samples <= 1;
+					for (NSUInteger l = 1; l < layers && are; l++)
+						are = stencil ? of[l].stencilGpu == first.stencilGpu + l * first.stencilBytes : of[l].depthGpu == first.depthGpu + l * first.depthBytes;
+					return are;
+				};
+				atOnce = (dd.depthOnly || (wholeLayers >> dd.attachment & 1)) && (!dd.depthGpu || apart(depthLayers, false)) &&
+				         (!dd.stencilGpu || apart(stencilLayers, true));
+				for (NSUInteger i = 0; i < more.count && atOnce; i++)
+					atOnce = wholeLayers >> more[i].unsignedIntValue & 1;
+				for (size_t i = 0; i < step->reads.size() && atOnce; i++)
+					atOnce = step->reads[i].texture.root != target.root;
+			}
+			if (atOnce)
+				several.layers = (uint32_t)layers, several.viewports = (uint32_t)viewports.size();
+			for (size_t v = 0; v < viewports.size() && atOnce; v++) {
+				const MTLViewport &from = viewports[v];
+				auto &to = several.viewport[v];
+				to = { { (float)from.originX, (float)from.originY, (float)from.width, (float)from.height }, { (float)from.znear, (float)from.zfar } };
+				if (v < scissors.size())
+					to.scissor[0] = (uint32_t)scissors[v].x, to.scissor[1] = (uint32_t)scissors[v].y, to.scissor[2] = (uint32_t)scissors[v].width,
+					to.scissor[3] = (uint32_t)scissors[v].height;
+				else
+					memcpy(to.scissor, v ? several.viewport[v - 1].scissor : dd.scissor, sizeof to.scissor);
+			}
+			dd.several = atOnce ? &several : NULL;
+
 			const uint64_t t0 = drawUs();
 			// attachment k's texture for layer l of a layered draw, else `plain`
 			auto layerTarget = [&](uint32_t k, NSUInteger l, RDNA4MTLTexture *plain) -> RDNA4MTLTexture * {
@@ -12180,7 +12254,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			const uint64_t visibility = dd.visibility;
 			uint8_t *const visibilityBegun = dd.visibilityBegun;
 			const NSUInteger runs = MAX(layers, (NSUInteger)1);
-			for (NSUInteger run = 0; run < runs * MAX(viewports.size(), (size_t)1) && !why; run++) {
+			for (NSUInteger run = 0; run < (dd.several ? 1 : runs * MAX(viewports.size(), (size_t)1)) && !why; run++) {
 				const NSUInteger l = run % runs, v = run / runs;
 				// (a view's mapping adds to what the function picked, 0 if nothing)
 				if ((layers && (picksLayer ? l < layerFrom : l != layerFrom)) || (!viewports.empty() && (picksViewport ? v < viewportFrom : v != viewportFrom)))
@@ -12203,6 +12277,12 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 						dd.scissor[2] = (uint32_t)scissors[v].width, dd.scissor[3] = (uint32_t)scissors[v].height;
 					}
 				}
+				if (pipeline.vs[7] >> 19 & 1) {   // the first of them | how many there are << 16
+					dd.layer = !layers || !picksLayer ? 0 : dd.several ? several.layers << 16 : (uint32_t)(l - layerFrom) | 1u << 16;
+					dd.viewportIndex = viewports.empty() || !picksViewport ? 0 : dd.several ? several.viewports << 16 : (uint32_t)(v - viewportFrom) | 1u << 16;
+				}
+				if (dd.several && several.viewports)   // (each viewport has its own)
+					dd.scissor[0] = dd.scissor[1] = 0, dd.scissor[2] = (uint32_t)target.width, dd.scissor[3] = (uint32_t)target.height;
 				RDNA4MTLTexture *into = layerTarget(dd.attachment, l, target);
 				// (diagnostic, RDNA4_SURFSEQ=<height>) when a draw samples which IOSurface of that height: a window's frames as WindowServer
 				// composes them, a frame shown twice where one surface follows itself (bench/surfstat.sh)
@@ -12263,6 +12343,10 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 						[cb drewInto:t];
 				}
 			}
+			for (NSUInteger l = 1; dd.several && l < layers && gHasReadCopies.load(std::memory_order_relaxed); l++)   // (the first: by its draw)
+				for (uint32_t k = 0; k < 8; k++)
+					if (RDNA4MTLTexture *t = layerTarget(k, l, nil))
+						wroteRect(t.identity, 0, 0, (uint32_t)t.width, (uint32_t)t.height);
 			if (!why && dd.depthWrite)   // a draw sampling it next waits for it (a shadow map: drawn, then read in the same command buffer)
 				[device trackDrawWrite:depthTarget];
 			if (!why && dd.stencilGpu && dd.stencilWriteMask && !(dd.depthWrite && stencilTarget == depthTarget))   // (a stencil view's reader)
@@ -12307,6 +12391,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 	later->_viewport = _viewport, later->_scissor = _scissor, later->_viewports = _viewports, later->_scissors = _scissors;
 	later->_viewCount = _viewCount;
 	memcpy(later->_viewMaps, _viewMaps, sizeof _viewMaps);
+	later->_wholeLayers = _wholeLayers;
 	later->_provokingLast = _provokingLast, later->_cull = _cull, later->_winding = _winding, later->_lines = _lines, later->_depthClamp = _depthClamp;
 	memcpy(later->_depthBias, _depthBias, sizeof _depthBias);
 	later->_depthMin = _depthMin, later->_depthMax = _depthMax;
@@ -18896,7 +18981,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	}
 	// The draw in place of the template's DRAW_INDEX_AUTO: blend colour, the fragment inputs, the stages' tables (USER_DATA_GS_0/1, _PS_0/1),
 	// the first vertex and base instance (USER_DATA_GS_2/3), NUM_INSTANCES, DRAW_INDEX_AUTO.
-	uint32_t seq[512], m = 0;
+	uint32_t seq[640], m = 0;
 #define PUT(x) (seq[m++] = (x))
 	if (d->depthGpu || d->stencilGpu) {   // the depth and stencil tests, as the PV host's (src/kext/pvgpu/pvgpu.cpp runDraw)
 		PUT(0xc0026900u), PUT(0x001), PUT(0), PUT(d->depthLevel << 26);   // DB_DEPTH_VIEW, DB_DEPTH_VIEW1: slice 0 (the bases are the slice's), MIPID
@@ -18943,19 +19028,49 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		for (uint32_t k = 0; k < ins; k++)
 			PUT(p.inputCntl[k]);
 	}
-	// A vertex shader that exports more than its position, [[point_size]] (x of the next export) or clip distances (four an export, after it):
+	// A vertex shader that exports more than its position, [[point_size]] (x of the next export; z the layer and the viewport, for which
+	// USE_VTX_RENDER_TARGET_INDX, USE_VTX_VIEWPORT_INDX and as RADV VS_OUT_MISC_SIDE_BUS_ENA) or clip distances (four an export, after it):
 	// SPI_SHADER_POS_FORMAT with every export whatever is drawn, and PA_CL_VS_OUT_CNTL (its other bits as the stream's): VS_OUT_MISC_VEC_ENA
 	// and for points USE_VTX_POINT_SIZE, with PA_SU_POINT_MINMAX open (halves in 1/16 pixels), a point of a shader without a size being the
 	// stream's one pixel; VS_OUT_CCDIST0 and 1_VEC_ENA, CLIP_DIST_ENA and CULL_DIST_ENA of each distance, VS_OUT_MISC_SIDE_BUS_ENA (RADV's).
+	const RDNA4Several *several = d->several;
+	const uint32_t indices = vs[7] >> 19 & 1;   // it exports its layer and viewport
 	const uint32_t pointSize = vs[7] >> 30 & 1, clips = vs[7] >> 20 & 15, clipMask = (1u << clips) - 1;
-	if (pointSize || clips) {
-		const uint32_t exports = 1 + pointSize + (clips + 3) / 4;
+	if (pointSize || clips || indices) {
+		const uint32_t exports = 1 + (pointSize | indices) + (clips + 3) / 4;
 		PUT(0xc0016900u), PUT(0x193), PUT(0x4444u & ((1u << 4 * exports) - 1));
 		PUT(0xc0016900u), PUT(0x206);
 		PUT(0x60000000u | (pointSize ? 1u << 21 | (d->type ? 0 : 1u << 16) : 0) |
+		    (indices ? 1u << 21 | 1u << 24 | (several && several->layers ? 1u << 18 : 0) | (several && several->viewports ? 1u << 19 : 0) : 0) |
 		    (clips ? 1u << 24 | (clips > 4 ? 3u : 1u) << 22 | clipMask << 8 | clipMask : 0));
 		if (pointSize && !d->type)
 			PUT(0xc0016900u), PUT(0x281), PUT(0x40000000u);
+	}
+	if (several && several->layers) {   // the slices of the colour and depth attachments, from the first layer's on
+		if (targetMask) {
+			uint32_t w[6];
+			[t colourLayers:several->layers words:w];
+			PUT(0xc0036900u), PUT(0x318), PUT(w[0]), PUT(w[1]), PUT(w[2]);   // CB_COLOR0_BASE, VIEW, VIEW2
+			PUT(0xc0026900u), PUT(0x31e), PUT(w[3]), PUT(w[4]);              // CB_COLOR0_ATTRIB2, ATTRIB3
+			PUT(0xc0016900u), PUT(0x390), PUT(w[5]);                         // CB_COLOR0_BASE_EXT
+		}
+		if (d->depthGpu || d->stencilGpu)
+			PUT(0xc0016900u), PUT(0x001), PUT((several->layers - 1) << 16);   // DB_DEPTH_VIEW: SLICE_MAX
+	}
+	if (const uint32_t n = several ? several->viewports : 0) {   // PA_SC_VPORT_SCISSOR_n_TL, _BR, then the eight registers of each viewport, as above
+		PUT(0xc0006900u | 2 * n << 16), PUT(0x094);
+		for (uint32_t i = 0; i < n; i++) {
+			const uint32_t *r = several->viewport[i].scissor, x2 = MIN(r[0] + r[2], width), y2 = MIN(r[1] + r[3], height);
+			const bool any = r[0] < x2 && r[1] < y2;   // (else empty as RADV's: the bottom right is inclusive)
+			PUT(any ? r[0] | r[1] << 16 : 0x00010001u), PUT(any ? (x2 - 1) | (y2 - 1) << 16 : 0);
+		}
+		PUT(0xc0006900u | 8 * n << 16), PUT(0x10f);
+		for (uint32_t i = 0; i < n; i++) {
+			const float *r = several->viewport[i].rect, zn = several->viewport[i].range[0], zf = several->viewport[i].range[1];
+			const float from = d->openGLClip ? 2 * zn - zf : zn;
+			PUT(floatBits(r[2] / 2)), PUT(floatBits(r[0] + r[2] / 2)), PUT(floatBits(-r[3] / 2)), PUT(floatBits(r[1] + r[3] / 2));
+			PUT(floatBits(zf - zn)), PUT(floatBits(zn)), PUT(floatBits(fminf(from, zf))), PUT(floatBits(fmaxf(from, zf)));
+		}
 	}
 	PUT(0xc0016900u), PUT(0x191), PUT(p.sprite ? 0x86bu : 0x869u);   // SPI_INTERP_CONTROL_0
 	// A counting draw: DB_COUNT_CONTROL PERFECT_ZPASS_COUNTS, DISABLE_CONSERVATIVE_ZPASS_COUNTS, ZPASS_ENABLE, SLICE_EVEN_ENABLE and

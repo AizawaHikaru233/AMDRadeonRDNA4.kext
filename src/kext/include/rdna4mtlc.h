@@ -109,12 +109,13 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
  * is discarded, as the hardware's alpha to mask does for one sample (Unity's billboards: AlphaToMask On). From the native driver bit 0 of
  * it, for a target of one sample (the hardware does others'), and from bit 8 the samples of the pass's targets. */
 #define RDNA4_MTLC_TABLE_ALPHA_TO_COVERAGE 0x504u
-/* The vertex stage's u32 layer + 1 of a draw run once for each layer of a layered pass (its RGFX header's bit 18: the shader writes
- * [[render_target_array_index]]): a primitive of another layer is put outside the view; 0 draws them all. 0xd08 of the state page, past
- * the fragment stage's alpha to coverage. */
+/* The vertex stage's u32 layers a draw goes into, of a layered pass (its RGFX header's bit 18: the shader writes
+ * [[render_target_array_index]]): the first | their count << 16. A primitive of another layer is put outside the view; 0 draws them all,
+ * into the first. The layer, less the first, is exported for the hardware (its header's bit 19). A translation without that bit (an
+ * older helper's): one layer + 1. 0xd08 of the state page, past the fragment stage's alpha to coverage. */
 #define RDNA4_MTLC_TABLE_LAYER (0xd08u - 0x400u)
-/* The vertex stage's u32 viewport + 1 of a draw run once for each viewport of setViewports:count: (its RGFX header's bit 29: the shader writes
- * [[viewport_array_index]]): as the layer, a primitive of another viewport is put outside the view; 0 draws them all. 0xd10 of the state page. */
+/* The vertex stage's u32 viewports of setViewports:count: a draw goes through (its RGFX header's bit 29: the shader writes
+ * [[viewport_array_index]]), as the layers. 0xd10 of the state page. */
 #define RDNA4_MTLC_TABLE_VIEWPORT (0xd10u - 0x400u)
 /* The vertex stage's u64 address of a drawPatches' block, for a post-tessellation function (its RGFX blob's "TESS" record). 0xd18 of the state
  * page. The block: {u64 address of the control points' indices, u32 their bytes (0: none), u32 control points a patch, u64 address of the
