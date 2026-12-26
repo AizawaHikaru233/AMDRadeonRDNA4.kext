@@ -6610,9 +6610,9 @@ static NSData *functionAir(id<MTLFunction> function, NSData *stage)
 // records; ":primitive-id", the same vertex function, which writes each primitive's number too. `stage`: as glStageData's
 @interface RDNA4VertexVariant : NSObject <MTLFunction>
 - (instancetype)initWithFunction:(id<MTLFunction>)function stage:(NSData *)stage as:(NSString *)suffix;
+@property (readonly) id<MTLFunction> function;
 @end
 @implementation RDNA4VertexVariant {
-	id<MTLFunction> _function;
 	NSData *_stage;
 	NSString *_suffix;
 }
@@ -7377,17 +7377,29 @@ RDNA4_ANSWER_MISSING
 
 // ---- compute pipelines
 
+// The function whose imports are looked for
+static id importer(id<MTLFunction> f) { return [(id)f isKindOfClass:[RDNA4VertexVariant class]] ? ((RDNA4VertexVariant *)f).function : f; }
+
+// Whether a function has names left for dynamic libraries (an OpenGL program has none)
+static BOOL importsSymbols(id<MTLFunction> function)
+{
+	SEL symbols = sel_registerName("importedSymbols");
+	id f = importer(function);
+	return [f respondsToSelector:symbols] && !glState(f) && [((id (*)(id, SEL))objc_msgSend)(f, symbols) count];
+}
+
 // What the functions of a pipeline import (MTLCompileOptions.libraries, metal's -l), out of dynamic libraries: the preloaded ones, then
 // those named in the functions and in these libraries, found by Metal's own loader (absolute paths, @executable_path, @loader_path; it
 // asks this device for each file). nil with the error if one is missing; empty for functions that import nothing.
 static NSArray<RDNA4MTLDynamicLibrary *> *importedLibraries(RDNA4MTLDevice *device, NSArray<id<MTLFunction>> *functions,
                                                            NSArray<id<MTLDynamicLibrary>> *preloaded, NSError **error)
 {
-	SEL load = sel_registerName("loadDynamicLibrariesForFunction:insertLibraries:options:error:"), symbols = sel_registerName("importedSymbols");
+	SEL load = sel_registerName("loadDynamicLibrariesForFunction:insertLibraries:options:error:");
 	NSMutableArray *found = [NSMutableArray array];
-	for (id f in functions) {
-		if (![f respondsToSelector:symbols] || ![((id (*)(id, SEL))objc_msgSend)(f, symbols) count])
+	for (id<MTLFunction> each in functions) {
+		if (!importsSymbols(each))
 			continue;
+		id f = importer(each);
 		if (![device respondsToSelector:load]) {
 			if (error)
 				*error = rdna4Error([NSString stringWithFormat:@"%@: this system's Metal does not load dynamic libraries", [f name]], 0);
@@ -7412,6 +7424,14 @@ static NSArray<RDNA4MTLDynamicLibrary *> *importedLibraries(RDNA4MTLDevice *devi
 				[found addObject:l];
 	}
 	return found;
+}
+
+// What is linked into a stage's function: `linked`, then the libraries it and these import from; nil with the error if one is missing
+static NSArray<id<MTLFunction>> *withLibraries(RDNA4MTLDevice *device, id<MTLFunction> function, NSArray<id<MTLFunction>> *linked,
+                                               NSArray<id<MTLDynamicLibrary>> *preloaded, NSError **error)
+{
+	NSArray *libraries = importedLibraries(device, [@[ function ] arrayByAddingObjectsFromArray:linked ?: @[]], preloaded, error);
+	return libraries ? [linked ?: @[] arrayByAddingObjectsFromArray:libraries] : nil;
 }
 
 @class RDNA4MTLComputePipeline;
@@ -7945,6 +7965,7 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device descriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error;
 @property (readonly, direct) const uint32_t *vs, *ps;   // the RGFX blobs
 @property (readonly, direct) BOOL broken;                // a shader did not translate: draws with it are left out
+@property (readonly, direct) BOOL imports;               // from dynamic libraries
 @property (readonly, direct) BOOL rasterizationOff;      // rasterizationEnabled NO: its draws run the vertex function and draw nothing
 @property (readonly, direct) uint32_t views;             // maxVertexAmplificationCount
 @property (readonly, direct) uint32_t scratchBytes;      // the most scratch a lane of either stage uses (its blob's SCRT record), 0: none or not said
@@ -8967,6 +8988,7 @@ static BOOL readsPrimitiveId(NSData *blob)
 	uint32_t _psAt, _codeBytes;
 	uint32_t _blends[8][10], _attributeRecords[RDNA4_MTLC_ATTRIBUTES][4];
 	BOOL _broken;   // a shader did not translate: its draws are left out
+	BOOL _imports;  // a function of its takes others from dynamic libraries
 	BOOL _rasterizationOff;
 	uint32_t _views;
 	MTLPixelFormat _formats[8];
@@ -9177,6 +9199,17 @@ static BOOL integerFormat(MTLPixelFormat f)
 			fn[0] = [[RDNA4VertexVariant alloc] initWithFunction:fn[0] stage:stage as:@":primitive-id"];
 			_primitiveId = YES;
 		}
+		// Dynamic libraries: only an app that knows of them has such a function, and it is told what is wrong.
+		BOOL imports = importsSymbols(fn[k]);
+		for (id<MTLFunction> f in linked)
+			imports = imports || importsSymbols(f);
+		if (imports) {
+			_imports = YES;
+			NSError *missing = nil;
+			linked = withLibraries(_device, fn[k], linked, k ? desc.fragmentPreloadedLibraries : desc.vertexPreloadedLibraries, &missing);
+			if (!linked)
+				return missing;
+		}
 		const unsigned alpha = k && !notRun ? alphaOf(desc) : 0;
 		const unsigned colours = k && !notRun ? severalColours(desc) : 0;
 		if (!k) {
@@ -9189,6 +9222,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 		if (why && tables[k])
 			return why;
 		if (why) {
+			if (imports)
+				return why;
 			// A pipeline whose draws are left out, not none: Core Animation aborts WindowServer when one fails to build (the session
 			// logged out when TkfhBvcmXc_Iclr did not translate, 2026-11-20). Stand-in shaders (s_endpgm) keep the rest of the setup whole.
 			RLOG(@"RDNA4MTL: %@: its draws are left out", _names);
@@ -9355,6 +9390,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 }
 
 - (BOOL)broken { return _broken; }
+- (BOOL)imports { return _imports; }
 - (BOOL)rasterizationOff { return _rasterizationOff; }
 - (uint32_t)views { return _views; }
 - (uint32_t)scratchBytes { return _scratchBytes; }
@@ -17997,7 +18033,7 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 	if (linkedFunctions(linked).count)
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement,
 		               [NSString stringWithFormat:@"%@: a function with linked functions is not archived", function.name]);
-	if ([(id)function respondsToSelector:sel_registerName("importedSymbols")] && [[(id)function valueForKey:@"importedSymbols"] count])
+	if (importsSymbols(function))
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement,
 		               [NSString stringWithFormat:@"%@: a function that imports from dynamic libraries is not archived", function.name]);
 	NSData *blob = nil;
@@ -21328,6 +21364,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)supportsReadWriteTextureArguments { return YES; }
 - (BOOL)supportsReadWriteTextureCubeArguments { return YES; }
 - (BOOL)supportsRelaxedTextureViewRequirements { return NO; }
+- (BOOL)supportsRenderDynamicLibraries { return YES; }
 - (BOOL)supportsRenderMemoryBarrier { return YES; }
 - (BOOL)supportsRenderTargetTextureRotation { return NO; }
 - (BOOL)supportsRenderTextureWrites { return YES; }
@@ -21728,7 +21765,7 @@ static id computeReflection(id<MTLDevice> device, id<MTLFunction> function, MTLP
 	if (pipeline && pipeline.supportIndirectCommandBuffers == descriptor.supportIndirectCommandBuffers)
 		return pipeline;
 	pipeline = [[RDNA4MTLRenderPipeline alloc] initWithDevice:self descriptor:descriptor error:error];
-	if (pipeline && !pipeline.broken)
+	if (pipeline && !pipeline.broken && !pipeline.imports)   // (a library's file may be another one the next time)
 		[made setObject:pipeline forKey:key];
 	return pipeline;
 }

@@ -95,6 +95,7 @@
 #include <array>
 #include <grp.h>
 #include <map>
+#include <set>
 #include <string>
 #include <poll.h>
 #include <unistd.h>
@@ -7176,7 +7177,8 @@ static bool dropImportTables(Module &m) {
 
 // The linked functions of `linked` (after the first, the translated one) linked into `m`, and each call through `X.MTL_VISIBLE_FN_REF` made
 // a call of X and inlined: the module as plain AIR again, which is what the rest of the translation knows. `kept`: the translated one.
-static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked, StringRef kept) {
+// `imports`: set when one of them takes names from dynamic libraries.
+static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked, StringRef kept, bool &imports) {
 	if (linked.size() < 2)
 		return lowerFunctionTables(m, {}, RDNA4_MTLC_TABLE_TAG);
 	SmallVector<std::pair<uint64_t, Function *>, 16> targets;
@@ -7198,7 +7200,7 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 		std::unique_ptr<Module> other = parseIR(MemoryBufferRef(bitcode, "linked"), diag, m.getContext());
 		if (!other)
 			return "cannot read the linked function " + fn + ": " + diag.getMessage().str();
-		dropImportTables(*other);
+		imports |= dropImportTables(*other);
 		other->setTargetTriple(m.getTargetTriple());
 		other->setDataLayout(m.getDataLayout());
 		if (Linker::linkModules(m, std::move(other)))
@@ -7268,8 +7270,29 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 	return "";
 }
 
+// The compile options of `m` with `lib`'s functions in it: its own, but no fast math over all of it if the library was compiled without
+// (each instruction that may be fused still says so itself).
+static void compileOptions(Module &m, Module &lib) {
+	auto has = [](const NamedMDNode *options, StringRef what) {
+		return options && any_of(options->operands(), [&](const MDNode *n) { return n->getNumOperands() && mdString(n, 0) == what; });
+	};
+	NamedMDNode *own = m.getNamedMetadata("air.compile_options"), *its = lib.getNamedMetadata("air.compile_options");
+	if (own && has(its, "air.compile.fast_math_disable")) {
+		SmallVector<MDNode *, 4> kept;
+		for (MDNode *n : own->operands())
+			if (!n->getNumOperands() || mdString(n, 0) != "air.compile.fast_math_enable")
+				kept.push_back(n);
+		own->clearOperands();
+		for (MDNode *n : kept)
+			own->addOperand(n);
+	}
+	if (its)
+		lib.eraseNamedMetadata(its);
+}
+
 // What `m` imports, out of the dynamic libraries in their order (the pipeline's preloaded ones first, so that theirs win): the functions and
 // constants it names, those these name in turn, and no more. From there on they are the module's own functions, which compile() inlines.
+// What a library defines for itself stays its own: two may each have a function of one name, and neither calls the other's.
 static std::string linkLibraries(Module &m, const std::vector<StringRef> &libraries, StringRef kept) {
 	auto imported = [](const GlobalValue &g) {
 		const StringRef n = g.getName();
@@ -7286,22 +7309,27 @@ static std::string linkLibraries(Module &m, const std::vector<StringRef> &librar
 			std::unique_ptr<Module> lib = parseIR(MemoryBufferRef(bitcode, "library"), diag, m.getContext());
 			if (!lib)
 				return "cannot read a dynamic library: " + diag.getMessage().str();
-			std::string takes;
+			std::set<std::string> takes;
 			for (const GlobalValue &g : m.global_values())
 				if (const GlobalValue *def = imported(g) ? lib->getNamedValue(g.getName()) : nullptr; def && !def->isDeclaration() && !def->hasLocalLinkage()) {
-					if (def->getValueType() != g.getValueType())
+					if (!sameShape(def->getValueType(), g.getValueType()))
 						return "the dynamic library's " + g.getName().str() + " has another type";
-					takes = g.getName().str();
+					takes.insert(g.getName().str());
 				}
 			if (takes.empty())
 				continue;
 			dropImportTables(*lib);
+			for (GlobalValue &g : lib->global_values())
+				if (!g.isDeclaration() && !g.hasLocalLinkage() && !g.hasAppendingLinkage() && !takes.count(g.getName().str()))
+					g.setLinkage(GlobalValue::InternalLinkage);
+			compileOptions(m, *lib);
 			lib->setTargetTriple(m.getTargetTriple());
 			lib->setDataLayout(m.getDataLayout());
 			if (Linker::linkModules(m, std::move(lib), Linker::LinkOnlyNeeded))
-				return "the dynamic library with " + takes + " does not link";
-			if (const GlobalValue *def = m.getNamedValue(takes); !def || def->isDeclaration())
-				return "the dynamic library's " + takes + " does not link";
+				return "the dynamic library with " + *takes.begin() + " does not link";
+			for (const std::string &name : takes)
+				if (const GlobalValue *def = m.getNamedValue(name); !def || def->isDeclaration())
+					return "the dynamic library's " + name + " does not link";
 			more = true;
 		}
 	}
@@ -7724,8 +7752,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	std::unique_ptr<Module> m = parseIR(MemoryBufferRef(bitcode, "air"), diag, ctx);
 	if (!m)
 		return "cannot read the AIR: " + diag.getMessage().str();
-	const bool imports = dropImportTables(*m);
-	if (const std::string why = linkFunctions(*m, linkedFns, fname); !why.empty())
+	bool imports = dropImportTables(*m);
+	if (const std::string why = linkFunctions(*m, linkedFns, fname, imports); !why.empty())
 		return why;
 	if (imports || !libraries.empty())
 		if (const std::string why = linkLibraries(*m, libraries, fname); !why.empty())

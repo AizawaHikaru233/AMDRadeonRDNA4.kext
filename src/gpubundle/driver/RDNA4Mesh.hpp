@@ -74,10 +74,15 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 
 	if (!mesh || mesh.device != device || (object && object.device != device))
 		refuse(@"it needs a mesh function, and its functions made by this device");
-	if (!why && (kernel = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:mesh linked:linkedFunctions(meshLinked) large:NO stageIn:nil error:&why]) &&
+	// (the dynamic libraries their functions name; this descriptor has none to preload)
+	auto stage = [&](id<MTLFunction> f, NSArray<id<MTLFunction>> *linked) -> RDNA4MTLComputePipeline * {
+		linked = withLibraries(device, f, linked, nil, &why);
+		return linked ? [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:f linked:linked large:NO stageIn:nil error:&why] : nil;
+	};
+	if (!why && (kernel = stage(mesh, linkedFunctions(meshLinked))) &&
 	    (![kernel meshNote:&note] || !note.stride || note.corners < 1 || !note.primitives || note.stride > kMeshArena))
 		refuse(@"its mesh function is none");
-	if (!why && object && (objects = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:object linked:linkedFunctions(objectLinked) large:NO stageIn:nil error:&why]) &&
+	if (!why && object && (objects = stage(object, linkedFunctions(objectLinked))) &&
 	    (![objects meshNote:&objectNote] || objectNote.stride))
 		refuse(@"its object function is none");
 	if (!why && note.payload && !object)
@@ -114,9 +119,10 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 			r.colorAttachments[i] = d.colorAttachments[i];
 		r.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat;
 		r.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
-		why = translateFunction(r.vertexFunction, linkedFunctions(meshLinked), nil, 0, &blob, &unused);
-		if (!why && r.fragmentFunction)
-			why = translateFunction(r.fragmentFunction, linkedFunctions(fragmentLinked), nil, alphaOf(r), &blob, &unused, severalColours(r));
+		if (NSArray *linked = withLibraries(device, r.vertexFunction, linkedFunctions(meshLinked), nil, &why))
+			why = translateFunction(r.vertexFunction, linked, nil, 0, &blob, &unused);
+		if (NSArray *linked = !why && r.fragmentFunction ? withLibraries(device, r.fragmentFunction, linkedFunctions(fragmentLinked), nil, &why) : nil)
+			why = translateFunction(r.fragmentFunction, linked, nil, alphaOf(r), &blob, &unused, severalColours(r));
 	}
 	if (!why && (self = [super initWithDevice:device descriptor:r error:&why]) && self.broken)
 		refuse(@"its draw's shaders do not fit");
