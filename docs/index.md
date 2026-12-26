@@ -134,6 +134,7 @@ HDMI's own programming is in `display/modeset.cpp` and `display/pipe2/`.
 | `n48n.{hpp,cpp}` | The kernel half of the Vulkan driver's interface: one client's buffers, mappings, contexts, submitted work (what a command buffer may be, sequences, waits, when work counts as lost) and the display it may show pictures on. Freestanding, host-tested, and run under the real driver with `test/n48n-host/`. |
 | `n48nkext.cpp` | That engine on the card, a user client on the compute service and on the accelerator: buffers from the runtime's heaps and from system memory, the client's page table, its work on the graphics, video and JPEG queues, its pictures on a display (`docs/vulkan-port.md`, `docs/todo-vulkantest.md`). |
 | `clientwork.hpp`, `hostrefusals.hpp` | When clients last had work, for the power profile; repeated refusals summed up into one log line. Host-tested. |
+| `gfxwait.hpp` | When a late graphics fence means a hang, and whose: the waiting client's work or another's in front of it. Host-tested. |
 | `gputimeline.{hpp,cpp}` | A timeline of the runtime's graphics submissions and of the waits for its lock (`docs/gpu-parallel-plan.md`; read with `tools/rig/gpu-timeline.py`). Host-tested. |
 
 ### `gpuvm/`: the GPU's memory
