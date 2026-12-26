@@ -6586,8 +6586,68 @@ static NSArray<RDNA4MTLDynamicLibrary *> *importedLibraries(RDNA4MTLDevice *devi
 @class RDNA4MTLComputePipeline;
 @interface RDNA4MTLDevice (Imports)
 - (RDNA4MTLComputePipeline *)computePipelineWithFunction:(id<MTLFunction>)function linked:(NSArray<id<MTLFunction>> *)linked
-                                               preloaded:(NSArray<id<MTLDynamicLibrary>> *)preloaded error:(NSError **)error;
+                                               preloaded:(NSArray<id<MTLDynamicLibrary>> *)preloaded
+                                                 stageIn:(MTLStageInputOutputDescriptor *)stageIn error:(NSError **)error;
 @end
+
+// What a pipeline's stageInputDescriptor says of each attribute its kernel's [[stage_in]] can have, by the attribute's index: data for the
+// kernargs (air2amdgpu.cpp's head), so that one translation of the kernel serves any descriptor.
+struct RDNA4StageInput {
+	struct { uint32_t buffer, offset, bytes, stride, info, rate; BOOL dynamic; } attributes[31];   // bytes: of one element, 0: no such attribute
+	uint32_t count, indexBuffer;   // the records the kernel takes, up to the highest it reads; the buffer index of the indices, if `indexed`
+	BOOL indexed, wide;
+};
+
+// `d` for the kernel `f`, or the error Metal has for it. reads: bit i: the kernel reads attribute i, the translator's RDNA4_MTLC_STAGE_IN.
+static NSError *readStageInput(MTLStageInputOutputDescriptor *d, id<MTLFunction> f, uint32_t reads, RDNA4StageInput *in)
+{
+	BOOL any = NO;
+	*in = {};
+	in->count = reads ? 32 - __builtin_clz(reads) : 0;
+	in->indexBuffer = (uint32_t)MIN(d.indexBufferIndex, (NSUInteger)UINT32_MAX), in->wide = d.indexType == MTLIndexTypeUInt32;
+	for (NSUInteger i = 0; d && i < 31; i++)
+		any |= d.attributes[i].format != MTLAttributeFormatInvalid;
+	NSMutableDictionary<NSNumber *, MTLAttribute *> *named = [NSMutableDictionary dictionary];   // (their types; Metal's functions know them)
+	for (MTLAttribute *a in f.stageInputAttributes)
+		named[@(a.attributeIndex)] = a;
+	if (reads && !any)
+		return rdna4Error(@"Function requires stage_in attributes but no descriptor was set.", 0);
+	for (NSUInteger i = 0; i < in->count; i++) {
+		if (!(reads >> i & 1))   // (the descriptor may have more than the function)
+			continue;
+		MTLAttribute *const a = named[@(i)];
+		MTLAttributeDescriptor *const at = d.attributes[i];
+		if (at.format == MTLAttributeFormatInvalid)
+			return rdna4Error([NSString stringWithFormat:@"Vertex attribute %lu is not defined in the vertex descriptor.", (unsigned long)i], 0);
+		if (at.bufferIndex >= 31)
+			return rdna4Error([NSString stringWithFormat:@"Attribute %lu refers to a buffer index %lu that is not valid.", (unsigned long)i, (unsigned long)at.bufferIndex], 0);
+		const uint32_t v = vertexFormat((uint32_t)at.format), kind = v & 15, parts = v >> 4 & 7;   // (the two enumerations have the same values)
+		MTLBufferLayoutDescriptor *const l = d.layouts[at.bufferIndex];
+		const MTLStepFunction step = l.stepFunction;
+		if (step >= MTLStepFunctionPerVertex && step <= MTLStepFunctionPerPatchControlPoint) {   // (also a layout left as it is made)
+			static NSString *const names[] = { @"PerVertex", @"PerInstance", @"PerPatch", @"PerPatchControlPoint" };
+			return rdna4Error([NSString stringWithFormat:@"Attribute %lu incompatible with MTLStepFunction%@.", (unsigned long)i, names[step - 1]], 0);
+		}
+		if (step > MTLStepFunctionThreadPositionInGridYIndexed)
+			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: step function %lu", (unsigned long)i, (unsigned long)step], 0);
+		if (!v)
+			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: attribute format %lu is not supported yet", (unsigned long)i, (unsigned long)at.format], 0);
+		const BOOL whole = kind == 4 || kind == 5 || kind >= 8;   // an integer format
+		const MTLDataType t = a.attributeType;
+		if (a && whole != !((t >= MTLDataTypeFloat && t <= MTLDataTypeFloat4) || (t >= MTLDataTypeHalf && t <= MTLDataTypeHalf4)))
+			return rdna4Error([NSString stringWithFormat:@"Cannot convert attribute %lu (%@) from %s format to %s type", (unsigned long)i, a.name,
+			                                             whole ? "an integer" : "a floating-point or normalized", whole ? "a floating-point" : "an integer"], 0);
+		if (step >= MTLStepFunctionThreadPositionInGridXIndexed) {
+			if (d.indexBufferIndex >= 31)
+				return rdna4Error([NSString stringWithFormat:@"an index buffer at index %lu", (unsigned long)d.indexBufferIndex], 0);
+			in->indexed = YES;
+		}
+		const BOOL dynamic = l.stride == NSUIntegerMax;   // MTLBufferLayoutStrideDynamic
+		in->attributes[i] = { (uint32_t)at.bufferIndex, (uint32_t)at.offset, parts << (0xa55006 >> 2 * kind & 3), dynamic ? 0 : (uint32_t)l.stride,
+			                  kind << 8 | parts << 12 | (v >> 7 & 1) << 15 | (uint32_t)step << 16, (uint32_t)l.stepRate, dynamic };
+	}
+	return nil;
+}
 
 enum RDNA4IndexKind { kIndexTriSeq = 1, kIndexQuadSeq = 2, kIndexTri16 = 4, kIndexStripSeq = 8, kIndexFanSeq = 16, kIndexKindLast = kIndexFanSeq };
 
@@ -6606,6 +6666,7 @@ enum RDNA4IndexKind { kIndexTriSeq = 1, kIndexQuadSeq = 2, kIndexTri16 = 4, kInd
 @property BOOL supportIndirectCommandBuffers;   // as its descriptor asked (any can be replayed: RDNA4MTLIndirectCommandBuffer)
 @property (readonly) NSUInteger mostThreads;    // the largest group whose registers fit a CU at once: a larger one never starts
 - (RDNA4MTLComputePipeline *)forLargeGroups;    // the same kernel for groups past mostThreads, nil: none
+@property (readonly) const RDNA4StageInput *stageInput;   // NULL: its kernel has no [[stage_in]], [[grid_size]] or [[grid_origin]]
 - (NSError *)ensureLoaded;
 @end
 
@@ -6797,13 +6858,15 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 	id<MTLFunction> _function;
 	BOOL _large;                         // it is another's -forLargeGroups
 	RDNA4MTLComputePipeline *_forLarge;
+	MTLStageInputOutputDescriptor *_stageIn;   // as given, for a pipeline made of this one
+	std::unique_ptr<RDNA4StageInput> _stageInput;
 }
 - (MTLResourceID)gpuResourceID { return stateHandle(self); }   // (for a shader's compute_command)
 
 // Translate `function`, with what is linked into it (`linked`: linkedFunctions, then importedLibraries; MPS's depthwise convolution calls its
-// steps through private functions), and load its code object; nil and *error on failure.
+// steps through private functions), and load its code object; nil and *error on failure. stageIn: a descriptor's, nil: none.
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device function:(id<MTLFunction>)function linked:(NSArray<id<MTLFunction>> *)linked
-                         large:(BOOL)large error:(NSError **)error
+                         large:(BOOL)large stageIn:(MTLStageInputOutputDescriptor *)stageIn error:(NSError **)error
 {
 	if (!(self = [super init]))
 		return nil;
@@ -6816,8 +6879,17 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 	_libraries = [linked filteredArrayUsingPredicate:library] ?: @[];
 	_linked = [linked filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:library]];
 	_function = function;
+	_stageIn = [stageIn copy];
 	_indexKinds = kIndexTriSeq | kIndexQuadSeq | kIndexTri16 | kIndexStripSeq | kIndexFanSeq;
 	NSError *why = [self loadFunction:function linked:linked];
+	uint32_t reads[2] = {};
+	if (!why && _elf.length >= 16)
+		memcpy(reads, (const uint8_t *)_elf.bytes + _elf.length - 16, sizeof reads);
+	if (!why && reads[0] == RDNA4_MTLC_STAGE_IN) {
+		_stageInput.reset(new RDNA4StageInput);
+		why = reads[1] >> 31 ? rdna4Error([NSString stringWithFormat:@"%@: attribute 31", function.name], 0)
+		                     : readStageInput(stageIn, function, reads[1], _stageInput.get());
+	}
 	if (why && error)
 		*error = why;
 	return why ? nil : self;
@@ -6839,7 +6911,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 		if (!_forLarge && !_large)
 			_forLarge = [[RDNA4MTLComputePipeline alloc] initWithDevice:_device function:_function
 			                                                     linked:(NSArray<id<MTLFunction>> *)[_linked ?: @[] arrayByAddingObjectsFromArray:_libraries]
-			                                                      large:YES error:&why];
+			                                                      large:YES stageIn:_stageIn error:&why];
 		if (why)
 			RLOG(@"RDNA4MTL: %@ for groups of more than %lu threads: %@", _functionName, (unsigned long)self.mostThreads, why.localizedDescription);
 		return _forLarge;
@@ -6906,11 +6978,12 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 		memcpy(trailer, (const uint8_t *)elf.bytes + elf.length - sizeof trailer, sizeof trailer);
 	_written = trailer[0] == RDNA4_MTLC_WRITTEN ? trailer[1] : ~0u;
 	_textures = 16;
-	for (const NSUInteger words : { 4u, 4u + RDNA4_MTLC_MESH_WORDS }) {   // {RDNA4_MTLC_KERNEL_TEXTURES, how many}, a mesh or object function's before its own words
+	// {RDNA4_MTLC_KERNEL_TEXTURES, how many}, before {RDNA4_MTLC_STAGE_IN, ..} and a mesh or object function's own words
+	for (const NSUInteger words : { 4u, 6u, 4u + RDNA4_MTLC_MESH_WORDS, 6u + RDNA4_MTLC_MESH_WORDS }) {
 		uint32_t note[4] = {};
 		if (elf.length >= 4 * words)
 			memcpy(note, (const uint8_t *)elf.bytes + elf.length - 4 * words, sizeof note);
-		if (note[0] != RDNA4_MTLC_KERNEL_TEXTURES || note[2] != (words == 4 ? RDNA4_MTLC_WRITTEN : RDNA4_MTLC_MESH))
+		if (note[0] != RDNA4_MTLC_KERNEL_TEXTURES || note[2] != (words == 4 ? RDNA4_MTLC_WRITTEN : words == 4 + RDNA4_MTLC_MESH_WORDS ? RDNA4_MTLC_MESH : RDNA4_MTLC_STAGE_IN))
 			continue;
 		_textures = MIN(MAX(note[1] & 0xffff, 16u), RDNA4_MTLC_MAX_TEXTURES), _textureHandles = note[1] >> 31;
 		break;
@@ -7004,7 +7077,8 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 {
 	MTLLinkedFunctions *all = [MTLLinkedFunctions linkedFunctions];
 	all.functions = [_linked ?: @[] arrayByAddingObjectsFromArray:functions];
-	RDNA4MTLComputePipeline *state = [_device computePipelineWithFunction:_function linked:linkedFunctions(all) preloaded:_libraries error:error];
+	RDNA4MTLComputePipeline *state = [_device computePipelineWithFunction:_function linked:linkedFunctions(all) preloaded:_libraries
+	                                                               stageIn:_stageIn error:error];
 	state.supportIndirectCommandBuffers = self.supportIndirectCommandBuffers;
 	return state;
 }
@@ -7014,6 +7088,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return 1024; }
 - (NSUInteger)threadExecutionWidth { return 32; }   // a wave of 32
 - (NSUInteger)staticThreadgroupMemoryLength { return (NSUInteger)_staticLdsBytes; }
+- (const RDNA4StageInput *)stageInput { return _stageInput.get(); }
 
 RDNA4_ANSWER_MISSING
 @end
@@ -8830,9 +8905,10 @@ API_AVAILABLE(macos(15.0)) @interface RDNA4MTLResidencySet : NSObject <MTLReside
 - (NSArray *)residencySets;   // (RDNA4MTLResidencySet) those added to it, nil: none
 @end
 
-// A recorded dispatch's kernargs (a buffer address per index, then the sizes and the texture table's address) and grid, as DrawStep.
+// A recorded dispatch's kernargs (a buffer address per index, then the sizes and the texture table's address, then a [[stage_in]]'s) and grid,
+// as DrawStep.
 struct DispatchStep {
-	uint8_t args[8 * kMaxBufferIndex + 32]; uint32_t argsLength; uint32_t groups[3], size[3]; uint32_t dynamicLdsBytes; RDNA4IndexJob job;
+	uint8_t args[8 * kMaxBufferIndex + 32 + 40 + 24 * 31]; uint32_t argsLength; uint32_t groups[3], size[3]; uint32_t dynamicLdsBytes; RDNA4IndexJob job;
 	// large inputs in host memory it only reads (runRereading): the buffer (its command buffer holds it) and its writesEncoded
 	struct { uint32_t index; uint64_t from, bytes, writes; __unsafe_unretained RDNA4MTLBuffer *buffer; } host[4]; uint32_t hosts;
 	BOOL reread, alone;   // worth timing (kRereadUnknown); (work queue) it runs with copies of its own or timed: nothing beside it
@@ -8969,7 +9045,8 @@ struct IndirectCommand {
 	uint64_t indexAddress = 0;   // a record's, without a buffer
 	MTLSize grid = {}, group = {}, objectGroup = {};
 	PatchDraw patches = {};      // (its count and instances above too)
-	BOOL barrier = NO;
+	MTLRegion region = {};   // of the [[stage_in]]
+	BOOL barrier = NO, ownRegion = NO;
 	// (macOS 26) state of its own; not set: the encoder's
 	BOOL ownDepthState = NO, ownCull = NO, ownWinding = NO, ownBias = NO, ownClamp = NO, ownLines = NO, depthClamp = NO, lines = NO;
 	float depthBias[3] = {};
@@ -9037,6 +9114,13 @@ static void putRecord(uint32_t *r, const IndirectCommand &c)
 				r[RDNA4_MTLC_ICB_OBJECT_GROUP + i] = (uint32_t)object[i];
 		}
 	}
+	if (c.ownRegion) {
+		const MTLRegion &g = c.region;
+		const NSUInteger region[] = { g.origin.x, g.origin.y, g.origin.z, g.size.width, g.size.height, g.size.depth };
+		for (int i = 0; i < 6; i++)
+			r[RDNA4_MTLC_ICB_REGION + i] = (uint32_t)region[i];
+		r[RDNA4_MTLC_ICB_OWN] |= 1u << 31;
+	}
 	static const uint32_t kinds[] = { 0, RDNA4_MTLC_ICB_DRAW, RDNA4_MTLC_ICB_DRAW_INDEXED, RDNA4_MTLC_ICB_GROUPS, RDNA4_MTLC_ICB_THREADS,
 		                              RDNA4_MTLC_ICB_PATCHES, RDNA4_MTLC_ICB_MESH_GROUPS, RDNA4_MTLC_ICB_MESH_THREADS };
 	if (c.kind || c.refused)
@@ -9090,6 +9174,8 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 		const uint32_t *g = r + RDNA4_MTLC_ICB_GRID;
 		const uint32_t *o = r + RDNA4_MTLC_ICB_OBJECT_GROUP;
 		c.grid = MTLSizeMake(g[0], g[1], g[2]), c.group = MTLSizeMake(g[3], g[4], g[5]), c.objectGroup = MTLSizeMake(o[0], o[1], o[2]);
+		const uint32_t *in = r + RDNA4_MTLC_ICB_REGION;
+		c.ownRegion = r[RDNA4_MTLC_ICB_OWN] >> 31, c.region = MTLRegionMake3D(in[0], in[1], in[2], in[3], in[4], in[5]);
 		if (!g[3] || !g[4] || !g[5])
 			c.refused = @"a dispatch of empty threadgroups";
 	}
@@ -9162,7 +9248,7 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 - (void)setKernelBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { [self bind:0 buffer:{ i, o, 0, b, NO } most:_made.maxKernelBufferBindCount]; }
 - (void)setKernelBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i
 {
-	[self setKernelBuffer:b offset:o atIndex:i];   // (a stride is for [[stage_in]]: see the compute encoder's)
+	[self bind:0 buffer:{ i, o, stride, b, YES } most:_made.maxKernelBufferBindCount];
 }
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
 {
@@ -9235,8 +9321,8 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 - (void)setDepthClipMode:(MTLDepthClipMode)mode { c.ownClamp = YES, c.depthClamp = mode == MTLDepthClipModeClamp, [self changed]; }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)mode { c.ownLines = YES, c.lines = mode == MTLTriangleFillModeLines, [self changed]; }
 
-// For kernels no pipeline of this device is made from: [[stage_in]] and imageblocks.
-- (void)setStageInRegion:(MTLRegion)region { }
+- (void)setStageInRegion:(MTLRegion)region { c.ownRegion = YES, c.region = region, [self changed]; }
+// For kernels no pipeline of this device is made from: imageblocks.
 - (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height { }
 
 - (void)patches:(const PatchDraw &)p of:(MTLIndirectCommandType)type
@@ -9489,6 +9575,10 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 	uint32_t _cachedTextures;   // what of the textures the table holds (the pipeline's: textures, textureHandles)
 	NSMutableArray<RDNA4MTLTexture *> *_cachedKernelTextures;
 	NSMutableArray<RDNA4MTLTexture *> *_cachedShadowed;
+	uint32_t _strides[kMaxBufferIndex];   // given with a buffer, for the [[stage_in]] layouts that leave theirs to it
+	MTLRegion _region;                    // of the [[stage_in]]; from _regionBuffer (held) if there is one
+	__unsafe_unretained id<MTLBuffer> _regionBuffer;
+	NSUInteger _regionOffset;
 	__unsafe_unretained id<MTLBuffer> _indirect;   // (record:, while an indirect dispatch is recorded; held) its group counts, at _indirectOffset
 	NSUInteger _indirectOffset;
 	BOOL _ownGrid;                               // (with _indirect) a mesh stage's kernel, which has its grid from its info: only the CP needs the counts
@@ -9642,17 +9732,82 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 	[self setBuffer:chunk offset:at atIndex:index];
 }
 
-// ponytail: a stride is for [[stage_in]], which kernels here do not take: bound as without one
-- (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i { [self setBuffer:b offset:o atIndex:i]; }
-- (void)setBufferOffset:(NSUInteger)o attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i { [self setBufferOffset:o atIndex:i]; }
+- (void)stride:(NSUInteger)stride atIndex:(NSUInteger)i
+{
+	if (i < kMaxBufferIndex)
+		_strides[i] = stride <= UINT32_MAX ? (uint32_t)stride : 0;   // (MTLAttributeStrideStatic: its layout has one)
+}
+- (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i
+{
+	[self setBuffer:b offset:o atIndex:i];
+	[self stride:stride atIndex:i];
+}
+- (void)setBufferOffset:(NSUInteger)o attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i
+{
+	[self setBufferOffset:o atIndex:i];
+	[self stride:stride atIndex:i];
+}
 - (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained[])b offsets:(const NSUInteger[])o attributeStrides:(const NSUInteger[])strides
          withRange:(NSRange)r
 {
 	[self setBuffers:b offsets:o withRange:r];
+	for (NSUInteger i = 0; i < r.length; i++)
+		[self stride:strides[i] atIndex:r.location + i];
 }
 - (void)setBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)i
 {
 	[self setBytes:bytes length:length atIndex:i];
+	[self stride:stride atIndex:i];
+}
+
+- (void)setStageInRegion:(MTLRegion)region { _region = region, _regionBuffer = nil; }
+- (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)indirect indirectBufferOffset:(NSUInteger)offset
+{
+	[_commandBuffer hold:indirect];
+	[_commandBuffer uses:indirect];
+	_regionBuffer = indirect, _regionOffset = offset;   // (MTLStageInRegionIndirectArguments, read when a dispatch runs)
+}
+
+// The kernargs of a [[stage_in]] into `p` (air2amdgpu.cpp's head); returns their bytes. Its buffers need not be among the kernel's own.
+- (uint32_t)stageInput:(const RDNA4StageInput *)in into:(uint8_t *)p vramOnly:(BOOL *)vramOnly
+{
+	auto left = [&](uint32_t i) -> uint64_t {   // the bytes from where buffer i is bound to its end (a shader's command's: not known here)
+		if (!_bound[i] && _addresses[i])
+			return UINT64_MAX;
+		const uint64_t end = _bound[i] ? _bound[i].gpuAddress + _bound[i].length : 0;
+		return _addresses[i] && end > _addresses[i] ? end - _addresses[i] : 0;
+	};
+	auto reads = [&](uint32_t i) {   // (as record: has the kernel's own)
+		if (_bound[i])
+			markVramBufferGpuDirty(_bound[i]);
+		RDNA4MTLBuffer *b = [(id)_bound[i] isKindOfClass:[RDNA4MTLBuffer class]] ? (RDNA4MTLBuffer *)_bound[i] : nil;
+		if (!b || (!b.vram && !b.stageChunk))
+			*vramOnly = NO;
+	};
+	const uint32_t region[6] = { (uint32_t)_region.origin.x, (uint32_t)_region.origin.y, (uint32_t)_region.origin.z,
+		                         (uint32_t)_region.size.width, (uint32_t)_region.size.height, (uint32_t)_region.size.depth };
+	memcpy(p, region, sizeof region);
+	struct { uint64_t address; uint32_t wide, count; } indices = {};
+	if (in->indexed) {
+		reads(in->indexBuffer);
+		indices = { _addresses[in->indexBuffer], in->wide ? 1u : 0u, (uint32_t)MIN(left(in->indexBuffer) / (in->wide ? 4 : 2), (uint64_t)UINT32_MAX) };
+	}
+	memcpy(p + 24, &indices, sizeof indices);
+	for (uint32_t i = 0; i < in->count; i++) {
+		const auto &a = in->attributes[i];
+		struct { uint64_t address; uint32_t stride, elements, info, rate; } rec = {};
+		static_assert(sizeof rec == 24 && sizeof indices == 16, "the translator's kernargs");
+		if (a.bytes) {
+			const uint64_t room = left(a.buffer), need = (uint64_t)a.offset + a.bytes;
+			rec = { _addresses[a.buffer] + a.offset, a.dynamic ? _strides[a.buffer] : a.stride, 0, a.info, a.rate };
+			// only whole elements inside the buffer are read: past its end the card would fault, and the queue with it
+			if (room >= need)
+				rec.elements = rec.stride ? (uint32_t)MIN((room - need) / rec.stride + 1, (uint64_t)UINT32_MAX) : UINT32_MAX;
+			reads(a.buffer);
+		}
+		memcpy(p + 40 + 24 * i, &rec, sizeof rec);
+	}
+	return 40 + 24 * in->count;
 }
 - (void)updateFence:(id<MTLFence>)fence { }   // (see RDNA4MTLFence)
 - (void)waitForFence:(id<MTLFence>)fence { }
@@ -9853,11 +10008,16 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 		const uint32_t sizes[6] = { (uint32_t)groupSize.width, (uint32_t)groupSize.height, (uint32_t)groupSize.depth,
 			                        (uint32_t)grid.width,      (uint32_t)grid.height,      (uint32_t)grid.depth };
 		memcpy(p + 8 * n, sizes, sizeof sizes);
+		const RDNA4StageInput *const stageIn = _pipeline.stageInput;
+		if (stageIn)
+			step->argsLength += [self stageInput:stageIn into:p + step->argsLength vramOnly:&vramOnly];
+		__unsafe_unretained id<MTLBuffer> region = stageIn ? _regionBuffer : nil;   // (held)
+		const NSUInteger regionOffset = _regionOffset;
 		step->groups[0] = (uint32_t)groups.width, step->groups[1] = (uint32_t)groups.height, step->groups[2] = (uint32_t)groups.depth;
 		step->size[0] = (uint32_t)groupSize.width, step->size[1] = (uint32_t)groupSize.height, step->size[2] = (uint32_t)groupSize.depth;
 		__unsafe_unretained id<MTLBuffer> indirect = _indirect;   // (held: dispatchThreadgroupsWithIndirectBuffer:)
 		const NSUInteger indirectOffset = _indirectOffset;
-		const uint32_t gridAt = 8 * n + 12;
+		const uint32_t gridAt = 8 * n + 12, regionAt = 8 * n + 32;
 		// Captured unretained, here and in the draw's: kept by the command buffer (hold:) or its queue, and a captured object's retain and
 		// release, an atomic on a count the submitting thread touches too, were the largest cost of recording a draw (OpenMW, 2026-12-02).
 		__unsafe_unretained RDNA4MTLComputePipeline *pipeline = _pipeline;
@@ -10010,7 +10170,7 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 				}
 			}
 			// While the card may still write an indirect dispatch's counts, it reads them itself (countOnCard:), as an indirect draw's.
-			// RDNA4_CARDARGS=0: the CPU waits and reads.
+			// RDNA4_CARDARGS=0: the CPU waits and reads; also for a [[stage_in]] region from a buffer, which goes into the kernargs too.
 			static const BOOL cardArgs = !getenv("RDNA4_CARDARGS") || atoi(getenv("RDNA4_CARDARGS"));
 			const BOOL ownGrid = cardArgs && _ownGrid;
 			if (ownGrid) {   // the longest row it may be: the threads past the grid would not run
@@ -10020,7 +10180,7 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			uint64_t countInputs = 0, refused = 0;
 			const uint64_t countsAt = indirect ? indirect.gpuAddress + indirectOffset : 0;
 			const BOOL countsVram = indirect && isVramBuf(indirect);
-			if (cardArgs && !ownGrid && indirect && indirect.gpuAddress && indirectOffset % 4 == 0 && indirectOffset <= indirect.length &&
+			if (cardArgs && !ownGrid && indirect && !region && indirect.gpuAddress && indirectOffset % 4 == 0 && indirectOffset <= indirect.length &&
 			    indirect.length - indirectOffset >= 12 && MAX((uint64_t)step->argsLength, ringProg.kernargBytes) <= sizeof(CountInputs::args)) {
 				CountInputs in = { { step->size[0], step->size[1], step->size[2] }, gridAt / 4, {} };
 				memcpy(in.args, step->args, step->argsLength);
@@ -10049,6 +10209,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 					return why;
 				if (none)
 					return nil;
+				if (NSError *why = region ? readIndirect(device, region, regionOffset, step->args + regionAt, 24, @"an indirect stage-in region") : nil)
+					return why;
 				if (!pipeline.ringLoaded) {
 					NSError *loaded = [pipeline ensureLoaded];
 					if (loaded)
@@ -10084,6 +10246,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 				return why;
 			if (none)
 				return nil;
+			if (NSError *why = region ? readIndirect(device, region, regionOffset, step->args + regionAt, 24, @"an indirect stage-in region") : nil)
+				return why;
 			uint32_t g[3] = { step->groups[0], step->groups[1], step->groups[2] };
 			const uint32_t *s = step->size;
 			if (!foldGroups(g))
@@ -10198,6 +10362,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 	later->_used = [_used mutableCopy];
 	memcpy(later->_groupLengths, _groupLengths, sizeof _groupLengths);
 	later->_groupMask = _groupMask, later->_tableDirty = YES;
+	memcpy(later->_strides, _strides, sizeof _strides);
+	later->_region = _region, later->_regionBuffer = _regionBuffer, later->_regionOffset = _regionOffset;
 	return later;
 }
 - (void)unbindBuffers
@@ -10209,8 +10375,11 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 }
 - (void)bindCommand:(const std::vector<IndirectBinding> &)buffers
 {
-	for (const IndirectBinding &b : buffers)
+	for (const IndirectBinding &b : buffers) {
 		[self setBuffer:b.buffer offset:b.offset atIndex:b.index], _addresses[b.index] = b.address ?: _addresses[b.index];
+		if (b.strided)
+			[self stride:b.stride atIndex:b.index];
+	}
 }
 - (void)executeLate:(RDNA4MTLIndirectCommandBuffer *)icb range:(NSRange)range indirect:(std::shared_ptr<NSRange>)indirect
 {
@@ -10231,11 +10400,14 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 		return;
 	if (icb.late && !_commandBuffer.isRunning)
 		return [self executeLate:icb range:range indirect:indirect];
-	struct { uint64_t addresses[kMaxBufferIndex]; __unsafe_unretained id<MTLBuffer> bound[kMaxBufferIndex]; uint32_t lengths[16]; uint32_t mask; } was, base = {};
+	struct { uint64_t addresses[kMaxBufferIndex]; __unsafe_unretained id<MTLBuffer> bound[kMaxBufferIndex]; uint32_t lengths[16]; uint32_t mask; uint32_t strides[kMaxBufferIndex]; } was, base = {};
 	memcpy(was.addresses, _addresses, sizeof was.addresses);
 	memcpy((void *)was.bound, (void *)_bound, sizeof was.bound);
 	memcpy(was.lengths, _groupLengths, sizeof was.lengths);
 	was.mask = _groupMask;
+	memcpy(was.strides, _strides, sizeof was.strides);
+	const MTLRegion region = _region;   // (a command without one of its own: the encoder's)
+	__unsafe_unretained id<MTLBuffer> const regionBuffer = _regionBuffer;
 	if (icb.inheritsBuffers)
 		base = was;
 	RDNA4MTLComputePipeline *const pipeline = _pipeline;
@@ -10256,7 +10428,9 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			[self setComputePipelineState:own];
 			memcpy(_addresses, base.addresses, sizeof _addresses);
 			memcpy((void *)_bound, (void *)base.bound, sizeof _bound);
+			memcpy(_strides, base.strides, sizeof _strides);
 			[self bindCommand:c.buffers[0]];
+			_region = c.ownRegion ? c.region : region, _regionBuffer = c.ownRegion ? nil : regionBuffer;
 			uint32_t lengths[16], mask = base.mask;
 			memcpy(lengths, base.lengths, sizeof lengths);
 			for (const auto &m : c.groupMemory)
@@ -10272,6 +10446,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 	_pipeline = pipeline;
 	memcpy(_addresses, was.addresses, sizeof _addresses);
 	memcpy((void *)_bound, (void *)was.bound, sizeof _bound);
+	memcpy(_strides, was.strides, sizeof _strides);
+	_region = region, _regionBuffer = regionBuffer;
 	[self setGroupLengths:was.lengths mask:was.mask];
 }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range { [self execute:commands range:range indirect:nullptr]; }
@@ -19482,7 +19658,8 @@ static BOOL wholeMetallib(NSData *d)
 }
 
 - (RDNA4MTLComputePipeline *)computePipelineWithFunction:(id<MTLFunction>)function linked:(NSArray<id<MTLFunction>> *)linked
-                                               preloaded:(NSArray<id<MTLDynamicLibrary>> *)preloaded error:(NSError **)error
+                                               preloaded:(NSArray<id<MTLDynamicLibrary>> *)preloaded
+                                                 stageIn:(MTLStageInputOutputDescriptor *)stageIn error:(NSError **)error
 {
 	if (function.device != self) {
 		if (error)
@@ -19494,14 +19671,14 @@ static BOOL wholeMetallib(NSData *d)
 		return nil;
 	if (libraries.count)
 		linked = (NSArray<id<MTLFunction>> *)[linked ?: @[] arrayByAddingObjectsFromArray:libraries];
-	return [[RDNA4MTLComputePipeline alloc] initWithDevice:self function:function linked:linked large:NO error:error];
+	return [[RDNA4MTLComputePipeline alloc] initWithDevice:self function:function linked:linked large:NO stageIn:stageIn error:error];
 }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error
 {
 	if (error)
 		*error = nil;
-	return [self computePipelineWithFunction:function linked:nil preloaded:nil error:error];
+	return [self computePipelineWithFunction:function linked:nil preloaded:nil stageIn:nil error:error];
 }
 
 // Core Animation's compute pipelines (calculate_average_luma, which picks the menu bar's text colour) come with a descriptor; _MTLDevice's own
@@ -19514,6 +19691,7 @@ static BOOL wholeMetallib(NSData *d)
 	RDNA4MTLComputePipeline *state = (RDNA4MTLComputePipeline *)[self computePipelineWithFunction:descriptor.computeFunction
 	                                                                                       linked:linkedFunctions(descriptor.linkedFunctions)
 	                                                                                    preloaded:descriptor.preloadedLibraries
+	                                                                                      stageIn:descriptor.stageInputDescriptor
 	                                                                                        error:error];
 	state.supportIndirectCommandBuffers = descriptor.supportIndirectCommandBuffers;
 	return state;
@@ -19677,12 +19855,13 @@ static dispatch_queue_t pipelineQueue(void) { return dispatch_get_global_queue(Q
 {
 	id<MTLFunction> function = descriptor.computeFunction;   // read now: the caller may reuse its descriptor
 	NSArray<id<MTLFunction>> *linked = linkedFunctions(descriptor.linkedFunctions);
+	MTLStageInputOutputDescriptor *stageIn = [descriptor.stageInputDescriptor copy];
 	const BOOL indirect = descriptor.supportIndirectCommandBuffers;
 	NSArray<id<MTLDynamicLibrary>> *preloaded = descriptor.preloadedLibraries;
 	NSError *miss = archiveMiss(descriptor, options);
 	dispatch_async(pipelineQueue(), ^{
 		NSError *error = miss;
-		id<MTLComputePipelineState> state = miss ? nil : [self computePipelineWithFunction:function linked:linked preloaded:preloaded error:&error];
+		id<MTLComputePipelineState> state = miss ? nil : [self computePipelineWithFunction:function linked:linked preloaded:preloaded stageIn:stageIn error:&error];
 		((RDNA4MTLComputePipeline *)state).supportIndirectCommandBuffers = indirect;
 		id reflection = state ? computeReflection(self, function, options) : nil;
 		handler(state, reflection, error);

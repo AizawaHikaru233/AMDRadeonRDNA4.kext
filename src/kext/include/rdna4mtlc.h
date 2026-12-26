@@ -34,6 +34,8 @@ enum { kMtlcNext = 0, kMtlcDeliver = 1 };
  * payload, the mesh threadgroups an object may ask for, the threads of a threadgroup (at most; 0: the function does not say)} */
 #define RDNA4_MTLC_MESH 0x4853454du   /* 'MESH' */
 #define RDNA4_MTLC_MESH_WORDS 9u
+/* Before those two words, for a kernel that takes the kernargs of a [[stage_in]] (air2amdgpu.cpp's head): {this, bit n: it reads attribute n}. */
+#define RDNA4_MTLC_STAGE_IN 0x4e494753u   /* 'SGIN' */
 
 /* A visible function table's memory: 64-bit words, the first {u32 entries, u32 tag}, then for each entry the number of its function (1 .. in
  * the order the pipeline's linked functions were given to the translator; 0: none). The kernel calls only through a table that has its own
@@ -135,7 +137,8 @@ enum {
 	RDNA4_MTLC_ICB_HEADER = 64,   /* bytes */
 	RDNA4_MTLC_ICB_RECORD = 1088, /* bytes */
 	RDNA4_MTLC_ICB_KIND = 0,      /* 0 nothing to run, else RDNA4_MTLC_ICB_DRAW.. */
-	RDNA4_MTLC_ICB_TYPE,          /* Metal's primitive type */
+	RDNA4_MTLC_ICB_REGION = 1,    /* a dispatch's, 6: its [[stage_in]] region's origin and size; a draw's: */
+	RDNA4_MTLC_ICB_TYPE = 1,      /* Metal's primitive type */
 	RDNA4_MTLC_ICB_COUNT,         /* vertices or indices */
 	RDNA4_MTLC_ICB_START,         /* the first vertex, or the base vertex */
 	RDNA4_MTLC_ICB_INSTANCES,
@@ -152,7 +155,7 @@ enum {
 	RDNA4_MTLC_ICB_FACTOR_STRIDE = 16, RDNA4_MTLC_ICB_FACTOR_SCALE = 17, /* bytes an instance; a float */
 	/* a mesh draw: its grid and the mesh stage's threads a threadgroup in GRID and GROUP, and */
 	RDNA4_MTLC_ICB_OBJECT_GROUP = 1, /* 3: the object stage's threads a threadgroup */
-	RDNA4_MTLC_ICB_OWN = 18,      /* bit n: the state at RDNA4_MTLC_ICB_CULL + n is the command's own */
+	RDNA4_MTLC_ICB_OWN = 18,      /* bit n: the state at RDNA4_MTLC_ICB_CULL + n is the command's own; bit 31: the region is */
 	RDNA4_MTLC_ICB_DEPTH_STATE = 20, /* 64-bit: its gpuResourceID, 0 the encoder's */
 	RDNA4_MTLC_ICB_CULL = 22,
 	RDNA4_MTLC_ICB_WINDING,
@@ -162,7 +165,7 @@ enum {
 	RDNA4_MTLC_ICB_SET = 29,      /* 4 masks: of the three stages' buffers and the threadgroup memory below */
 	RDNA4_MTLC_ICB_CLEARED = 34,
 	RDNA4_MTLC_ICB_BUFFERS = 34,  /* 3 x 31, 64-bit: addresses, the vertex (or kernel, or mesh) stage's, the fragment's, the object's */
-	RDNA4_MTLC_ICB_STRIDES = 220, /* 31: the vertex buffers', ~0 the pipeline's */
+	RDNA4_MTLC_ICB_STRIDES = 220, /* 31: the vertex or kernel buffers', ~0 the pipeline's */
 	RDNA4_MTLC_ICB_MEMORY = 251,  /* 16: threadgroup memory lengths, a kernel's or an object stage's */
 	RDNA4_MTLC_ICB_DRAW = 1, RDNA4_MTLC_ICB_DRAW_INDEXED, RDNA4_MTLC_ICB_GROUPS, RDNA4_MTLC_ICB_THREADS,
 	RDNA4_MTLC_ICB_PATCHES, RDNA4_MTLC_ICB_MESH_GROUPS, RDNA4_MTLC_ICB_MESH_THREADS,

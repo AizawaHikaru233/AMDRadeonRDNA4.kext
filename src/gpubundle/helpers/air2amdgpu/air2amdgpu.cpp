@@ -14,10 +14,17 @@
 //   +8 * N + 12  u32 threads in the grid x, y, z (threads past it do nothing: dispatchThreads need not fill whole groups)
 //   +8 * N + 24  u64 the address of the kernel's texture and sampler table (T# n at RDNA4_MTLC_TABLE_TEXTURES + 32 n, S# n at
 //                RDNA4_MTLC_TABLE_SAMPLERS + 16 n, src/kext/include/rdna4mtlc.h); always there, 0 without textures
+// and for a kernel with a [[stage_in]], [[grid_size]] or [[grid_origin]] (the native driver only, told by the
+// words RDNA4_MTLC_STAGE_IN after the code object):
+//   +8 * N + 32  u32 the stage-in region's origin x, y, z; u32 its size x, y, z
+//   +8 * N + 56  u64 the index buffer's address, u32 1 for 32-bit indices, u32 how many there are
+//   +8 * N + 72  for each attribute 0 .. the highest it uses: u64 the address of its element 0 (0: none), u32 stride, u32 how many elements
+//                the buffer holds (~0: not checked), u32 format and step function as RDNA4_MTLC_TABLE_ATTRIBUTES has them (MTLStepFunction, 4 bits), u32 step rate
+// The descriptor's formats, strides and steps are thereby data, not code: one translation serves every pipeline of the function.
 // It computes the AIR function's position arguments from the work-group and work-item ids and calls the AIR function, inlined.
 // Supported so far: device and constant buffers, the arguments thread_position_in_grid, thread_position_in_threadgroup,
 // threadgroup_position_in_grid, threads_per_threadgroup, threads_per_grid and threadgroups_per_grid (uint, uint2 or uint3; ushort too), thread_index_in_threadgroup and the
-// SIMD-group indices (a SIMD group is a wave of 32), SIMD-group functions (simdOp() below), threadgroup memory (declared, or buffer
+// SIMD-group indices (a SIMD group is a wave of 32), a [[stage_in]] with its grid_size and grid_origin, SIMD-group functions (simdOp() below), threadgroup memory (declared, or buffer
 // arguments: LDS of the kernel's own) and barriers, local
 // arrays (as long as LLVM keeps them out of scratch memory: a kernel that needs it is refused), device and threadgroup atomic
 // read-modify-writes, textures and samplers (2D: read, write, sample at level 0), and the math and integer functions of legalize() below.
@@ -4568,6 +4575,121 @@ static std::string lowerInterpolants(Module &m, Function *&air, ArrayRef<unsigne
 	return "";
 }
 
+// The attribute at `start` as the argument's type t: `count` components (0: none, then nothing is taken from there, but it is read) of `kind`
+// (RDNA4_MTLC_TABLE_ATTRIBUTES), `last` the last one's number. Each component is read from the dword holding it; those past the format's are
+// (0, 0, 0, 1). skew: how far into start's dword the attribute begins, for components below 32 bits (nullptr: at its start).
+static Value *convertAttribute(IRBuilder<> &b, Value *start, Value *skew, Value *kind, Value *count, Value *last, Value *bgra, Type *t) {
+	LLVMContext &ctx = b.getContext();
+	Type *i32 = b.getInt32Ty(), *f32 = b.getFloatTy();
+	// log2 of a component's bytes by kind, two bits each: float 2, half 1, the 8-bit ones 0, the 16-bit ones 1, the 32-bit integers 2
+	Value *shift = b.CreateAnd(b.CreateLShr(b.getInt32(0xa55006), b.CreateShl(kind, 1)), 3);
+	Value *fv[4], *iv[4];
+	for (unsigned c = 0; c < 4; c++) {
+		Value *cc = b.CreateSelect(b.CreateICmpULT(b.getInt32(c), count), b.getInt32(c), last);
+		Value *byte = b.CreateShl(cc, shift);
+		if (skew)
+			byte = b.CreateAdd(byte, skew);
+		Value *ptr = b.CreateIntToPtr(b.CreateAdd(start, b.CreateZExt(b.CreateAnd(byte, ~3u), b.getInt64Ty())), PointerType::get(ctx, 1));
+		Value *bits = b.CreateLShr(b.CreateAlignedLoad(i32, ptr, Align(4)), b.CreateShl(b.CreateAnd(byte, 3), 3));
+		Value *u8 = b.CreateAnd(bits, 255), *u16 = b.CreateAnd(bits, 0xffff);
+		Value *s8 = b.CreateAShr(b.CreateShl(bits, 24), 24), *s16 = b.CreateAShr(b.CreateShl(bits, 16), 16);
+		auto fk = [&](unsigned k) { return b.CreateICmpEQ(kind, b.getInt32(k)); };
+		Value *half = b.CreateFPExt(b.CreateBitCast(b.CreateTrunc(bits, b.getInt16Ty()), b.getHalfTy()), f32);
+		Value *minusOne = ConstantFP::get(f32, -1.0);
+		Value *f = b.CreateBitCast(bits, f32);
+		f = b.CreateSelect(fk(1), half, f);
+		f = b.CreateSelect(fk(2), b.CreateFMul(b.CreateUIToFP(u8, f32), ConstantFP::get(f32, 1.0 / 255)), f);
+		f = b.CreateSelect(fk(3), b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s8, f32), ConstantFP::get(f32, 1.0 / 127)), minusOne), f);
+		f = b.CreateSelect(fk(4), b.CreateUIToFP(u8, f32), f);
+		f = b.CreateSelect(fk(5), b.CreateSIToFP(s8, f32), f);
+		f = b.CreateSelect(fk(6), b.CreateFMul(b.CreateUIToFP(u16, f32), ConstantFP::get(f32, 1.0 / 65535)), f);
+		f = b.CreateSelect(fk(7), b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s16, f32), ConstantFP::get(f32, 1.0 / 32767)), minusOne), f);
+		f = b.CreateSelect(fk(8), b.CreateUIToFP(u16, f32), f);
+		f = b.CreateSelect(fk(9), b.CreateSIToFP(s16, f32), f);
+		f = b.CreateSelect(fk(10), b.CreateSIToFP(bits, f32), f);
+		f = b.CreateSelect(fk(11), b.CreateUIToFP(bits, f32), f);
+		Value *n = b.CreateFPToSI(f, i32);   // an integer input of a float format (not Metal's), then the integer formats as they are
+		n = b.CreateSelect(b.CreateOr(fk(4), fk(8)), b.CreateSelect(fk(4), u8, u16), n);
+		n = b.CreateSelect(b.CreateOr(fk(5), fk(9)), b.CreateSelect(fk(5), s8, s16), n);
+		n = b.CreateSelect(b.CreateOr(fk(10), fk(11)), bits, n);
+		Value *present = b.CreateICmpULT(b.getInt32(c), count);
+		fv[c] = b.CreateSelect(present, f, ConstantFP::get(f32, c == 3 ? 1.0 : 0.0));
+		iv[c] = b.CreateSelect(present, n, b.getInt32(c == 3 ? 1 : 0));
+	}
+	for (Value **v : {fv, iv}) {   // BGRA formats: the first and third components swapped
+		Value *x = v[0];
+		v[0] = b.CreateSelect(bgra, v[2], v[0]);
+		v[2] = b.CreateSelect(bgra, x, v[2]);
+	}
+	auto *vt = dyn_cast<FixedVectorType>(t);
+	Type *e = vt ? vt->getElementType() : t;
+	Value *r = vt ? PoisonValue::get(t) : nullptr;
+	for (unsigned k = 0; k < (vt ? vt->getNumElements() : 1) && k < 4; k++) {
+		Value *x = e->isIntegerTy() ? b.CreateTrunc(iv[k], e) : e->isHalfTy() ? b.CreateFPTrunc(fv[k], e) : fv[k];
+		r = vt ? b.CreateInsertElement(r, x, k) : x;
+	}
+	return r;
+}
+
+// What a kernel's [[stage_in]] is read by, after its other kernargs (this file's head): the region, the index buffer, a record an attribute.
+struct StageIn {
+	Value *origin[3], *size[3], *indices, *wide, *indexCount;
+	struct Attribute { Value *address, *stride, *elements, *info, *rate; };
+	SmallVector<Attribute, 31> attributes;
+};
+
+// Attribute `a` of the thread at `pos`, as Metal's own vertex fetch for kernels makes it: the grid position in X or Y over the step rate,
+// clamped to the region's size (0: not), through the index buffer if the step function says so, then the region's origin added. Past the end
+// of a buffer: index 0, and the components a missing attribute has. `mapped`: an address that can always be read.
+static Value *stageInAttribute(IRBuilder<> &b, const StageIn &in, unsigned a, Value *const pos[3], Value *mapped, Type *t) {
+	LLVMContext &ctx = b.getContext();
+	Function *f = b.GetInsertBlock()->getParent();
+	Type *i32 = b.getInt32Ty(), *i64 = b.getInt64Ty();
+	const StageIn::Attribute &r = in.attributes[a];
+	Value *zero = b.getInt32(0), *one = b.getInt32(1);
+	// `make` where `when` (the same for a whole dispatch, so a branch: most have no step rate and no indices), else `other`
+	auto only = [&](Value *when, Value *other, auto make) -> Value * {
+		BasicBlock *from = b.GetInsertBlock(), *then = BasicBlock::Create(ctx, "", f), *next = BasicBlock::Create(ctx, "", f);
+		b.CreateCondBr(when, then, next);
+		b.SetInsertPoint(then);
+		Value *made = make();
+		BasicBlock *end = b.GetInsertBlock();
+		b.CreateBr(next);
+		b.SetInsertPoint(next);
+		PHINode *p = b.CreatePHI(other->getType(), 2);
+		p->addIncoming(other, from), p->addIncoming(made, end);
+		return p;
+	};
+	Value *step = b.CreateAnd(b.CreateLShr(r.info, 16), 15);   // MTLStepFunction: 0 constant, 5 X, 6 Y, 7 X indexed, 8 Y indexed
+	Value *alongY = b.CreateICmpEQ(b.CreateAnd(step, 1), zero);
+	Value *p = b.CreateSelect(alongY, pos[1], pos[0]), *size = b.CreateSelect(alongY, in.size[1], in.size[0]);
+	Value *origin = b.CreateSelect(alongY, in.origin[1], in.origin[0]);
+	p = only(b.CreateICmpUGT(r.rate, one), p, [&] { return b.CreateUDiv(p, r.rate); });
+	p = b.CreateBinaryIntrinsic(Intrinsic::umin, p, b.CreateSub(size, one));   // (size 0: no limit)
+	p = only(b.CreateICmpUGE(step, b.getInt32(7)), p, [&]() -> Value * {
+		Value *valid = b.CreateICmpULT(p, in.indexCount);
+		Value *at = b.CreateAdd(in.indices, b.CreateShl(b.CreateZExt(p, i64), b.CreateZExt(b.CreateAdd(in.wide, one), i64)));
+		at = b.CreateSelect(valid, at, mapped);
+		Value *word = b.CreateAlignedLoad(i32, b.CreateIntToPtr(b.CreateAnd(at, ~3ull), PointerType::get(ctx, 1)), Align(4));
+		Value *half = b.CreateAnd(b.CreateLShr(word, b.CreateShl(b.CreateAnd(b.CreateTrunc(at, i32), 2), 3)), 0xffff);
+		return b.CreateSelect(valid, b.CreateSelect(b.CreateICmpNE(in.wide, zero), word, half), zero);
+	});
+	Value *element = b.CreateSelect(b.CreateICmpEQ(step, zero), zero, b.CreateAdd(p, origin));
+	Value *kind = b.CreateAnd(b.CreateLShr(r.info, 8), 15), *count = b.CreateAnd(b.CreateLShr(r.info, 12), 7);
+	// (none without a record or a buffer; ~0: any, a stride of 0)
+	Value *valid = b.CreateOr(b.CreateICmpULT(element, r.elements), b.CreateICmpEQ(r.elements, b.getInt32(~0u)));
+	Value *start = b.CreateAdd(r.address, b.CreateMul(b.CreateZExt(element, i64), b.CreateZExt(r.stride, i64)));
+	start = b.CreateSelect(valid, start, mapped);
+	// A component of 8 or 16 bits is taken from its aligned dword: an attribute at the very end of a buffer, 2 bytes into a dword, was else
+	// read past it.
+	Value *whole = b.CreateOr(b.CreateICmpEQ(kind, zero), b.CreateICmpUGE(kind, b.getInt32(10)));
+	Value *skew = b.CreateSelect(whole, zero, b.CreateAnd(b.CreateTrunc(start, i32), 3));
+	start = b.CreateSub(start, b.CreateZExt(skew, i64));
+	count = b.CreateSelect(valid, count, zero);
+	Value *last = b.CreateSelect(valid, b.CreateSub(count, one), zero);
+	return convertAttribute(b, start, skew, kind, count, last, b.CreateICmpNE(b.CreateAnd(r.info, 1u << 15), zero), t);
+}
+
 // A vertex or fragment function as a gfx12 shader with the hardware ABI of the kext's hand-written triangle shaders, for the host's draws
 // (src/kext/pvgpu/pvgpu.cpp), as an RGFX blob: {char[4] "RGFX", u32 stage (1 vertex, 2 fragment), u32 code bytes, u32 SPI_SHADER_PGM_RSRC1, u32 RSRC2,
 // u32 SPI_PS_INPUT_ENA, u32 SPI_PS_INPUT_ADDR, u32 attributes (bits 0-15 the values between the stages; bit 16 its textures' levels read
@@ -5167,52 +5289,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		start = b.CreateSelect(valid, start, table());
 		count = b.CreateSelect(valid, count, b.getInt32(0));
 		Value *last = b.CreateSelect(valid, b.CreateSub(count, b.getInt32(1)), b.getInt32(0));
-		// log2 of a component's bytes by kind, two bits each: float 2, half 1, the 8-bit ones 0, the 16-bit ones 1, the 32-bit integers 2
-		Value *shift = b.CreateAnd(b.CreateLShr(b.getInt32(0xa55006), b.CreateShl(kind, 1)), 3);
-		Value *fv[4], *iv[4];
-		for (unsigned c = 0; c < 4; c++) {
-			Value *cc = b.CreateSelect(b.CreateICmpULT(b.getInt32(c), count), b.getInt32(c), last);
-			Value *byte = b.CreateShl(cc, shift);
-			Value *ptr = b.CreateIntToPtr(b.CreateAdd(start, b.CreateZExt(b.CreateAnd(byte, ~3u), b.getInt64Ty())), PointerType::get(ctx, 1));
-			Value *bits = b.CreateLShr(b.CreateAlignedLoad(i32, ptr, Align(4)), b.CreateShl(b.CreateAnd(byte, 3), 3));
-			Value *u8 = b.CreateAnd(bits, 255), *u16 = b.CreateAnd(bits, 0xffff);
-			Value *s8 = b.CreateAShr(b.CreateShl(bits, 24), 24), *s16 = b.CreateAShr(b.CreateShl(bits, 16), 16);
-			auto fk = [&](unsigned k) { return b.CreateICmpEQ(kind, b.getInt32(k)); };
-			Value *half = b.CreateFPExt(b.CreateBitCast(b.CreateTrunc(bits, b.getInt16Ty()), b.getHalfTy()), f32);
-			Value *minusOne = ConstantFP::get(f32, -1.0);
-			Value *f = b.CreateBitCast(bits, f32);
-			f = b.CreateSelect(fk(1), half, f);
-			f = b.CreateSelect(fk(2), b.CreateFMul(b.CreateUIToFP(u8, f32), ConstantFP::get(f32, 1.0 / 255)), f);
-			f = b.CreateSelect(fk(3), b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s8, f32), ConstantFP::get(f32, 1.0 / 127)), minusOne), f);
-			f = b.CreateSelect(fk(4), b.CreateUIToFP(u8, f32), f);
-			f = b.CreateSelect(fk(5), b.CreateSIToFP(s8, f32), f);
-			f = b.CreateSelect(fk(6), b.CreateFMul(b.CreateUIToFP(u16, f32), ConstantFP::get(f32, 1.0 / 65535)), f);
-			f = b.CreateSelect(fk(7), b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s16, f32), ConstantFP::get(f32, 1.0 / 32767)), minusOne), f);
-			f = b.CreateSelect(fk(8), b.CreateUIToFP(u16, f32), f);
-			f = b.CreateSelect(fk(9), b.CreateSIToFP(s16, f32), f);
-			f = b.CreateSelect(fk(10), b.CreateSIToFP(bits, f32), f);
-			f = b.CreateSelect(fk(11), b.CreateUIToFP(bits, f32), f);
-			Value *n = b.CreateFPToSI(f, i32);   // an integer input of a float format (not Metal's), then the integer formats as they are
-			n = b.CreateSelect(b.CreateOr(fk(4), fk(8)), b.CreateSelect(fk(4), u8, u16), n);
-			n = b.CreateSelect(b.CreateOr(fk(5), fk(9)), b.CreateSelect(fk(5), s8, s16), n);
-			n = b.CreateSelect(b.CreateOr(fk(10), fk(11)), bits, n);
-			Value *present = b.CreateICmpULT(b.getInt32(c), count);
-			fv[c] = b.CreateSelect(present, f, ConstantFP::get(f32, c == 3 ? 1.0 : 0.0));
-			iv[c] = b.CreateSelect(present, n, b.getInt32(c == 3 ? 1 : 0));
-		}
-		for (Value **v : {fv, iv}) {   // BGRA formats: the first and third components swapped
-			Value *x = v[0];
-			v[0] = b.CreateSelect(bgra, v[2], v[0]);
-			v[2] = b.CreateSelect(bgra, x, v[2]);
-		}
-		auto *vt = dyn_cast<FixedVectorType>(t);
-		Type *e = vt ? vt->getElementType() : t;
-		Value *r = vt ? PoisonValue::get(t) : nullptr;
-		for (unsigned k = 0; k < components(t) && k < 4; k++) {
-			Value *x = e->isIntegerTy() ? b.CreateTrunc(iv[k], e) : e->isHalfTy() ? b.CreateFPTrunc(fv[k], e) : fv[k];
-			r = vt ? b.CreateInsertElement(r, x, k) : x;
-		}
-		return r;
+		return convertAttribute(b, start, nullptr, kind, count, last, bgra, t);
 	};
 	// A texture or sampler argument: its handle, the address of its T# or S# in the table. An array of them (array<texture2d, n>: AIR passes a
 	// pointer to n handles, byval) as such an array, made here: MetalQuake's UI shader picks one of 16 by a vertex value, and with the first
@@ -6461,6 +6538,10 @@ static std::string lowerIndirectCommands(Module &m) {
 			put3(RDNA4_MTLC_ICB_GRID, arg(2));
 			put3(RDNA4_MTLC_ICB_GROUP, arg(3));
 			put(RDNA4_MTLC_ICB_KIND, b.getInt32(name.ends_with("threads") ? RDNA4_MTLC_ICB_THREADS : RDNA4_MTLC_ICB_GROUPS));
+		} else if (name == "set_stage_in_region") {
+			put3(RDNA4_MTLC_ICB_REGION, arg(2));
+			put3(RDNA4_MTLC_ICB_REGION + 3, arg(3));
+			mark(RDNA4_MTLC_ICB_OWN, b.getInt32(31));
 		} else if (name == "set_barrier" || name == "clear_barrier") {
 			put(RDNA4_MTLC_ICB_BARRIER, b.getInt32(name == "set_barrier"));
 		} else if (name == "draw_patches" || name == "draw_indexed_patches") {
@@ -6477,7 +6558,7 @@ static std::string lowerIndirectCommands(Module &m) {
 			put3(RDNA4_MTLC_ICB_OBJECT_GROUP, arg(3));
 			put3(RDNA4_MTLC_ICB_GROUP, arg(4));
 			put(RDNA4_MTLC_ICB_KIND, b.getInt32(name.ends_with("threads") ? RDNA4_MTLC_ICB_MESH_THREADS : RDNA4_MTLC_ICB_MESH_GROUPS));
-		} else if (!name.starts_with("set_")) {   // (else set for those, or for kernels no pipeline here is made from: [[stage_in]], imageblocks)
+		} else if (!name.starts_with("set_")) {   // (else set for those, or for kernels no pipeline here is made from: imageblocks)
 			return c->getCalledFunction()->getName().str() + " is not supported yet";
 		}
 		c->eraseFromParent();
@@ -6555,7 +6636,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 
 	// What each argument of the AIR function is.
 	enum Role { Buffer, PosInGrid, PosInGroup, GroupInGrid, GroupSize, EnqueuedGroupSize, GridSize, IndexInGroup, Lane, SimdInGroup, SimdWidth,
-	            SimdsInGroup, SimdsInFullGroup, QuadInGroup, QuadLane, QuadsInGroup, QuadsInFullGroup, Texture, Sampler, GroupsInGrid, GroupBuffer };
+	            SimdsInGroup, SimdsInFullGroup, QuadInGroup, QuadLane, QuadsInGroup, QuadsInFullGroup, Texture, Sampler, GroupsInGrid, GroupBuffer, StageAttribute, StageSize, StageOrigin, Unused };
 	struct Arg { Role role; int location; };
 	std::map<unsigned, Arg> roles;
 	int maxLocation = -1;
@@ -6563,6 +6644,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	const int maxTextures = getenv("RDNA4_DRAW_SCRATCH") ? RDNA4_MTLC_MAX_TEXTURES : 16;   // (the native driver's tables, the paravirtual host's)
 	int textures = 0;              // its highest texture index + 1
 	bool textureHandles = false;   // it reads RDNA4_MTLC_KERNEL_TEXTURE_HANDLES
+	bool stageIn = false;       // it takes the kernargs of a [[stage_in]]
+	uint32_t attributes = 0;   // bit n: it reads attribute n
 	for (const MDOperand &op : args->operands()) {
 		const auto *a = cast<MDNode>(op);
 		const unsigned index = static_cast<unsigned>(mdInt(a, 0));
@@ -6647,12 +6730,30 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 			roles[index] = {SimdsInFullGroup, -1};
 		} else if (kind == "air.dispatch_quadgroups_per_threadgroup") {
 			roles[index] = {QuadsInFullGroup, -1};
+		} else if (kind == "air.stage_in") {   // one member of the [[stage_in]] struct
+			int location = -1;
+			bool unused = false;
+			for (unsigned k = 2; k < a->getNumOperands(); k++) {
+				if (k + 1 < a->getNumOperands() && mdString(a, k) == "air.location_index")
+					location = static_cast<int>(mdInt(a, k + 1));
+				unused |= mdString(a, k) == "air.arg_unused";
+			}
+			if (location < 0 || location > 30)
+				return "argument " + std::to_string(index) + ": an attribute only at indices 0-30";
+			roles[index] = {unused ? Unused : StageAttribute, location};
+			if (!unused)
+				stageIn = true, attributes |= 1u << location;
+		} else if (kind == "air.stage_in_grid_size" || kind == "air.stage_in_grid_origin") {
+			roles[index] = {kind.back() == 'e' ? StageSize : StageOrigin, -1};
+			stageIn = true;
 		} else {
 			return "argument " + std::to_string(index) + ": " + kind + " is not supported yet";
 		}
 	}
 	if (roles.size() != air->arg_size())
 		return "not every argument of the AIR function is described";
+	if (stageIn && !getenv("RDNA4_DRAW_SCRATCH"))   // the paravirtual host does not fill those kernargs
+		return "[[stage_in]] of a kernel is only supported by the native driver";
 
 	// The kernel: kernargs as documented above.
 	const unsigned nBuffers = static_cast<unsigned>(maxLocation + 1);
@@ -6665,6 +6766,13 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	for (unsigned k = 0; k < 6; k++)
 		params.push_back(Type::getInt32Ty(ctx));
 	params.push_back(Type::getInt64Ty(ctx));   // the texture and sampler table
+	const unsigned records = Log2_32(attributes) + 1;   // (0 for none)
+	if (stageIn) {
+		Type *i32 = Type::getInt32Ty(ctx), *i64 = Type::getInt64Ty(ctx);
+		params.append({i32, i32, i32, i32, i32, i32, i64, i32, i32});
+		for (unsigned k = 0; k < records; k++)
+			params.append({i64, i32, i32, i32, i32});
+	}
 	const std::string name = air->getName().str();
 	const bool known = knownGemm(*m, air, requested, args);
 	air->setName(name + ".air");
@@ -6750,6 +6858,16 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	b.CreateCondBr(inside, run, done);
 	b.SetInsertPoint(run);
 	SmallVector<Value *, 16> callArgs;
+	StageIn in = {};
+	if (stageIn) {
+		Argument *at = kernel->getArg(nBuffers + 7);
+		for (Value **v : {in.origin, in.size})
+			for (unsigned d = 0; d < 3; d++)
+				v[d] = at++;
+		in.indices = at++, in.wide = at++, in.indexCount = at++;
+		for (unsigned k = 0; k < records; k++, at += 5)
+			in.attributes.push_back({at, at + 1, at + 2, at + 3, at + 4});
+	}
 	// Threadgroup buffers (metal [[threadgroup(n)]] / OpenCL __local): each slot's 32-bit LDS byte offset is written into table[4 * slot]
 	// by the host encoder (bytes 0..63 of the compute table are unused by textures/samplers).
 	for (unsigned i = 0; i < air->arg_size(); i++) {
@@ -6760,6 +6878,13 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 			Value *offPtr = b.CreateIntToPtr(b.CreateAdd(table, b.getInt64(4ull * slot)), PointerType::get(ctx, 4));
 			Value *off = b.CreateLoad(b.getInt32Ty(), offPtr);
 			callArgs.push_back(b.CreateIntToPtr(off, air->getArg(i)->getType()));
+			continue;
+		}
+		if (a.role == StageAttribute || a.role == Unused) {
+			Type *t = air->getArg(i)->getType();
+			if (auto *v = dyn_cast<FixedVectorType>(t); (v && v->getNumElements() > 4) || !(t->isIntOrIntVectorTy() || t->getScalarType()->isHalfTy() || t->getScalarType()->isFloatTy()))
+				return "argument " + std::to_string(i) + ": an unsupported type for an attribute";
+			callArgs.push_back(a.role == Unused ? PoisonValue::get(t) : stageInAttribute(b, in, static_cast<unsigned>(a.location), pos, table, t));
 			continue;
 		}
 		// A constant buffer (AIR's address space 2) becomes AMDGPU constant memory (address space 4) in legalize().
@@ -6800,6 +6925,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		         : a.role == EnqueuedGroupSize ? asType(b, air->getArg(i)->getType(), size)
 		         : a.role == GridSize    ? asType(b, air->getArg(i)->getType(), grid)
 		         : a.role == GroupsInGrid ? asType(b, air->getArg(i)->getType(), groups)
+		         : a.role == StageSize    ? asType(b, air->getArg(i)->getType(), in.size)
+		         : a.role == StageOrigin  ? asType(b, air->getArg(i)->getType(), in.origin)
 		         : a.role == IndexInGroup ? linear
 		         : a.role == Lane         ? b.CreateAnd(linear, 31)
 		         : a.role == SimdInGroup  ? b.CreateLShr(linear, 5)
@@ -6877,6 +7004,10 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	if (textures > 16) {
 		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | (textureHandles ? 1u << 31 : 0)};
 		out.hsaco.append(reinterpret_cast<const char *>(note), sizeof(note));
+	}
+	if (stageIn) {
+		const uint32_t reads[2] = {RDNA4_MTLC_STAGE_IN, attributes};
+		out.hsaco.append(reinterpret_cast<const char *>(reads), sizeof(reads));
 	}
 	if (meshNote[0])
 		out.hsaco.append(reinterpret_cast<const char *>(meshNote), sizeof(meshNote));

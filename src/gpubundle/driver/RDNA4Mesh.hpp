@@ -74,10 +74,10 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 
 	if (!mesh || mesh.device != device || (object && object.device != device))
 		refuse(@"it needs a mesh function, and its functions made by this device");
-	if (!why && (kernel = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:mesh linked:meshLinked.privateFunctions large:NO error:&why]) &&
+	if (!why && (kernel = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:mesh linked:meshLinked.privateFunctions large:NO stageIn:nil error:&why]) &&
 	    (![kernel meshNote:&note] || !note.stride || note.corners < 1 || !note.primitives || note.stride > kMeshArena))
 		refuse(@"its mesh function is none");
-	if (!why && object && (objects = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:object linked:objectLinked.privateFunctions large:NO error:&why]) &&
+	if (!why && object && (objects = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:object linked:objectLinked.privateFunctions large:NO stageIn:nil error:&why]) &&
 	    (![objects meshNote:&objectNote] || objectNote.stride))
 		refuse(@"its object function is none");
 	if (!why && note.payload && !object)
