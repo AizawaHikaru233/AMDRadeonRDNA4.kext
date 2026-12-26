@@ -12756,6 +12756,18 @@ RDNA4_ANSWER_MISSING
 RDNA4_ANSWER_MISSING
 @end
 
+// What a copy by kernel reads and writes: memory [lo, hi), and of an image the pixels [x0, x1) x [y0, y1)
+struct CopySide {
+	const void *image;
+	uint64_t lo, hi, x0, y0, x1, y1;
+	// Two parts of one image are apart where their pixels are; all else by its memory (views and heaps may put two images over each other)
+	bool meets(const CopySide &o) const
+	{
+		return image && image == o.image ? x0 < o.x1 && o.x0 < x1 && y0 < o.y1 && o.y0 < y1 : lo < o.hi && o.lo < hi;
+	}
+};
+struct CopySides { CopySide from, to; };
+
 @interface RDNA4MTLBlitEncoder : NSObject <MTLBlitCommandEncoder>
 - (instancetype)initWithCommandBuffer:(RDNA4MTLCommandBuffer *)commandBuffer;
 @end
@@ -12766,6 +12778,7 @@ RDNA4_ANSWER_MISSING
 	RDNA4MTLCommandBuffer *_commandBuffer;
 	std::vector<RDNA4Copy> _pendingSyncs;
 	BOOL _asHalves;   // the copy between a buffer and an extended-range texture being recorded has the card's halves in the buffer
+	std::vector<CopySides> _together;   // the copies by kernel since the last one that waited: the next runs beside them if it touches none
 }
 @synthesize label;
 
@@ -13795,10 +13808,25 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 	const std::array<uint32_t, 3> threads = { 8, 8, 1 }, groups = { (w + 7) / 8, (h + 7) / 8, 1 };
 	const uint64_t first = t.identity + to.y * t.rowBytes + to.x * t.bpp, end = first + (h - 1) * t.rowBytes + w * t.bpp;
 	RDNA4MTLCommandBuffer *cb = _commandBuffer;
+	// Beside the copies before it that it does not touch: 510 of 64x64 pixels, each waiting for the one before, took 1.1 ms
+	const auto side = [](RDNA4MTLTexture *i, uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
+		const uint64_t bytes = i.tiled ? tiledBytes((uint32_t)i.width, (uint32_t)i.height, (uint32_t)i.bpp, 1) : i.spanBytes;
+		return CopySide { (__bridge const void *)i, i.gpuBase, i.gpuBase + bytes, x, y, x + width, y + height };
+	};
+	const CopySides now = { f ? side(f, (uint32_t)pitch, pitch >> 32, w, h) : CopySide { nullptr, rows, rows + (h - 1) * pitch + w * t.bpp }, side(t, to.x, to.y, w, h) };
+	enum { kTogether = 64 };   // (each new one is compared with all of them)
+	BOOL beside = _together.size() < kTogether;
+	for (size_t i = 0; beside && i < _together.size(); i++)
+		beside = !now.to.meets(_together[i].to) && !now.to.meets(_together[i].from) && !now.from.meets(_together[i].to);
+	if (!beside)
+		_together.clear();
+	_together.push_back(now);
 	if ([device canDispatchOnRing:&prog])
 		[cb recordDraw:^NSError * {
 			rdna4_program_t p = prog;
-			NSError *why = [device dispatchOnRing:&p groups:groups.data() size:threads.data() args:(const uint8_t *)kernargs.bytes length:length indices:RDNA4IndexJob {}];
+			NSError *why = beside ? nil : [device flushConcurrentCompute];
+			why = why ?: [device dispatchOnRing:&p groups:groups.data() size:threads.data() args:(const uint8_t *)kernargs.bytes length:length indices:RDNA4IndexJob {}
+			                       privateBytes:0 concurrent:YES vramOnly:NO];
 			wrote(first, end);
 			return why;
 		}];
@@ -13968,7 +13996,15 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 - (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range { }   // (nothing to gain: replayed)
 - (void)updateFence:(id<MTLFence>)fence { }   // (see RDNA4MTLFence)
 - (void)waitForFence:(id<MTLFence>)fence { }
-- (void)endEncoding { [self flushPendingSyncs]; [_commandBuffer endSamples]; }
+- (void)endEncoding
+{
+	[self flushPendingSyncs];
+	if (!_together.empty()) {
+		RDNA4MTLDevice *device = (RDNA4MTLDevice *)_commandBuffer.device;
+		[_commandBuffer recordDraw:^NSError * { return [device flushConcurrentCompute]; }];
+	}
+	[_commandBuffer endSamples];
+}
 
 RDNA4_ANSWER_MISSING
 @end
@@ -17839,6 +17875,8 @@ static void padSlot(uint32_t *page, uint32_t n)
 	if (!self.gfx)
 		return rdna4Error(@"a copy or fill on the card without the device's gfx buffers", 0);
 	[self closeCount];
+	if (NSError *why = [self flushConcurrentCompute])   // (kernels still running side by side: RELEASE_MEM below waits for the draws only)
+		return why;
 	// The large ones by kernels (they do not depend on each other), the rest by the CP's DMA below
 	std::vector<RDNA4Copy> rest;
 	for (uint32_t c = 0; c < count; c++) {
