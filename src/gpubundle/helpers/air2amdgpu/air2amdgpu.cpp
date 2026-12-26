@@ -916,6 +916,10 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks, bool straight, FunctionA
 	if (!straight && (!br || !br->isConditional() || !head || (br->getSuccessor(0) == head) == (br->getSuccessor(1) == head)))
 		return false;
 	BasicBlock *exit = straight ? nullptr : br->getSuccessor(br->getSuccessor(0) == head);
+	// Other loops that lead to the same place (MLX's quantized products have four, for blocks at the edges and not) would have to bring
+	// their sums there in the units' layout, converted each turn and then no loops for the units themselves: a block of this one's own.
+	if (exit && !exit->getSinglePredecessor())
+		exit = SplitEdge(loop, exit);
 	Instruction *spot = loop->getTerminator();   // where the products are
 	if (straight)
 		spot = *max_element(marks, [](CallInst *x, CallInst *y) { return x->comesBefore(y); });
@@ -7831,14 +7835,6 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	if (stageIn && !getenv("RDNA4_DRAW_SCRATCH"))   // the paravirtual host does not fill those kernargs
 		return "[[stage_in]] of a kernel is only supported by the native driver";
 
-	// Whether the matrix units may do its products (matrixUnitsLoop): tried first, and its lane's and SIMD group's numbers made of what
-	// says they are that.
-	// (compiled twice when the units turn out not to fit, so only where there is half or bfloat to widen)
-	const bool matrices = any_of(*m, [](const Function &f) { return f.getName().starts_with("air.simdgroup_matrix_8x8_multiply_accumulate."); }) &&
-	                      any_of(*m, [](const Function &f) {
-		                      return any_of(instructions(f), [](const Instruction &i) { return isa<FPExtInst>(i) || i.getType()->getScalarType()->is16bitFPTy(); });
-	                      });
-
 	// The kernel: kernargs as documented above.
 	const unsigned nBuffers = static_cast<unsigned>(maxLocation + 1);
 	SmallVector<Type *, 40> params;
@@ -7859,6 +7855,13 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	}
 	const std::string name = air->getName().str();
 	const bool known = knownGemm(*m, air, requested, args);
+	// Whether the matrix units may do its products (matrixUnitsLoop): tried first, and its lane's and SIMD group's numbers made of what
+	// says they are that.
+	// (compiled twice when the units turn out not to fit, so only where there is half or bfloat to widen)
+	const bool matrices = !known && any_of(*m, [](const Function &f) { return f.getName().starts_with("air.simdgroup_matrix_8x8_multiply_accumulate."); }) &&
+	                      any_of(*m, [](const Function &f) {
+		                      return any_of(instructions(f), [](const Instruction &i) { return isa<FPExtInst>(i) || i.getType()->getScalarType()->is16bitFPTy(); });
+	                      });
 	air->setName(name + ".air");
 	air->setLinkage(GlobalValue::InternalLinkage);
 	air->addFnAttr(Attribute::AlwaysInline);
@@ -7957,6 +7960,10 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		for (unsigned k = 0; k < records; k++, at += 5)
 			in.attributes.push_back({at, at + 1, at + 2, at + 3, at + 4});
 	}
+	auto sameSimd = [&] {   // the SIMD group's number as one value of the wave: below 32 (1024 threads a group at most, the driver's
+		                    // maxTotalThreadsPerThreadgroup), which tells that offsets made of it in 16 bits do not wrap
+		return b.CreateAnd(b.CreateIntrinsic(Intrinsic::amdgcn_readfirstlane, {b.getInt32Ty()}, {b.CreateLShr(linear, 5)}), 31);
+	};
 	// Threadgroup buffers (metal [[threadgroup(n)]] / OpenCL __local): each slot's 32-bit LDS byte offset is written into table[4 * slot]
 	// by the host encoder (bytes 0..63 of the compute table are unused by textures/samplers).
 	for (unsigned i = 0; i < air->arg_size(); i++) {
@@ -8020,7 +8027,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		         : a.role == StageOrigin  ? asType(b, air->getArg(i)->getType(), in.origin)
 		         : a.role == IndexInGroup ? linear
 		         : a.role == Lane         ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)}) : b.CreateAnd(linear, 31))
-		         : a.role == SimdInGroup  ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_readfirstlane, {b.getInt32Ty()}, {b.CreateLShr(linear, 5)}) : b.CreateLShr(linear, 5))
+		         : a.role == SimdInGroup  ? (matrices ? sameSimd() : b.CreateLShr(linear, 5))
 		         : a.role == SimdWidth    ? b.getInt32(32)
 		         : a.role == QuadInGroup  ? b.CreateLShr(linear, 2)
 		         : a.role == QuadLane     ? b.CreateAnd(linear, 3)
