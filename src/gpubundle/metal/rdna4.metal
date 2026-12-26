@@ -22,6 +22,14 @@ struct rdna4_clear2 { float4 c [[color(2)]]; };
 fragment rdna4_clear2 rdna4_clear_fragment2(constant float4 &colour [[buffer(0)]]) { return { colour }; }
 struct rdna4_clear3 { float4 c [[color(3)]]; };
 fragment rdna4_clear3 rdna4_clear_fragment3(constant float4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear4 { float4 c [[color(4)]]; };
+fragment rdna4_clear4 rdna4_clear_fragment4(constant float4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear5 { float4 c [[color(5)]]; };
+fragment rdna4_clear5 rdna4_clear_fragment5(constant float4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear6 { float4 c [[color(6)]]; };
+fragment rdna4_clear6 rdna4_clear_fragment6(constant float4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear7 { float4 c [[color(7)]]; };
+fragment rdna4_clear7 rdna4_clear_fragment7(constant float4 &colour [[buffer(0)]]) { return { colour }; }
 // The same for integer targets, signed ones too: the bits as they are.
 fragment uint4 rdna4_clear_integer0(constant uint4 &colour [[buffer(0)]]) { return colour; }
 struct rdna4_clear_i1 { uint4 c [[color(1)]]; };
@@ -30,6 +38,14 @@ struct rdna4_clear_i2 { uint4 c [[color(2)]]; };
 fragment rdna4_clear_i2 rdna4_clear_integer2(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
 struct rdna4_clear_i3 { uint4 c [[color(3)]]; };
 fragment rdna4_clear_i3 rdna4_clear_integer3(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear_i4 { uint4 c [[color(4)]]; };
+fragment rdna4_clear_i4 rdna4_clear_integer4(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear_i5 { uint4 c [[color(5)]]; };
+fragment rdna4_clear_i5 rdna4_clear_integer5(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear_i6 { uint4 c [[color(6)]]; };
+fragment rdna4_clear_i6 rdna4_clear_integer6(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
+struct rdna4_clear_i7 { uint4 c [[color(7)]]; };
+fragment rdna4_clear_i7 rdna4_clear_integer7(constant uint4 &colour [[buffer(0)]]) { return { colour }; }
 
 // A 2D self-read copy as a draw (RDNA4MTLRenderEncoder self-read): copies pixels inside the scissor from texture 0 into the readCopy target.
 fragment float4 rdna4_copy_fragment(rdna4_clear_position in [[stage_in]], texture2d<float> src [[texture(0)]])

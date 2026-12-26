@@ -4700,7 +4700,7 @@ static Value *stageInAttribute(IRBuilder<> &b, const StageIn &in, unsigned a, Va
 // {u32 hash of its AIR name (FNV-1a), u32 flags: bit 0 flat, bit 1 the point's coordinate (no name), bit 2 the primitive's id}: the vertex function's outputs in ring-slot order, the fragment function's
 // inputs in hardware-input order; the host matches them by name (SPI_PS_INPUT_CNTL_n). Then {"TXRD", u32 bit n: texture n is used}, and for a
 // vertex shader whose position is a buffer's float4x4 times an attribute, {"POSM", u32 the attribute, u32 the buffer}; for a fragment shader
-// that exports each attachment it writes to its own target (only when asked: RDNA4_AIR2AMDGPU_MRT), {"MRTS", u32 those attachments' bits};
+// that exports each attachment it writes to its own target (only when asked: RDNA4_AIR2AMDGPU_MRT), {"MRTS", u32 the exports' bits, 0..n-1};
 // for a shader that uses scratch, {"SCRT", u32 its bytes a lane}; last, for a fragment shader with raster order
 // groups, {"ROGS", u32 the dword of the code that is its s_wait_event}, which the host sets to wait (RDNA4_MTLC_WAIT_EVENT).
 // Both stages get two user SGPRs, the address of the stage's table (the host's): 64-bit buffer addresses by Metal buffer index at +0, and in
@@ -5112,12 +5112,14 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		colourMember = chosen;
 		writes = __builtin_popcount(writes) > 1 ? writes : 0;
 	}
-	// All at once, for a host that asks (RDNA4_AIR2AMDGPU_MRT: the native driver, translating for an OpenGL pipeline): attachments 0..n-1
-	// written and none read: each from 1 on also exported to its own target, beside export 0, which the table still picks; the host draws
-	// them in one draw, or a target at a time with the others' targets masked off (record "MRTS").
-	uint32_t together = writes && !(writes & (writes + 1)) && dualMember < 0 && getenv("RDNA4_AIR2AMDGPU_MRT") ? writes : 0;
-	for (const auto &input : from)
-		together = input.second == 4 ? 0 : together;
+	// All at once, for a host that asks (RDNA4_AIR2AMDGPU_MRT: the native driver; 1, or n > 1 when the pipeline draws into attachments
+	// below n only): each from 1 on also exported to its own target, beside export 0, which the table still picks; the host draws them in
+	// one draw, or a target at a time with the others' targets masked off (record "MRTS": targets 0..n-1). One the function does not write
+	// between two it does is exported too, as zeros, for the host to mask off: the hardware takes no hole in SPI_SHADER_COL_FORMAT.
+	const char *const asked = getenv("RDNA4_AIR2AMDGPU_MRT");
+	const unsigned below = asked ? static_cast<unsigned>(strtoul(asked, nullptr, 10)) : 0;
+	const uint32_t several = !asked || dualMember >= 0 ? 0 : below > 1 && below < 8 ? writes & ((1u << below) - 1) : writes;
+	const uint32_t together = __builtin_popcount(several) > 1 ? (2u << (31 - __builtin_clz(several))) - 1 : 0;
 	if (!vertex && !noColour && !colourZero) {
 		// what the function returns and each output's kind and index, for adding the case
 		std::string what, type;
@@ -5677,8 +5679,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			} else if (together) {   // mrt0 .. mrtn-1; done and the valid mask on the last only
 				const unsigned targets = __builtin_popcount(together);
 				for (unsigned n = 0; n < targets; n++)
-					exportColour(n, n ? withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n]) : out,
-					             n + 1 == targets);
+					exportColour(n, !n ? out : several >> n & 1 ? withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n])
+					                                            : Constant::getNullValue(v4f32), n + 1 == targets);
 			} else {
 				exportColour(0, out, true);   // mrt0 (missing components 0, alpha 1)
 			}

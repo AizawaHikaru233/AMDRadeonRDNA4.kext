@@ -6017,7 +6017,8 @@ static BOOL appendLinkEntry(NSMutableData *box, NSString *name, NSData *data)
 
 // `linked`: the functions `function` calls (a render stage's private linked functions, X.MTL_VISIBLE_FN_REF: RenderBox's custom shaders),
 // sent with it in one container that the translator links before translating
-static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers);
+static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
+                                     unsigned colours);
 
 // What a fragment function's translation takes from its render pipeline (RDNA4_AIR2AMDGPU_ALPHA, part of a translation's keys): alpha to one,
 // and alpha to coverage of several samples where the alpha is not MRT0's: with alpha to one, several attachments (drawn one at a time) or no
@@ -6084,14 +6085,27 @@ static bool kextRunsScratch(rdna4_t *gpu)
 	return k == 1;
 }
 
-// What the translator is told besides the function (and part of a translation's cache key): bit 0 RDNA4_AIR2AMDGPU_MRT, an OpenGL pipeline's
-// shader (`stage`) exporting all its colour targets at once (record "MRTS"; RDNA4_MRT=0: none does), bit 1 RDNA4_ALLOW_SCRATCH, a kernel's
-// scratch when the kext runs those (draws have their own scratch ring, gfxScratch); from bit 2 RDNA4_AIR2AMDGPU_ALPHA (alphaOf), and bit 4 not
-// RDNA4_AIR2AMDGPU_GROUPS (kLargeGroups)
-static unsigned translatorEnv(NSData *stage, unsigned alpha, rdna4_t *gpu)
+// For a fragment function of a Metal pipeline that draws into several colour attachments, the last of them + 1; else 0, and its translation
+// is the one of a pipeline with one attachment (which would only lose time to exports no target takes)
+static unsigned severalColours(MTLRenderPipelineDescriptor *desc)
+{
+	unsigned used = 0, end = 0;
+	for (unsigned k = 0; k < 8; k++)
+		if (desc.colorAttachments[k].pixelFormat != MTLPixelFormatInvalid && desc.colorAttachments[k].writeMask)
+			used++, end = k + 1;
+	return used > 1 ? end : 0;
+}
+
+// What the translator is told besides the function (and part of a translation's cache key): bit 0 RDNA4_AIR2AMDGPU_MRT, a fragment shader
+// exporting all its colour targets at once (record "MRTS"; RDNA4_MRT=0: none does): an OpenGL pipeline's (`stage`), or one of a Metal
+// pipeline with several (`colours`, severalColours: from bit 16 on); bit 1 RDNA4_ALLOW_SCRATCH, a kernel's scratch when the kext runs those
+// (draws have their own scratch ring, gfxScratch); from bit 2 RDNA4_AIR2AMDGPU_ALPHA (alphaOf), and bit 4 not RDNA4_AIR2AMDGPU_GROUPS
+// (kLargeGroups)
+static unsigned translatorEnv(NSData *stage, unsigned alpha, rdna4_t *gpu, unsigned colours = 0)
 {
 	static const char *const mrt = getenv("RDNA4_MRT");
-	return (stage.length ? (mrt && !atoi(mrt) ? 0u : 1u) : kextRunsScratch(gpu) ? 2u : 0u) | alpha << 2;
+	const bool off = mrt && !atoi(mrt);
+	return (stage.length ? !off : (kextRunsScratch(gpu) ? 2u : 0u) | (colours && !off ? 1u | colours << 16 : 0u)) | alpha << 2;
 }
 
 // What a translation is of and by, in hexadecimal: its file's name in the cache and its key in a binary archive. nil: no AIR, no translator.
@@ -6177,8 +6191,10 @@ static void shaderCacheWrite(NSString *file, NSData *blob, uint32_t buffers)
 
 // A function's translation, once a process for the same AIR: VideoToolbox makes its transfer pipeline anew for each frame (System Settings'
 // Displays pane started the translator 14 times a second, 2026-11-21); and across processes through the shader cache above. ponytail: kept
-// for the process's life, unbounded; by the library's path or the bitcode's SHA-256 and the name (linked functions: not kept).
-static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers)
+// for the process's life, unbounded; by the library's path or the bitcode's SHA-256, the name, `alpha` and `colours` (translatorEnv; linked
+// functions: not kept).
+static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
+                                  unsigned colours = 0)
 {
 	static NSMutableDictionary<NSString *, NSArray *> *done;
 	NSString *key = nil;
@@ -6186,12 +6202,12 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 	NSData *air = linked.count || ours ? nil : functionAir(function, stage);   // (our library's: its file, read below if needed)
 	if (!linked.count) {
 		if (ours) {
-			key = [NSString stringWithFormat:@"%@\n%@", ((RDNA4MTLFunction *)function).library.path, function.name];
+			key = [NSString stringWithFormat:@"%@\n%@\n%u", ((RDNA4MTLFunction *)function).library.path, function.name, colours];
 		} else if (air) {
 			uint8_t digest[CC_SHA256_DIGEST_LENGTH];
 			CC_SHA256(air.bytes, (CC_LONG)air.length, digest);
-			key = [NSString stringWithFormat:@"%@\n%@", [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0],
-			                                function.name];
+			key = [NSString stringWithFormat:@"%@\n%@\n%u", [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0],
+			                                function.name, colours];
 		}
 	}
 	if (alpha)
@@ -6204,7 +6220,7 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 		}
 	}
 	NSString *made = translationKey(function.name, ours && !linked.count ? functionAir(function, stage) : air,
-	                                translatorEnv(stage, alpha, ((RDNA4MTLDevice *)(function.device ?: gGlDevice)).gpu));
+	                                translatorEnv(stage, alpha, ((RDNA4MTLDevice *)(function.device ?: gGlDevice)).gpu, colours));
 	NSString *file = shaderCacheFile(made);
 	NSError *why = nil;
 	if (NSArray *hit = archivedTranslation(made)) {
@@ -6215,7 +6231,7 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 		if (!(hits & (hits - 1)))   // (1, 2, 4, 8, ...)
 			RLOG(@"RDNA4MTL: shader cache: %llu functions from the cache, %llu translated", hits, gShaderCacheMisses.load());
 	} else {
-		why = translateFunctionNow(function, linked, stage, alpha, blob, buffers);
+		why = translateFunctionNow(function, linked, stage, alpha, blob, buffers, colours);
 		if (!why && *blob) {
 			shaderCacheWrite(file, *blob, *buffers);
 			++gShaderCacheMisses;
@@ -6230,7 +6246,8 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 }
 
 // (ponytail: translated through the kext, for a sandboxed process, a function is not told `alpha`)
-static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers)
+static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
+                                     unsigned colours)
 {
 	NSString *tool = translatorTool();
 	// (a short stand-in for long names in file names: Core Image's stitched kernels' run to hundreds of characters, past a file name's 255)
@@ -6303,10 +6320,12 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
 		posix_spawn_file_actions_adddup2(&actions, fds[1], 2);
 		posix_spawn_file_actions_addclose(&actions, fds[0]);
-		static char together[] = "RDNA4_AIR2AMDGPU_MRT=1", scratchOk[] = "RDNA4_ALLOW_SCRATCH=1";   // (translatorEnv)
+		static char scratchOk[] = "RDNA4_ALLOW_SCRATCH=1";   // (translatorEnv)
 		static char drawScratch[] = "RDNA4_DRAW_SCRATCH=1";   // (gfxScratch; it only turns refusals into translations, so no part of the cache's key)
 		static char toOne[] = "RDNA4_AIR2AMDGPU_ALPHA=o", inZ[] = "RDNA4_AIR2AMDGPU_ALPHA=z", both[] = "RDNA4_AIR2AMDGPU_ALPHA=oz";
-		const unsigned env = translatorEnv(stage, alpha, device.gpu);
+		const unsigned env = translatorEnv(stage, alpha, device.gpu, colours);
+		char together[32];
+		snprintf(together, sizeof together, "RDNA4_AIR2AMDGPU_MRT=%u", MAX(env >> 16, 1u));
 		const bool withMrt = env & 1, withScratch = env & 2;
 		std::vector<char *> environment;
 		for (char **e = *_NSGetEnviron(); *e; e++)
@@ -7100,7 +7119,7 @@ enum { kMaxBufferIndex = 31, kTableBuffers = 31 };   // a stage's table holds bu
 // The RGFX header (air2amdgpu.cpp): {"RGFX", stage, code bytes, RSRC1, RSRC2, SPI_PS_INPUT_ENA, SPI_PS_INPUT_ADDR, attributes}, the code,
 // then per value between the stages {u32 name hash, u32 flags: bit 0 flat, bit 1 the point's coordinate}, then {"TXRD", u32 bit n: texture n
 // is used} (older translations have none: all used), and {"POSM", u32 attribute, u32 buffer} for a vertex shader whose position is that buffer's
-// float4x4 times that attribute, {"MRTS", u32 attachment bits} for a fragment shader that exports each to its own target, {"ARGR", u32 bytes,
+// float4x4 times that attribute, {"MRTS", u32 target bits 0..n-1} for a fragment shader that exports each to its own target, {"ARGR", u32 bytes,
 // the arguments as text} (reflection), {"SCRT", u32 its bytes of scratch a lane} for a shader that uses scratch (older translations
 // have none: drawn as if it fits the ring), {"TESS", corners | control points << 8} for a post-tessellation one, and last {"ROGS", u32 the code's dword} for a fragment shader with raster order groups.
 enum { kRgfxMagic = 0x58464752u, kHead = 8, kTxrd = 0x44525854u, kTxwr = 0x52575854u, kPosm = 0x4d534f50u, kScrt = 0x54524353u,
@@ -7129,7 +7148,8 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 @property (readonly, direct) BOOL sprite;               // a fragment input is the point's coordinate
 @property (readonly, direct) BOOL openGLClip;           // openGLModeEnabled (Apple's OpenGL renderer): clip space depth -w..w, not Metal's 0..w
 @property (readonly, direct) BOOL exportsNothing;       // the fragment code has no export instruction (drawn as a shader without a colour)
-// the colour attachments (0..n-1, as bits) the fragment code exports to their own targets (its blob's MRTS record); 0: to target 0 only
+// the targets (0..n-1, as bits) the fragment code exports to, attachment k's colour to target k (its blob's MRTS record; one it does not
+// write, by its header, among them: zeros); 0: to target 0 only
 @property (readonly, direct) uint32_t mrtExports;
 // the fragment function has raster order groups (its blob's ROGS record): run once a pixel and primitive, overlapping ones in their order
 @property (readonly, direct) BOOL rasterOrdered;
@@ -7206,7 +7226,8 @@ typedef struct {
 // (PIXEL_PIPE_STAT_DUMP, as RADV's occlusion queries)
 enum { kVisibilityBackends = 16, kVisibilityRecord = 16 * kVisibilityBackends };
 
-// The other targets of a draw into several colour attachments at once (a pipeline with mrtExports), by attachment 1-7; nil: none there.
+// The other targets of a draw into several colour attachments at once (a pipeline with mrtExports), by attachment 1-7; nil: none there. At 0
+// the pass's colour attachment 0, drawn into or not: what a shader with a [[color(0)]] input reads (nil: the draw's target).
 typedef struct {
 	__unsafe_unretained RDNA4MTLTexture *at[8];
 } RDNA4Beside;
@@ -8176,13 +8197,13 @@ static id<MTLFunction> noFragmentFunction(RDNA4MTLDevice *device)
 
 enum { kDrawClearBytes = 1 << 20 };   // a colour target from this size on is cleared by a draw even where the CP's fill could
 
-// The pipeline of a clear by a draw (rdna4_clear_vertex, rdna4_clear_fragment<attachment>) into colour attachment `attachment` (0-3) of a
+// The pipeline of a clear by a draw (rdna4_clear_vertex, rdna4_clear_fragment<attachment>) into colour attachment `attachment` (0-7) of a
 // target of `format` and `samples`, made once and kept; nil if it cannot be.
 static id<MTLRenderPipelineState> clearPipeline(RDNA4MTLDevice *device, MTLPixelFormat format, NSUInteger samples, NSUInteger attachment)
 {
 	static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *made;
 	static std::mutex lock;
-	if (attachment > 3)
+	if (attachment > 7)
 		return nil;
 	NSString *key = [NSString stringWithFormat:@"%lu %lu %lu", (unsigned long)format, (unsigned long)samples, (unsigned long)attachment];
 	std::lock_guard<std::mutex> g(lock);
@@ -8303,9 +8324,10 @@ static BOOL integerFormat(MTLPixelFormat f)
 			_primitiveId = YES;
 		}
 		const unsigned alpha = k && !notRun ? alphaOf(desc) : 0;
-		NSError *why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused);
+		const unsigned colours = k && !notRun ? severalColours(desc) : 0;
+		NSError *why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
 		if (why)   // once more: the helper may have been out of memory or busy
-			why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused);
+			why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
 		if (why) {
 			// A pipeline whose draws are left out, not none: Core Animation aborts WindowServer when one fails to build (the session
 			// logged out when TkfhBvcmXc_Iclr did not translate, 2026-11-20). Stand-in shaders (s_endpgm) keep the rest of the setup whole.
@@ -10881,9 +10903,9 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	_firstStep = commandBuffer.steps;
 	_visibility = pass.visibilityResultBuffer;
 	RDNA4MTLTexture *first = nil;
-	NSUInteger clearAt[4], drawClears = 0;   // the colour clears made by draws once the pass is set up
-	MTLClearColor clearTo[4];
-	NSArray<RDNA4MTLTexture *> *clearLayers[4];
+	NSUInteger clearAt[8], drawClears = 0;   // the colour clears made by draws once the pass is set up
+	MTLClearColor clearTo[8];
+	NSArray<RDNA4MTLTexture *> *clearLayers[8];
 	for (NSUInteger i = 0; i < 8; i++) {
 		MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[i];
 		if (!a.texture)
@@ -10937,9 +10959,7 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 		// 3 GB/s into host memory, and Mixxx's high-detail waveforms clear a 74 MB target and two of 5 MB every frame: 10 ms of the
 		// card's time a frame, more than the frame's draws (2026-11-30).
 		const BOOL fills = [t fillFor:c pattern:&pattern bytes:&bytes];
-		const BOOL draws = i < 4 && drawClears < 4;
-
-		if (draws && (!fills || (bytes >= kDrawClearBytes && layers.count == 1))) {
+		if (!fills || (bytes >= kDrawClearBytes && layers.count == 1)) {
 			clearLayers[drawClears] = layers;
 			clearAt[drawClears] = i, clearTo[drawClears++] = c;   // a draw once the pass is set up (below)
 			continue;
@@ -11853,17 +11873,19 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		__unsafe_unretained RDNA4MTLRenderPipeline *pipeline = _pipeline;   // (unretained: see the compute encoder's)
 		const uint32_t attr = pipeline ? pipelinePs[7] : 0, writes = attr >> 20 & 0xff;
 		d.attachment = attr >> 28 & 7;
+		// (one the pipeline has no format for takes no colour: only when there is no other, for the draw's depth)
+		uint32_t taken = 0, unformatted = 0;
 		for (uint32_t k = 0; k < 8; k++)
-			if ((writes >> k & 1) && [pipeline blendOf:k][9] && _targets[k]) {
-				d.attachment = k;
-				break;
-			}
+			if ((writes >> k & 1) && [pipeline blendOf:k][9] && _targets[k])
+				([pipeline formatOf:k] == MTLPixelFormatInvalid ? unformatted : taken) |= 1u << k;
+		if (taken | unformatted)
+			d.attachment = (uint32_t)__builtin_ctz(taken ?: unformatted);
 		__unsafe_unretained RDNA4MTLTexture *target = _targets[d.attachment];   // (the stand-in below kept by the device)
 		__unsafe_unretained RDNA4MTLDevice *device = (RDNA4MTLDevice *)self.device;
 		__unsafe_unretained RDNA4MTLTexture *depthTarget = _depth, *stencilTarget = _stencil;   // (trackDrawWrite: once the draw ran)
 		// The other attachments it writes (Unity's deferred G-buffer: four): drawn with it by the colour block where the shader exports them
 		// all (mrtExports, below), else each a draw of its own after it into that attachment (RDNA4_MTLC_TABLE_ATTACHMENT picks the value
-		// the shader exports).
+		// the shader exports, or the colour block the export).
 		NSMutableArray<NSNumber *> *more = nil;
 		NSMutableArray<RDNA4MTLTexture *> *moreTargets = nil;
 		const BOOL rasterizationOff = pipeline && pipeline.rasterizationOff;
@@ -11880,7 +11902,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		for (uint32_t k = 0; layers && k < 8; k++)
 			[layerOf addObject:_layered[k] ? @[ _layered[k], @(_layeredLevel[k]), @(_layerBase[k]) ] : (id)[NSNull null]];
 		for (uint32_t k = d.attachment + 1; k < 8; k++)
-			if ((writes >> k & 1) && [pipeline blendOf:k][9] && _targets[k]) {
+			if (taken >> k & 1) {
 				[more ?: (more = [NSMutableArray array]) addObject:@(k)];
 				[moreTargets ?: (moreTargets = [NSMutableArray array]) addObject:_targets[k]];
 			}
@@ -11965,10 +11987,14 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		// Safari's tiles), put its old copy, zeros, over the surface around what it drew: black under the menus (2026-11-22).
 		if (target.shadowed && target.iosurface && ![shadowed containsObject:target])
 			[shadowed ?: (shadowed = [NSMutableArray array]) addObject:target];
+		for (RDNA4MTLTexture *t in moreTargets)
+			if (t.shadowed && t.iosurface && ![shadowed containsObject:t])
+				[shadowed ?: (shadowed = [NSMutableArray array]) addObject:t];
 		NSArray<RDNA4MTLTexture *> *late = [_commandBuffer refreshShadows:shadowed];
 		__unsafe_unretained RDNA4MTLCommandBuffer *cb = _commandBuffer;
 		const BOOL first = !_pastBarrier;
 		_pastBarrier = YES;
+		__unsafe_unretained RDNA4MTLTexture *colourZero = _targets[0];   // (held by the pass, as `target`)
 		[_commandBuffer recordDraw:^NSError * {
 			(void)handles;
 			// The pass's first draw, or the first behind a memory barrier: what shaders wrote before it is there for all it reads, its
@@ -12117,26 +12143,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 				return nil;
 			if (samplesDiffer)
 				return rdna4Error(@"a draw whose depth or stencil attachment has another sample count than its target", 0);
-			// Into all of them in one draw where the shader exports each (mrtExports), they are of the first's size and samples and the draw
-			// reads none of them; else (layered and depth-only passes too) a draw a target, below. A draw a target ran the shaders once
-			// for each and waited between them: an OpenGL shader pack's two to five attachments (Minecraft) took 7 to 10 times one's time.
-			RDNA4Beside beside = {};
-			bool together = pipeline.mrtExports && dd.attachment == 0 && more.count && !layers && !dd.depthOnly &&
-			                [pipeline formatOf:0] == target.pixelFormat;
-			for (NSUInteger i = 0; i < more.count && together; i++) {
-				const uint32_t k = more[i].unsignedIntValue;
-				RDNA4MTLTexture *t = moreTargets[i];
-				together = (pipeline.mrtExports >> k & 1) && t.width == target.width && t.height == target.height && t.samples == target.samples &&
-				           [pipeline formatOf:k] == t.pixelFormat && t.root != target.root;
-				for (size_t j = 0; j < step->reads.size() && together; j++)
-					together = step->reads[j].texture.root != t.root;
-				beside.at[k] = t;
-			}
-			// ponytail: refused, as a draw a target would run its reads and writes once for each; the translator told to export them all
-			// (RDNA4_AIR2AMDGPU_MRT, OpenGL's pipelines only so far) when a shader like that shows
-			if (pipeline.rasterOrdered && more.count && !together)
-				return rdna4Error([NSString stringWithFormat:@"%@: raster order groups with several colour attachments", pipeline.names], 0);
-			for (NSUInteger i = 0; i < more.count && together && !why; i++)
+			for (NSUInteger i = 0; i < more.count && !why; i++)
 				why = [moreTargets[i].held sync];
 			if (why)
 				return why;
@@ -12146,6 +12153,29 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			auto layerTarget = [&](uint32_t k, NSUInteger l, RDNA4MTLTexture *plain) -> RDNA4MTLTexture * {
 				NSArray *of = layerOf ? layerOf[k] : nil;
 				return [of isKindOfClass:[NSArray class]] ? [(RDNA4MTLTexture *)of[0] level:[of[1] unsignedIntegerValue] slice:[of[2] unsignedIntegerValue] + l] : plain;
+			};
+			// Into all of them in one draw where the shader exports each (mrtExports), they are of the first's size and samples and the draw
+			// reads none of them; else a draw a target, below. A draw a target ran the shaders once for each and waited between them: an
+			// OpenGL shader pack's two to five attachments (Minecraft) took 7 to 10 times one's time.
+			auto allAtOnce = [&](RDNA4MTLTexture *into, const RDNA4Beside &beside) {
+				const uint32_t exported = pipeline.mrtExports;
+				if (!into || !(exported >> dd.attachment & 1) || [pipeline formatOf:dd.attachment] != into.pixelFormat)
+					return false;
+				for (uint32_t k = dd.attachment + 1; k < 8; k++) {
+					__unsafe_unretained RDNA4MTLTexture *t = beside.at[k];
+					if (!t)
+						continue;
+					if (!(exported >> k & 1) || t.width != into.width || t.height != into.height || t.samples != into.samples ||
+					    [pipeline formatOf:k] != t.pixelFormat || (t.gpuBase & 0xff) || t.gpuBase == into.gpuBase)
+						return false;
+					for (uint32_t other = dd.attachment + 1; other < k; other++)
+						if (beside.at[other] && beside.at[other].gpuBase == t.gpuBase)
+							return false;
+					for (size_t j = 0; j < step->reads.size(); j++)
+						if (step->reads[j].texture.root == t.root)
+							return false;
+				}
+				return true;
 			};
 			const uint64_t visibility = dd.visibility;
 			uint8_t *const visibilityBegun = dd.visibilityBegun;
@@ -12186,11 +12216,30 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 							     dd.covered[2], dd.covered[3]);
 					}
 				}
-				why = into ? [device draw:&dd pipeline:pipeline target:into beside:together ? &beside : NULL] : nil;
+				RDNA4Beside beside = {}, alone = {};
+				// (a layer's texture may be made here: kept until the draw is written)
+				__attribute__((objc_precise_lifetime)) NSMutableArray<RDNA4MTLTexture *> *layerTextures = nil;
+				beside.at[0] = alone.at[0] = colourZero;
+				if (layers && colourZero)
+					if (RDNA4MTLTexture *zero = layerTarget(0, l, colourZero))
+						beside.at[0] = alone.at[0] = zero, layerTextures = [NSMutableArray arrayWithObject:zero];
+				for (NSUInteger i = 0; i < more.count; i++)
+					if (RDNA4MTLTexture *t = layerTarget(more[i].unsignedIntValue, l, moreTargets[i])) {
+						beside.at[more[i].unsignedIntValue] = t;
+						if (layers)
+							[layerTextures ?: (layerTextures = [NSMutableArray array]) addObject:t];
+					}
+				const bool together = more.count && allAtOnce(into, beside);
+				// refused: a draw a target would run its reads and writes once for each
+				if (pipeline.rasterOrdered && more.count && !together)
+					return rdna4Error([NSString stringWithFormat:@"%@: raster order groups with several colour attachments that one draw cannot take",
+					                                             pipeline.names], 0);
+				why = into ? [device draw:&dd pipeline:pipeline target:into beside:together ? &beside : &alone] : nil;
 				if (!why && into) {
 					[cb drewInto:into];
-					for (NSUInteger i = 0; i < more.count && together; i++)
-						[cb drewInto:moreTargets[i]];
+					for (uint32_t k = dd.attachment + 1; k < 8 && together; k++)
+						if (beside.at[k])
+							[cb drewInto:beside.at[k]];
 					for (RDNA4MTLTexture *t in writtenSurfaces) {
 						[t wroteAll];
 						[t heldRows:0 to:(uint32_t)t.height width:(uint32_t)t.width];
@@ -12209,7 +12258,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 						again.depthCompare = MTLCompareFunctionEqual, again.depthWrite = 0;
 					again.stencilWriteMask = 0;
 					RDNA4MTLTexture *t = layerTarget(again.attachment, l, moreTargets[i]);
-					why = t ? [device draw:&again pipeline:pipeline target:t beside:NULL] : nil;
+					why = t ? [device draw:&again pipeline:pipeline target:t beside:&alone] : nil;
 					if (!why)
 						[cb drewInto:t];
 				}
@@ -16280,9 +16329,10 @@ static BOOL refused(NSError **error, MTLBinaryArchiveError code, NSString *text)
 	return NO;
 }
 
-static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned alpha)
+static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned alpha, unsigned colours)
 {
-	return translationKey(function.name, functionAir(function, stage), translatorEnv(stage, alpha, ((RDNA4MTLDevice *)(function.device ?: gGlDevice)).gpu));
+	return translationKey(function.name, functionAir(function, stage),
+	                      translatorEnv(stage, alpha, ((RDNA4MTLDevice *)(function.device ?: gGlDevice)).gpu, colours));
 }
 
 @interface RDNA4MTLBinaryArchive : NSObject <MTLBinaryArchive>
@@ -16355,7 +16405,7 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 }
 
 // A pipeline's function translated into `into`; NO with the error if it cannot be archived
-- (BOOL)translate:(id<MTLFunction>)function linked:(MTLLinkedFunctions *)linked stage:(NSData *)stage alpha:(unsigned)alpha
+- (BOOL)translate:(id<MTLFunction>)function linked:(MTLLinkedFunctions *)linked stage:(NSData *)stage alpha:(unsigned)alpha colours:(unsigned)colours
              into:(NSMutableDictionary<NSString *, NSArray *> *)into error:(NSError **)error
 {
 	if (function.device != _device)
@@ -16368,8 +16418,8 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 		               [NSString stringWithFormat:@"%@: a function that imports from dynamic libraries is not archived", function.name]);
 	NSData *blob = nil;
 	uint32_t buffers = 0;
-	NSError *why = translateFunction(function, nil, stage, alpha, &blob, &buffers);
-	NSString *key = why ? nil : functionKey(function, stage, alpha);
+	NSError *why = translateFunction(function, nil, stage, alpha, &blob, &buffers, colours);
+	NSString *key = why ? nil : functionKey(function, stage, alpha, colours);
 	if (!key || !blob.length)
 		return refused(error, MTLBinaryArchiveErrorCompilationFailure,
 		               [NSString stringWithFormat:@"%@: %@", function.name, why.localizedDescription ?: @"no translation to archive"]);
@@ -16391,7 +16441,7 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 	if (!f)
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement, @"a compute pipeline without a function");
 	NSMutableDictionary *translated = [NSMutableDictionary dictionary];
-	return [self translate:f linked:descriptor.linkedFunctions stage:glState(f) ? [NSData data] : nil alpha:0 into:translated error:error] &&
+	return [self translate:f linked:descriptor.linkedFunctions stage:glState(f) ? [NSData data] : nil alpha:0 colours:0 into:translated error:error] &&
 	       [self keepAll:translated error:error];
 }
 
@@ -16401,9 +16451,10 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 	if (!v)
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement, @"a render pipeline without a vertex function");
 	NSMutableDictionary *translated = [NSMutableDictionary dictionary];
-	return [self translate:v linked:descriptor.vertexLinkedFunctions stage:glStageData(descriptor, 0) alpha:0 into:translated error:error] &&
+	return [self translate:v linked:descriptor.vertexLinkedFunctions stage:glStageData(descriptor, 0) alpha:0 colours:0 into:translated error:error] &&
 	       (!f || [self translate:f linked:descriptor.fragmentLinkedFunctions stage:glStageData(descriptor, 1) alpha:alphaOf(descriptor)
-	                into:translated error:error]) &&
+	                      colours:severalColours(descriptor)
+	                         into:translated error:error]) &&
 	       [self keepAll:translated error:error];
 }
 
@@ -16453,11 +16504,12 @@ RDNA4_ANSWER_MISSING
 @end
 
 // MTLPipelineOptionFailOnBinaryArchiveMiss: whether one of a descriptor's archives holds the pipeline's function (none: nothing to hold)
-static BOOL inArchives(NSArray<id<MTLBinaryArchive>> *archives, id<MTLFunction> function, MTLLinkedFunctions *linked, NSData *stage, unsigned alpha)
+static BOOL inArchives(NSArray<id<MTLBinaryArchive>> *archives, id<MTLFunction> function, MTLLinkedFunctions *linked, NSData *stage, unsigned alpha,
+                       unsigned colours = 0)
 {
 	if (!function)
 		return YES;
-	NSString *key = archives.count && !linked.functions.count && !linked.privateFunctions.count ? functionKey(function, stage, alpha) : nil;
+	NSString *key = archives.count && !linked.functions.count && !linked.privateFunctions.count ? functionKey(function, stage, alpha, colours) : nil;
 	for (id<MTLBinaryArchive> a in key ? archives : nil)
 		if ([(id)a isKindOfClass:[RDNA4MTLBinaryArchive class]] && [(RDNA4MTLBinaryArchive *)a holds:key])
 			return YES;
@@ -16773,7 +16825,7 @@ RDNA4_ANSWER_MISSING
 	BOOL _batchRingsSet;                 // current batch has already programmed the GE attribute/pos/prim rings
 	BOOL _batchPreambleSet, _batchPrimResetDirty;
 	// (draw:) the last draw's state, for a continuation: its key, its fence packet, and _queuedSeq after it was queued
-	uint32_t _contKey[256], _contKeyLen, _contRelease[8];
+	uint32_t _contKey[384], _contKeyLen, _contRelease[8];
 	uint64_t _contSeq, _queuedSeq;
 	BOOL _contValid;
 	// The count under way (closeCount): its record, 0 none, and what it is for (RDNA4Draw's visibilityFor)
@@ -18587,12 +18639,19 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// (Metal's validation refuses it too)
 	if (p.samples && p.samples != t.samples)
 		return rdna4Error([NSString stringWithFormat:@"a pipeline of %u samples drawing into a target of %u", p.samples, t.samples], 0);
-	// How many targets the fragment code exports (mrtExports), and those of attachments 1 on drawn here (beside); the rest masked off
+	// How many targets the fragment code exports (mrtExports), and those of attachments 1 on drawn here (beside); the rest masked off.
+	// Such code exports attachment k to target k only, so when attachment 0 is not drawn (no texture, a write mask of none, or a draw a
+	// target) `t` is target `place` and target 0 none, its CB_COLOR0_INFO invalid (RADV's for an unused attachment)
 	const uint32_t exports = p.mrtExports && !p.exportsNothing ? (uint32_t)__builtin_popcount(p.mrtExports) : 1;
+	const uint32_t place = exports > 1 && !d->depthOnly && !unformatted ? d->attachment : 0;
+	if (place >= exports)
+		return rdna4Error([NSString stringWithFormat:@"colour attachment %u, which the shader does not export", place], 0);
 	__unsafe_unretained RDNA4MTLTexture *other[8] = {};
 	for (uint32_t k = 1; beside && k < exports; k++)
 		if ((other[k] = beside->at[k]) && ([p formatOf:k] != other[k].pixelFormat || other[k].gpuBase & 0xff))
 			return rdna4Error([NSString stringWithFormat:@"the pipeline's colour attachment %u cannot be drawn beside the first", k], 0);
+	if (place)
+		other[place] = t;
 	// (RDNA4_NODRAW, a measurement) the draw dropped before it is built: what the app makes of a frame without this path's CPU and card time
 	static const BOOL noDraw = getenv("RDNA4_NODRAW") != nullptr;
 	if (noDraw)
@@ -18607,7 +18666,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	static const char *const overlapEnv = getenv("RDNA4_OVERLAP");
 	// (A shader that writes memory or reads colour attachment 0 via framebuffer fetch is not in a run: draws after it need its output flushed.)
 	const BOOL overlap = (overlapEnv ? atoi(overlapEnv) == 1 : YES) && !((p.vs[7] | p.ps[7]) >> 17 & 1);
-	bool moved = t.gpuBase != _runColour[0];
+	bool moved = !place && t.gpuBase != _runColour[0];
 	for (uint32_t k = 1; k < exports; k++)
 		moved |= other[k] && other[k].gpuBase != _runColour[k];
 	// Other sample positions than the run's (a second pass into the same targets): the depth block may hold a tile as planes, whose samples'
@@ -18662,11 +18721,12 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// OVERRIDE_INTRINSIC_RATE_ENABLE with rate 0: overlap by the pixel whatever the samples (RADV's pixel interlock, gfx11+);
 	// EXEC_ON_NOOP: run also when no colour is written (a write mask of none)
 	const uint32_t dbShader = (noColour && !p.keepsPixels ? 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
-	const uint32_t *blend = [p blendOf:d->attachment];
+	static const uint32_t noBlend[10] = {};
+	const uint32_t *blend = place ? noBlend : [p blendOf:d->attachment];
 	const uint32_t mask = (blend[9] >> 3 & 1) | (blend[9] >> 1 & 2) | (blend[9] << 1 & 4) | (blend[9] << 3 & 8);   // Metal's A, B, G, R bits
 	const BlendPass both = blendBoth({ blend[3], blend[4], blend[5] }, { blend[6], blend[7], blend[8] });
 	// The other targets' write masks (CB_TARGET_MASK's bits, of both passes) and blending, each as the first's
-	const uint32_t info = targetInfo(t.pixelFormat);
+	const uint32_t info = place ? 0 : targetInfo(t.pixelFormat);
 	// How each target takes its colour (pvdraw.hpp colourExport): SPI_SHADER_COL_FORMAT, SX_PS_DOWNCONVERT and SX_BLEND_OPT_EPSILON
 	uint32_t exportFormat = 0, downconvert = 0, epsilon = 0;
 	auto exportsTo = [&](uint32_t k, uint32_t info) {
@@ -18709,7 +18769,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	const float *v = d->viewport;
 	const BOOL perSample = p.perSample && logSamples, alphaMask = p.alphaToCoverage && logSamples && (!noColour || p.alphaInZ);
 	bool linear = targetMask && logSamples == 0 && !t.tiled;
-	uint32_t pixelBytes = t.bpp;
+	uint32_t pixelBytes = place ? 0 : t.bpp;
 	for (uint32_t k = 1; k < exports; k++)
 		if (other[k])
 			linear |= targetMask && logSamples == 0 && !other[k].tiled, pixelBytes += other[k].bpp;
@@ -18797,7 +18857,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		const unsigned a = __builtin_ctz(bits);
 		memcpy(vertexTable + RDNA4_MTLC_ATTRIBUTE_AT(a) + 4, &d->strides[a], 4);
 	}
-	((uint32_t *)misc)[(0x800 + RDNA4_MTLC_TABLE_ATTACHMENT) / 4] = d->attachment;
+	((uint32_t *)misc)[(0x800 + RDNA4_MTLC_TABLE_ATTACHMENT) / 4] = exports > 1 ? 0 : d->attachment;   // (what export 0 is)
 	((uint32_t *)misc)[(0x800 + RDNA4_MTLC_TABLE_ALPHA_TO_COVERAGE) / 4] = (p.alphaToCoverage && !logSamples) | 1u << logSamples << 8;
 	memcpy((uint8_t *)misc + 0x800 + RDNA4_MTLC_TABLE_SAMPLE_POSITIONS, sampleAt.locs, sizeof sampleAt.locs);
 	((uint32_t *)misc)[(0x400 + RDNA4_MTLC_TABLE_LAYER) / 4] = d->layer;
@@ -18805,9 +18865,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	((uint32_t *)misc)[RDNA4_MTLC_STATE_VIEW / 4] = d->view;
 	memcpy((uint8_t *)misc + RDNA4_MTLC_STATE_INTO, d->into, sizeof d->into);
 	misc[(0x400 + RDNA4_MTLC_TABLE_PATCHES) / 8] = d->patches;
-	// the target as an image, for shaders that read it (framebuffer fetch: RDNA4_MTLC_TABLE_FRAMEBUFFER). ponytail: a pixel the same draw
-	// covers twice reads its first write, not the value from before the draw (the PV host's reads a staged copy).
-	[t descriptor:(uint32_t *)((uint8_t *)misc + 0x800 + RDNA4_MTLC_TABLE_FRAMEBUFFER)];
+	// colour attachment 0 as an image, for shaders that read it (framebuffer fetch: RDNA4_MTLC_TABLE_FRAMEBUFFER). ponytail: a pixel the same
+	// draw covers twice reads its first write, not the value from before the draw (the PV host's reads a staged copy).
+	[beside && beside->at[0] ? beside->at[0] : t descriptor:(uint32_t *)((uint8_t *)misc + 0x800 + RDNA4_MTLC_TABLE_FRAMEBUFFER)];
 	if (!_spareWordsMade) {
 		[self spareImage:_spareWords];
 		_spareWordsMade = _spare.handle != 0;
@@ -18902,18 +18962,6 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// SLICE_ODD_ENABLE (RADV's radv_emit_occlusion_query_state); the next that does not count: as the stream has it
 	if (d->visibility || _countSet)
 		PUT(0xc0016900u), PUT(0x018), PUT(d->visibility ? 0x11000106u : 4);
-	const uint32_t seqState = m;   // the state above, the dynamic part below (the tables' addresses, the draw)
-	for (unsigned st = 0; st < 2; st++) {
-		const uint64_t table = miscGpu + 0x400 + 0x400 * st;
-		PUT(0xc0027600u), PUT(st ? 0x0c : 0x8c), PUT((uint32_t)table), PUT((uint32_t)(table >> 32));
-	}
-	if (d->indexGpu) {   // VGT_INDEX_TYPE (SET_UCONFIG_REG_INDEX, as RADV)
-		PUT(0xc0017a00u), PUT(0x243 | 2u << 28), PUT(d->indexBytes == 4 ? 1 : 0);
-		if (d->type == 2 || d->type == 4) {   // Metal's primitive restart for indexed strips (the PV host's): GE_MULTI_PRIM_IB_RESET_EN, the index
-			PUT(0xc0017900u), PUT(0x24b), PUT(5);
-			PUT(0xc0016900u), PUT(0x103), PUT(d->indexBytes == 4 ? 0xffffffffu : 0xffffu);
-		}
-	}
 	// CB_COLOR1 .. 7 of the other targets, as the patches above set CB_COLOR0's: BASE, VIEW, VIEW2, ATTRIB, FDCC_CONTROL and ATTRIB2,
 	// ATTRIB3 nine registers apart a target; BASE_EXT, INFO and the blending's one apart. The stream's own writes leave their INFO invalid
 	for (uint32_t k = 1; k < exports; k++) {
@@ -18927,6 +18975,18 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		PUT(0xc0016900u), PUT(0x3b0 + k), PUT(targetInfo(o.pixelFormat));
 		PUT(0xc0016900u), PUT(0x1e0 + k), PUT(control[k]);
 		PUT(0xc0016900u), PUT(0x1d8 + k), PUT(opt[k]);
+	}
+	const uint32_t seqState = m;   // the state above, the dynamic part below (the tables' addresses, the draw)
+	for (unsigned st = 0; st < 2; st++) {
+		const uint64_t table = miscGpu + 0x400 + 0x400 * st;
+		PUT(0xc0027600u), PUT(st ? 0x0c : 0x8c), PUT((uint32_t)table), PUT((uint32_t)(table >> 32));
+	}
+	if (d->indexGpu) {   // VGT_INDEX_TYPE (SET_UCONFIG_REG_INDEX, as RADV)
+		PUT(0xc0017a00u), PUT(0x243 | 2u << 28), PUT(d->indexBytes == 4 ? 1 : 0);
+		if (d->type == 2 || d->type == 4) {   // Metal's primitive restart for indexed strips (the PV host's): GE_MULTI_PRIM_IB_RESET_EN, the index
+			PUT(0xc0017900u), PUT(0x24b), PUT(5);
+			PUT(0xc0016900u), PUT(0x103), PUT(d->indexBytes == 4 ? 0xffffffffu : 0xffffu);
+		}
 	}
 	if (alphaMask)   // DB_ALPHA_TO_MASK: ALPHA_TO_MASK_ENABLE, the quad's pixels dithered (OFFSET0-3 3, 1, 0, 2, OFFSET_ROUND; RADV's), for this draw alone
 		PUT(0xc0016900u), PUT(0x01f), PUT(1u | 3u << 8 | 1u << 10 | 2u << 14 | 1u << 16);
@@ -18966,12 +19026,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// A continuation: a draw in a run whose state is the last draw's in this batch, nothing queued between them (_queuedSeq), emits only the
 	// dynamic part of its packets and its fence; the registers still hold the rest. Its key is everything the full stream is made of but those:
 	// the template's addresses, the patched registers and the state packets. The full stream of 305 dwords, built and scanned, was 1.5 us of
-	// a draw's 3.1 (2026-12-21). One target, no scratch, no timing. RDNA4_DRAWCONT=0 builds every draw in full.
+	// a draw's 3.1 (2026-12-21). No scratch, no timing. RDNA4_DRAWCONT=0 builds every draw in full.
 	static const BOOL contOn = rdna4EnvOn("RDNA4_DRAWCONT");
-	BOOL anyOther = NO;
-	for (uint32_t k = 1; k < exports; k++)
-		anyOther |= other[k] != nil;
-	const BOOL contShape = contOn && overlap && overlapMode == 2 && !needLeading && !finishBarrier && !drawTimeOn() && !scratchUsed && !anyOther &&
+	const BOOL contShape = contOn && overlap && overlapMode == 2 && !needLeading && !finishBarrier && !drawTimeOn() && !scratchUsed &&
 	                       10 + sizeof patch / sizeof patch[0] + seqState <= sizeof _contKey / 4;
 	uint32_t key[sizeof _contKey / 4], keyLen = 0;
 	if (contShape) {
@@ -19167,7 +19224,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	if (overlap && !inlineFinish) {
 		_runRanges = _overlapRun ? _runRanges : 0;
 		if (!_overlapRun) {   // what the run draws into, attachment by attachment: a draw into other memory in one of them ends it
-			_runColour[0] = t.gpuBase;
+			_runColour[0] = place ? 0 : t.gpuBase;
 			for (uint32_t k = 1; k < 8; k++)
 				_runColour[k] = other[k] ? other[k].gpuBase : 0;
 			_runDepth = d->depthGpu;
@@ -19189,7 +19246,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		_drawnInFlight = [NSHashTable weakObjectsHashTable];
 	[_drawnInFlight addObject:t.root];
 	for (uint32_t k = 1; k < exports; k++)   // the others drawn with it: written and in flight as the first
-		if (__unsafe_unretained RDNA4MTLTexture *o = other[k]) {
+		if (__unsafe_unretained RDNA4MTLTexture *o = k == place ? nil : other[k]) {
 			if (cx < cx2 && cy < cy2)
 				statAdd(o.onSurface ? kStatDrawnSurface : kStatDrawnOwn, (uint64_t)(cx2 - cx) * (cy2 - cy) * o.bpp);
 			[o heldRows:cy to:cy2 width:cx2];
@@ -19919,7 +19976,8 @@ static id metalRenderReflection(RDNA4MTLDevice *device, MTLRenderPipelineDescrip
 {
 	if ((options & MTLPipelineOptionFailOnBinaryArchiveMiss) &&
 	    (!inArchives(descriptor.binaryArchives, descriptor.vertexFunction, descriptor.vertexLinkedFunctions, glStageData(descriptor, 0), 0) ||
-	     !inArchives(descriptor.binaryArchives, descriptor.fragmentFunction, descriptor.fragmentLinkedFunctions, glStageData(descriptor, 1), alphaOf(descriptor)))) {
+	     !inArchives(descriptor.binaryArchives, descriptor.fragmentFunction, descriptor.fragmentLinkedFunctions, glStageData(descriptor, 1), alphaOf(descriptor),
+	                 severalColours(descriptor)))) {
 		if (error)
 			*error = archiveError(MTLBinaryArchiveErrorCompilationFailure, [NSString stringWithFormat:@"%@ / %@: not in the pipeline's binary archives",
 			                                                                                          descriptor.vertexFunction.name, descriptor.fragmentFunction.name]);
