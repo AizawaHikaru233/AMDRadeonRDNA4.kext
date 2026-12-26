@@ -5923,8 +5923,8 @@ static Value *tableBuffer(IRBuilder<> &b, Value *table, Value *index) {
 	return b.CreateConstInBoundsGEP1_32(b.getInt64Ty(), b.CreateGEP(b.getInt64Ty(), table, b.CreateZExt(index, b.getInt64Ty())), 1);
 }
 
-// A shader's own look into an intersection function table: its size, its buffers, setting one, and whether any table or acceleration structure
-// is there: not at address 0 (an argument buffer's) or in the zeros of an unbound slot. "" or why not.
+// A shader's own look into a function table: its size, an intersection function table's buffers, setting one, and whether any table or
+// acceleration structure is there: not at address 0 (an argument buffer's) or in the zeros of an unbound slot. "" or why not.
 static std::string lowerTableAccess(CallInst *c) {
 	const StringRef name = c->getCalledFunction()->getName().drop_front(4);
 	IRBuilder<> b(c);
@@ -5939,7 +5939,7 @@ static std::string lowerTableAccess(CallInst *c) {
 		null->addIncoming(b.getTrue(), before);
 		null->addIncoming(empty, then->getParent());
 		c->replaceAllUsesWith(null);
-	} else if (name == "get_size_intersection_function_table")
+	} else if (name == "get_size_intersection_function_table" || name == "get_size_visible_function_table")
 		c->replaceAllUsesWith(b.CreateLoad(b.getInt32Ty(), table));
 	else if (name.starts_with("get_buffer_"))
 		c->replaceAllUsesWith(b.CreateIntToPtr(b.CreateLoad(b.getInt64Ty(), tableBuffer(b, table, c->getArgOperand(1))), c->getType()));
@@ -5959,7 +5959,7 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 	Type *f32 = Type::getFloatTy(ctx), *i1 = Type::getInt1Ty(ctx), *i32 = Type::getInt32Ty(ctx), *i64 = Type::getInt64Ty(ctx), *none = Type::getVoidTy(ctx);
 	Type *v2 = FixedVectorType::get(f32, 2), *v3 = FixedVectorType::get(f32, 3), *columns = StructType::get(ctx, {v3, v3, v3, v3}), *device = PointerType::get(ctx, 1);
 	auto concernsTable = [](StringRef name) {
-		return name.starts_with("air.intersect") || name.contains("_intersection_function_table") ||
+		return name.starts_with("air.intersect") || name.contains("_intersection_function_table") || name == "air.get_size_visible_function_table" ||
 		       (name.starts_with("air.is_null_") && (name.ends_with("_acceleration_structure") || name.ends_with("_function_table")));
 	};
 	SmallVector<CallInst *, 8> calls;
@@ -6253,10 +6253,16 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 		return lowerFunctionTables(m, {}, RDNA4_MTLC_TABLE_TAG);
 	SmallVector<std::pair<uint64_t, Function *>, 16> targets;
 	uint32_t tag = RDNA4_MTLC_TABLE_TAG;
+	bool added = false;   // from the entry "+" without data on: to a finished pipeline
 	SmallVector<Function *, 16> defs;
 	for (size_t i = 1; i < linked.size(); i++) {
 		std::string fn = linked[i].name.str();
-		tag = rdna4_mtlc_table_tag(tag, fn.c_str());
+		if (fn == "+" && linked[i].data.empty()) {
+			added = true;
+			continue;
+		}
+		if (!added)
+			tag = rdna4_mtlc_table_tag(tag, fn.c_str());
 		const StringRef bitcode = linked[i].data.starts_with("MTLB") ? functionBitcode(linked[i].data, linked[i].name, fn) : linked[i].data;
 		if (bitcode.empty())
 			return "no linked function " + fn;
@@ -6270,8 +6276,11 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 		if (Linker::linkModules(m, std::move(other)))
 			return "the linked function " + fn + " does not link";
 		Function *ref = m.getFunction(fn + ".MTL_VISIBLE_FN_REF"), *def = m.getFunction(fn);
-		if (!def || def->isDeclaration())
+		if (!def || def->isDeclaration()) {
+			if (m.getFunction("air.get_function_pointer_visible_function_table"))   // (a call through its handle would do nothing)
+				return "no linked function " + fn + " in its AIR";
 			continue;
+		}
 		defs.push_back(def);
 		targets.push_back({i, def});
 		if (!ref)
