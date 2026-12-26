@@ -2277,8 +2277,8 @@ static void heldEvict(NSArray<RDNA4Held *> *evicted, BOOL sync);
 @end
 static RDNA4Shared *sharedFor(IOSurfaceRef surface, RDNA4MTLDevice *device, uint64_t bytes);
 
-// MTLTextureSwizzleChannels as RDNA4MTLTexture's _swizzle (pvdraw.hpp viewSel): red .. alpha a byte each
-static uint32_t packSwizzle(MTLTextureSwizzleChannels s) { return s.red | s.green << 8 | s.blue << 16 | (uint32_t)s.alpha << 24; }
+// MTLTextureSwizzleChannels as RDNA4MTLTexture's _swizzle (pvdraw.hpp viewSel): red .. alpha a byte each, and kSwizzleSet
+static uint32_t packSwizzle(MTLTextureSwizzleChannels s) { return kSwizzleSet | s.red | s.green << 8 | s.blue << 16 | (uint32_t)s.alpha << 24; }
 
 // The block-compressed formats: IMG_FORMAT, DST_SEL and the bytes of a block of 4x4 texels in TextureFormat's place for a pixel's (as
 // pvdraw.hpp's table, whose formats draws may write too). nullptr: not one of them. The card samples the blocks; decoded on the CPU into
@@ -3184,7 +3184,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 @implementation RDNA4MTLTexture {
 	id<MTLBuffer> _overBuffer;   // made over a buffer (newTextureWithDescriptor:offset:bytesPerRow:): it, the offset and the row pitch given
 	NSUInteger _overOffset, _overRowBytes;
-	uint32_t _swizzle;   // its descriptor's or view's MTLTextureSwizzleChannels, red .. alpha a byte each; 0: none (pvdraw.hpp viewSel)
+	uint32_t _swizzle;   // its descriptor's or view's MTLTextureSwizzleChannels, red .. alpha a byte each, and kSwizzleSet; 0: none (pvdraw.hpp viewSel)
 	__weak id<MTLCommandBuffer> _lastUser;   // (usedBy:, on the root)
 	BOOL _shadowAhead;   // (drewIntoShadow) the copy holds newer pixels than the surface: on the root texture, not a view
 	uint32_t _shadowGeneration;      // (drewIntoShadow) counts the draws into the copy
@@ -4118,12 +4118,12 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (MTLTextureSwizzleChannels)swizzle
 {
 	return _swizzle ? MTLTextureSwizzleChannelsMake((MTLTextureSwizzle)(_swizzle & 0xff), (MTLTextureSwizzle)(_swizzle >> 8 & 0xff),
-	                                                (MTLTextureSwizzle)(_swizzle >> 16 & 0xff), (MTLTextureSwizzle)(_swizzle >> 24))
+	                                                (MTLTextureSwizzle)(_swizzle >> 16 & 0xff), (MTLTextureSwizzle)(_swizzle >> 24 & 0x7f))
 	                : MTLTextureSwizzleChannelsDefault;
 }
 - (uint32_t)swizzleKey
 {
-	return _swizzle ?: MTLTextureSwizzleRed | MTLTextureSwizzleGreen << 8 | MTLTextureSwizzleBlue << 16 | (uint32_t)MTLTextureSwizzleAlpha << 24;
+	return (_swizzle ?: packSwizzle(MTLTextureSwizzleChannelsDefault)) & ~kSwizzleSet;
 }
 - (BOOL)isWriteComplete { return resourceIdle(_device, self.root->_lastUser, self.onSurface, NO); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }   // (as buffers: never purged)
@@ -4468,9 +4468,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 - (BOOL)hasCustomSwizzle
 {
-	static constexpr uint32_t kIdentity = MTLTextureSwizzleRed | (MTLTextureSwizzleGreen << 8) |
-	                                      (MTLTextureSwizzleBlue << 16) | ((uint32_t)MTLTextureSwizzleAlpha << 24);
-	return _swizzle != 0 && _swizzle != kIdentity;
+	return _swizzle && _swizzle != packSwizzle(MTLTextureSwizzleChannelsDefault);
 }
 - (void)holdAsDrawable
 {

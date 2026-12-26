@@ -231,6 +231,14 @@ int main() {
 		CHECK(moved.locs[0] == 0x001f7788u && !moved.locs[1] && moved.centroid == 0x01230123u && moved.maxDist == 8);
 		CHECK(tie.locs[0] == 0x0000d003u && tie.centroid == 0x10101010u && tie.maxDist == 3);
 	}
+	// viewSel: a view's swizzle over a format's DST_SEL (BGRA8's, and R16's: red, zero, zero, one); four zeros are not "none".
+	{
+		const uint32_t bgra = 6 | 5 << 3 | 4 << 6 | 7 << 9, red = 4 | 1 << 9, identity = 2 | 3 << 8 | 4 << 16 | 5u << 24;
+		CHECK(viewSel(bgra, 0) == bgra && viewSel(bgra, identity) == bgra && viewSel(bgra, kSwizzleSet | identity) == bgra);
+		CHECK(viewSel(bgra, kSwizzleSet) == 0 && viewSel(red, kSwizzleSet) == 0);
+		CHECK(viewSel(red, kSwizzleSet | 0x01010101u) == (1 | 1 << 3 | 1 << 6 | 1 << 9));
+		CHECK(viewSel(red, kSwizzleSet | 5 | 2 << 8 | 0 << 16 | 1u << 24) == (1 | 4 << 3 | 0 << 6 | 1 << 9));
+	}
 	// linearImage: a 64x32 RGBA8 image at a 64-pixel pitch.
 	{
 		uint32_t t[8];
