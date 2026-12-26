@@ -895,37 +895,55 @@ kern_return_t piecesImport(rdna4_t *gpu, void *cpu, uint64_t bytes, uint64_t fla
 	return KERN_SUCCESS;
 }
 
+// The process's addresses that have room for one of a large buffer's pieces but come before the first room for all `bytes` of it, taken (no
+// memory, only the addresses; the caller gives them back): the kext's mappings are placed first fit as these are, so that the pieces then
+// follow one another. `piece` is the size of one.
+std::vector<vm_address_t> holesTaken(uint64_t bytes, uint64_t piece)
+{
+	std::vector<vm_address_t> holes;
+	vm_address_t room = 0, at = 0;
+	if (vm_allocate(mach_task_self(), &room, bytes, VM_FLAGS_ANYWHERE))
+		return holes;
+	while (holes.size() < kPiecesAside && !vm_allocate(mach_task_self(), &at, piece, VM_FLAGS_ANYWHERE)) {
+		if (at > room) {   // (behind it: no hole left)
+			vm_deallocate(mach_task_self(), at, piece);
+			break;
+		}
+		holes.push_back(at);
+	}
+	vm_deallocate(mach_task_self(), room, bytes);
+	return holes;
+}
+
 // The same of the kext's memory (zeroed), whose use by the CPU it sees (rdna4_host_touched), so that the buffer can have a copy on the card
-// (cardCopy:). The pieces have to follow one another in the process's addresses too, and as a rule do, both being handed out first fit; one
-// that does not starts the run again, a few times. It counts in the client's host memory at the kext (kHostMaxClient), where imports do
+// (cardCopy:). The pieces have to follow one another in the process's addresses too (holesTaken). One that does not follow in either, the
+// card's having a hole or another thread having been faster, is the first of the next run, a few times: that costs the pieces before it,
+// their pages wired and zeroed for nothing. So all are of one size, the last too, and *buf is up to 2 MiB a piece larger than asked for.
+// It counts in the client's host memory at the kext (kHostMaxClient), where imports do
 // not: at most kWatchedMax of it, and only while 1 GiB of that is left to other buffers. False: nothing taken.
 constexpr uint64_t kWatchedMax = 2ull << 30, kHostClientMax = 6ull << 30;
 std::atomic<uint64_t> gWatchedBytes;
-bool piecesAlloc(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf, void **cpu, std::vector<rdna4_buffer_t> &pieces)
+bool piecesAlloc(rdna4_t *gpu, uint64_t asked, rdna4_buffer_t *buf, void **cpu, std::vector<rdna4_buffer_t> &pieces)
 {
+	const uint64_t size = pieceBytes(asked), bytes = (asked + size - 1) / size * size;
 	if (gWatchedBytes.fetch_add(bytes) + bytes > kWatchedMax ||
 	    hostLiveBytes() + bytes + (1ull << 30) > MIN(kHostClientMax, installedMemory() / 2)) {
 		gWatchedBytes -= bytes;
 		return false;
 	}
-	const uint64_t size = pieceBytes(bytes);
 	std::vector<rdna4_buffer_t> aside;
 	uint8_t *base = nullptr;
 	{
 		std::lock_guard<std::mutex> hold(gLargeLock);
+		const std::vector<vm_address_t> holes = holesTaken(bytes, size);
 		for (uint64_t at = 0; at < bytes && aside.size() < 8;) {
 			rdna4_buffer_t piece;
 			void *here = nullptr;
-			if (rdna4_alloc_host(gpu, MIN(size, bytes - at), &piece, &here))
+			if (rdna4_alloc_host(gpu, size, &piece, &here))
 				break;
 			if (!pieces.empty() && (piece.gpu != pieces[0].gpu + at || here != base + at)) {
 				aside.insert(aside.end(), pieces.begin(), pieces.end());
 				pieces.clear();
-				if (at + size >= bytes) {   // (the last, it may be too small to be the first)
-					aside.push_back(piece);
-					at = 0;
-					continue;
-				}
 				at = 0;
 			}
 			if (pieces.empty())
@@ -933,6 +951,8 @@ bool piecesAlloc(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf, void **cpu, 
 			pieces.push_back(piece);
 			at += size;
 		}
+		for (const vm_address_t hole : holes)
+			vm_deallocate(mach_task_self(), hole, size);
 	}
 	piecesFree(gpu, aside);
 	if (pieces.size() * size < bytes) {
@@ -956,8 +976,10 @@ kern_return_t largeAlloc(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf, void
 		gLargeBytes -= bytes;
 		return kIOReturnNoResources;
 	}
-	if ((*watched = !isWindowServer() && piecesAlloc(gpu, bytes, buf, cpu, pieces)))
+	if ((*watched = !isWindowServer() && piecesAlloc(gpu, bytes, buf, cpu, pieces))) {
+		gLargeBytes += buf->bytes - bytes;   // (what dealloc takes off)
 		return KERN_SUCCESS;
+	}
 	kern_return_t kr = vm_allocate(mach_task_self(), &base, bytes, VM_FLAGS_ANYWHERE) ? kIOReturnNoMemory : KERN_SUCCESS;
 	if (!kr && (kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, 0, buf, pieces)))
 		vm_deallocate(mach_task_self(), base, bytes);
