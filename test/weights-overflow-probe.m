@@ -106,7 +106,7 @@ static BOOL gpuTotal(id<MTLBuffer> in, int runs, uint32_t *sum, double *rate)
 {
 	id<MTLBuffer> out = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
 	*rate = 0;
-	for (int r = 0; r < runs; r++) {
+	for (int r = 0; r < runs; r++) @autoreleasepool {   // (a command buffer keeps its buffers while it lives)
 		*(uint32_t *)out.contents = 0;
 		id<MTLCommandBuffer> cb = [queue commandBuffer];
 		id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
@@ -197,7 +197,7 @@ int main(int argc, char **argv)
 		const uint32_t *file[kMaxParts];
 		NSMutableArray<id<MTLBuffer>> *buffers = [NSMutableArray array];
 		const double from = now();
-		for (int p = 0; p < parts; p++) {
+		for (int p = 0; p < parts; p++) @autoreleasepool {
 			file[p] = mmap(NULL, kPart, PROT_READ, MAP_SHARED, fd, (off_t)(p * kStep));
 			id<MTLBuffer> b = file[p] == MAP_FAILED ? nil : wrap(file[p]);
 			if (!b)
@@ -211,7 +211,7 @@ int main(int argc, char **argv)
 		if ((int)buffers.count != parts)
 			goto end;
 		int onCard = 0, firstOnCard = -1, firstInHost = -1;
-		for (int p = 0; p < parts; p++) {
+		for (int p = 0; p < parts; p++) @autoreleasepool {
 			const BOOL card = [(NSObject *)buffers[p] vram];
 			onCard += card;
 			if (card && firstOnCard < 0)
@@ -225,7 +225,7 @@ int main(int argc, char **argv)
 		if (onCard)
 			check(after + kSlack >= kReserve, @"1 GiB of the card's memory left for the others");
 
-		for (int p = 0; p < parts; p++) {
+		for (int p = 0; p < parts; p++) @autoreleasepool {
 			uint32_t sum = 0;
 			double rate;
 			if (!gpuTotal(buffers[p], 3, &sum, &rate)) {
@@ -238,13 +238,13 @@ int main(int argc, char **argv)
 
 		// One of the card's parts given back: one that found no room there finds it now
 		if (firstOnCard >= 0 && firstInHost >= 0) {
-			buffers[firstOnCard] = (id<MTLBuffer>)[NSNull null];
+			@autoreleasepool { buffers[firstOnCard] = (id<MTLBuffer>)[NSNull null]; buffers[firstOnCard + 1] = (id<MTLBuffer>)[NSNull null]; }
 			id<MTLBuffer> again = wrap(file[firstInHost]);
 			uint32_t sum = 0;
 			double rate = 0;
 			const BOOL ran = again && gpuTotal(again, 3, &sum, &rate);
 			check(ran && [(NSObject *)again vram] && sum == cpuTotal(file[firstInHost]),
-			      [NSString stringWithFormat:@"part %d wrapped again after part %d was released: in the %s memory, %.1f GB/s", firstInHost, firstOnCard,
+			      [NSString stringWithFormat:@"part %d wrapped again after part %d and the next were released: in the %s memory, %.1f GB/s", firstInHost, firstOnCard,
 			                                 [(NSObject *)again vram] ? "card's" : "Mac's", rate]);
 			if (!ran)
 				goto end;
