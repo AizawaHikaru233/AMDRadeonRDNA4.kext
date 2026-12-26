@@ -384,6 +384,27 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Danish, Swedish, Icelandic, Russian, Chinese (Simplified), Japanese, Korean, Korean (DPRK), Polish, Turkish, Arabic,
   Persian and Hindi (Arabic and Persian right to left), from a string catalog (`src/gadget/Localizable.xcstrings`) that
   `make gadget` compiles. The translations are machine-made and not yet read by native speakers; corrections are welcome.
+- **Draws into several colour attachments are up to fifteen times faster** (#187, by @shaderforge). A Metal draw into n attachments ran n
+  times with a wait between; it now writes all of them at once, as OpenGL's did. RX 9070 XT, 1000 small draws: into two 11.5 to 0.97 ms,
+  four 21.9 to 1.5, eight 43.7 to 2.8. A fragment at exactly the depth already there no longer gets into the second attachment and up,
+  what the shader writes to memory is written once, and attachments 4 to 7 of more than 32 bits a pixel are cleared. Still one at a time:
+  attachments of different sizes, a draw that samples one of its attachments, dual-source blending, and programs whose shaders are
+  translated through the kext. `RDNA4_MRT=0`: as before. `test/multi-target-probe.m`: 0 of 78 cases wrong (14 before).
+- **Cube maps and shadow cascades drawn in one pass are up to four times faster** (#192, by @shaderforge). A draw whose vertex function picks
+  the layer or the viewport ran once for each; it is now one draw. RX 9070 XT: a cube map 0.90 to 0.23 ms, four shadow cascades 1.09 to
+  0.41. Primitives in overlapping viewports blend in their order. Multisampled layers, several attachments and fragment functions that
+  read their target or write memory are still a draw a layer. `RDNA4_LAYERDRAWS=0`: as before. `test/layered-draw-probe.m`: 0 of 53
+  cases wrong (2 before).
+- **Kernels can take a `[[stage_in]]`** (#188, by @shaderforge), with `[[grid_size]]`, `[[grid_origin]]`, step functions, index buffers and
+  strides, in indirect command buffers too; they got no pipeline. MoltenVK runs the vertex stage before tessellation this way.
+  `test/compute-stage-in-probe.m`: 0 of 20 cases wrong.
+- **A texture chosen for each pixel no longer loses pixels or hangs the card** (#189, by @shaderforge). A fragment function with such a sample
+  between two uses of a condition from a constant buffer, and vertex outputs read after it, could run for no pixel. No app is known to
+  show it. `test/waterfall-exec-probe.m`: 0 of 14 cases wrong; do not run it on an older version, where it can hang the card.
+- **Barriers for textures inside a render pass work** (#190, by @shaderforge). A draw that read an attachment through an argument buffer, as
+  MoltenVK's do, saw it without the draws before the barrier. `test/pass-barrier-probe.m`: 0 of 25 cases wrong (17 before).
+- **A texture swizzle of four zeros reads as zeros** (#191, by @shaderforge), not as if there were none. `test/swizzle-probe.m`: 0 of 31 cases
+  wrong (31 before).
 - **The driver bundle builds without Xcode** (#175, by @eugenesflanagin-spec): with the Command Line Tools alone, the compiler macOS has for
   apps makes the bundle's Metal libraries (`tools/metal/metalc.m`), for the macOS they were made on and later ones. The menu bar app still
   needs Xcode: `make package GADGET=0` makes the installer without it. With Xcode the build is as it was. The shaders of `rdna4.metallib` and
