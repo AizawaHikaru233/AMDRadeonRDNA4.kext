@@ -30,6 +30,7 @@
 // read-modify-writes, textures and samplers (2D: read, write, sample at level 0), and the math and integer functions of legalize() below.
 // Anything else is reported and refused.
 #include "lld/Common/Driver.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -736,16 +737,8 @@ static Value *sameIntType(IRBuilder<> &b, Value *v, Type *t)
 static Value *matrixMultiplyAccumulate(IRBuilder<> &b, CallInst *c) {
 	Type *f32 = b.getFloatTy();
 	Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
-	auto bit = [&](Value *v, unsigned k) { return b.CreateAnd(b.CreateLShr(v, k), 1); };
-	Value *fm = b.CreateOr(b.CreateOr(b.CreateShl(bit(lane, 4), 2), b.CreateShl(bit(lane, 2), 1)), bit(lane, 1));
-	Value *pair = b.CreateOr(b.CreateShl(bit(lane, 3), 1), bit(lane, 0));   // fn / 2
-	auto laneOf = [&](Value *row, Value *p) {   // the lane holding (row, columns 2p and 2p + 1)
-		Value *l = b.CreateShl(b.CreateLShr(row, 2), 4);
-		l = b.CreateOr(l, b.CreateShl(b.CreateLShr(p, 1), 3));
-		l = b.CreateOr(l, b.CreateShl(bit(row, 1), 2));
-		l = b.CreateOr(l, b.CreateShl(b.CreateAnd(row, 1), 1));
-		return b.CreateOr(l, b.CreateAnd(p, 1));
-	};
+	// the lane holding A[own row][2p] is this one with p in bits 3 and 0, the one holding B[k][own columns] this one with k in bits 4, 2, 1
+	auto laneWith = [&](unsigned own, unsigned other) { return b.CreateOr(b.CreateAnd(lane, own), other); };
 	auto element = [&](Value *m, unsigned e) -> Value * {   // a lane's own element e, as float
 		Value *x = b.CreateExtractElement(m, uint64_t(e));
 		return x->getType()->isFloatTy() ? x : b.CreateFPExt(x, f32);
@@ -755,8 +748,8 @@ static Value *matrixMultiplyAccumulate(IRBuilder<> &b, CallInst *c) {
 	Value *bm[2] = {element(c->getArgOperand(1), 0), element(c->getArgOperand(1), 1)};
 	Value *d[2] = {element(c->getArgOperand(2), 0), element(c->getArgOperand(2), 1)};
 	for (unsigned k = 0; k < 8; k++) {
-		Value *ak = from(a[k & 1], laneOf(fm, b.getInt32(k / 2)));   // A[fm][k]
-		Value *holder = laneOf(b.getInt32(k), pair);                  // B[k][fn], B[k][fn + 1]
+		Value *ak = from(a[k & 1], laneWith(0x16, (k & 4) << 1 | (k & 2) >> 1));   // A[fm][k]
+		Value *holder = laneWith(9, (k & 4) << 2 | (k & 3) << 1);     // B[k][fn], B[k][fn + 1]
 		for (unsigned e = 0; e < 2; e++)
 			d[e] = b.CreateIntrinsic(Intrinsic::fma, {f32}, {ak, from(bm[e], holder), d[e]});
 	}
@@ -822,10 +815,86 @@ static Value *matrixMark(IRBuilder<> &b, CallInst *c) {
 	return b.CreateShuffleVector(r, wide);
 }
 
+// What a lane reads through the loads `from` as a table: the bytes from *anchor (some load's own address in that lane) to each of them in
+// each of the 32 lanes. The addresses must be a value the whole wave shares plus what follows from the lane's number alone.
+struct LaneTables {
+	Function &k;
+	ScalarEvolution &se;
+	UniformityInfo &same;
+	DominatorTree &dt;
+	std::map<std::pair<Value *, unsigned>, Constant *> known;   // values made of the lane's number and constants only, by lane
+	std::map<LoadInst *, std::array<const SCEV *, 32>> seen;
+
+	static bool isLane(const Value *v) {
+		auto *i = dyn_cast<IntrinsicInst>(v);
+		return i && i->getIntrinsicID() == Intrinsic::amdgcn_mbcnt_lo && match(i->getArgOperand(0), m_AllOnes()) && match(i->getArgOperand(1), m_Zero());
+	}
+	Constant *at(Value *v, unsigned lane, unsigned deep = 0) {
+		if (auto *c = dyn_cast<Constant>(v))
+			return c;
+		if (isLane(v))
+			return ConstantInt::get(v->getType(), lane);
+		auto *i = dyn_cast<Instruction>(v);
+		if (!i || deep > 24 || !v->getType()->isIntegerTy() || !(isa<BinaryOperator>(i) || isa<CastInst>(i) || isa<CmpInst>(i) || isa<SelectInst>(i)))
+			return nullptr;
+		const auto [it, fresh] = known.insert({{v, lane}, nullptr});
+		if (!fresh)
+			return it->second;
+		SmallVector<Constant *, 3> ops;
+		for (Value *o : i->operands()) {
+			ops.push_back(at(o, lane, deep + 1));
+			if (!ops.back())
+				return nullptr;
+		}
+		Constant *c = isa<CmpInst>(i) ? ConstantFoldCompareInstOperands(cast<CmpInst>(i)->getPredicate(), ops[0], ops[1], k.getDataLayout())
+		                              : ConstantFoldInstOperands(i, ops, k.getDataLayout());
+		return known[{v, lane}] = c && isa<ConstantInt>(c) ? c : nullptr;
+	}
+	struct Fix : SCEVRewriteVisitor<Fix> {
+		LaneTables &t;
+		unsigned lane;
+		bool shared = true;
+		Fix(LaneTables &t, unsigned lane) : SCEVRewriteVisitor(t.se), t(t), lane(lane) {}
+		const SCEV *visitUnknown(const SCEVUnknown *u) {
+			if (Constant *c = u->getType()->isIntegerTy() ? t.at(u->getValue(), lane) : nullptr)
+				return SE.getConstant(cast<ConstantInt>(c));
+			shared &= t.same.isUniformAtDef(u->getValue());
+			return u;
+		}
+	};
+	const std::array<const SCEV *, 32> &address(LoadInst *l) {   // (null: not of that form)
+		const auto [it, fresh] = seen.insert({l, {}});
+		if (fresh)
+			for (unsigned lane = 0; lane < 32; lane++) {
+				Fix f(*this, lane);
+				const SCEV *a = f.visit(se.getSCEV(l->getPointerOperand()));
+				if (!f.shared || isa<SCEVCouldNotCompute>(a)) {
+					it->second = {};
+					break;
+				}
+				it->second[lane] = a;
+			}
+		return it->second;
+	}
+	bool offsets(LoadInst *anchor, LoadInst *l, std::array<int64_t, 32> &out) {   // l's address in each lane - the anchor's in lane 0
+		const auto &a = address(anchor), &b = address(l);
+		if (!a[31] || !b[31] || anchor->getPointerAddressSpace() != l->getPointerAddressSpace())
+			return false;
+		for (unsigned lane = 0; lane < 32; lane++) {
+			auto *d = dyn_cast<SCEVConstant>(se.getMinusSCEV(b[lane], a[0]));
+			if (!d || !d->getAPInt().isSignedIntN(24))
+				return false;
+			out[lane] = d->getAPInt().getSExtValue();
+		}
+		return true;
+	}
+};
+
 // The marked multiply-accumulates of an optimised kernel on gfx12's matrix units: V_WMMA_F32_16X16X16_F16 / _BF16 does D = A x B + C on
 // 16x16 matrices of a whole wave of 32 (RDNA4 ISA 7.12), here two by two tiles of 8x8 and two steps of depth at a time. For a GEMM's shape
 // only (MLX's steel kernels, ggml's mul_mm): the last block of a loop (which may be all of it; ggml unpacks its weights in blocks before),
-// whose multiplies are every row tile with every column tile, A and B widened from half or bfloat (the units take no float), the sums kept
+// whose multiplies are every row tile with every column tile (an odd last one alone, with
+// what does not count beside it: still a fraction of the shuffles), A and B widened from half or bfloat (the units take no float), the sums kept
 // in the loop's phis. False, nothing changed that counts, for anything else.
 //
 // The matrices change layout on the way. Metal's: lane bits 4..0 = r2 c2 r1 r0 c1, the lane's two elements c0. The units number rows,
@@ -833,8 +902,10 @@ static Value *matrixMark(IRBuilder<> &b, CallInst *c) {
 //   A: lane = k2 r2 r1 r0 t (t: which row tile), dword = step k1, half k0
 //   B: lane = k2 c2 u c0 c1 (u: which column tile), dword = step k1, half k0
 //   C: lane = r2 c2 u c0 c1, VGPR = r1 r0 t
-// B and C stay within their row of 16 lanes; A crosses once.
-static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
+// B and C stay within their row of 16 lanes; A crosses once. A and B that come straight from memory do not move at all: each lane loads
+// what its units take (`direct` below), the two halves of a dword at once where they are neighbours in memory.
+// `straight`: the same without a loop, from sums that come from anywhere (ggml's attention, whose loop over the depth is unrolled whole).
+static bool matrixUnitsLoop(ArrayRef<CallInst *> marks, bool straight, FunctionAnalysisManager &fam, bool &loaded) {
 	BasicBlock *loop = marks[0]->getParent();
 	Function &k = *loop->getParent();
 	auto *br = dyn_cast<BranchInst>(loop->getTerminator());
@@ -842,21 +913,25 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 	for (CallInst *c : marks)
 		if (auto *phi = dyn_cast<PHINode>(c->getArgOperand(2)); phi && !head)
 			head = phi->getParent();
-	if (!br || !br->isConditional() || !head || (br->getSuccessor(0) == head) == (br->getSuccessor(1) == head))
+	if (!straight && (!br || !br->isConditional() || !head || (br->getSuccessor(0) == head) == (br->getSuccessor(1) == head)))
 		return false;
-	BasicBlock *exit = br->getSuccessor(br->getSuccessor(0) == head);
+	BasicBlock *exit = straight ? nullptr : br->getSuccessor(br->getSuccessor(0) == head);
+	Instruction *spot = loop->getTerminator();   // where the products are
+	if (straight)
+		spot = *max_element(marks, [](CallInst *x, CallInst *y) { return x->comesBefore(y); });
 
 	// The chains: a sum's multiplies in order, each one's C the result of the one before.
-	struct Chain { SmallVector<Value *, 4> a, b; PHINode *in = nullptr, *out = nullptr; };
+	struct Chain { SmallVector<Value *, 4> a, b; PHINode *in = nullptr, *out = nullptr; Value *from = nullptr; CallInst *last = nullptr; };
 	SmallVector<Chain, 32> chains;
 	size_t steps = 0;
 	for (CallInst *c : marks) {
-		auto *phi = dyn_cast<PHINode>(c->getArgOperand(2));
-		if (!phi)
-			continue;
-		if (phi->getParent() != head || !phi->hasOneUse())
-			return false;
 		Chain ch;
+		ch.from = c->getArgOperand(2);
+		auto *phi = dyn_cast<PHINode>(ch.from);
+		if (straight ? is_contained(marks, ch.from) : !phi)
+			continue;
+		if (!straight && (phi->getParent() != head || !phi->hasOneUse()))
+			return false;
 		ch.in = phi;
 		for (CallInst *at = c;; ) {
 			ch.a.push_back(at->getArgOperand(0));
@@ -866,6 +941,12 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 					at = next;
 					continue;
 				}
+			ch.last = at;
+			if (straight) {
+				if (any_of(at->users(), [&](User *u) { return cast<Instruction>(u)->getParent() == loop && !isa<PHINode>(u) && !spot->comesBefore(cast<Instruction>(u)); }))
+					return false;
+				break;
+			}
 			if (phi->getIncomingValueForBlock(loop) != at || any_of(at->users(), [&](User *u) { return u != phi && is_contained({loop, head}, cast<Instruction>(u)->getParent()); }))
 				return false;
 			// out of the loop through one phi of its exit: made here where only the loop leads there (an unrolled loop's rest follows it)
@@ -899,10 +980,12 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 		tile[{r, c}] = &ch;
 	}
 	const size_t depth = chains.empty() ? 0 : chains[0].a.size();
-	if (steps != marks.size() || tile.size() != chains.size() || rows.size() * cols.size() != chains.size() || rows.size() % 2 || cols.size() % 2 ||
+	if (steps != marks.size() || tile.size() != chains.size() || chains.empty() || rows.size() * cols.size() != chains.size() ||
 	    any_of(chains, [&](const Chain &ch) { return ch.a.size() != depth; }))
 		return false;
 
+	LaneTables tables {k, fam.getResult<ScalarEvolutionAnalysis>(k), fam.getResult<UniformityInfoAnalysis>(k),
+	                   fam.getResult<DominatorTreeAnalysis>(k), {}, {}};
 	IRBuilder<> b(k.getContext());
 	Type *i32 = b.getInt32Ty(), *small = nullptr;
 	// a lane's two elements of a tile as one dword of the type they were widened from; null when they were not
@@ -979,14 +1062,131 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 		}
 	};
 
+	// Two tiles' step of A or B, loaded as the units take them: dword k1 in x. False: not plain loads whose addresses are known by lane.
+	SmallVector<LoadInst *, 4> anchors;
+	std::map<std::array<int64_t, 6>, Value *> laneOffsets;   // by the bytes each bit of the lane's number adds, and the index's width
+	auto direct = [&](ArrayRef<Value *> tiles, bool isA, Value *(&x)[2]) {
+		LoadInst *from[2][2], *first = nullptr, *last = nullptr;
+		for (unsigned t = 0; t < 2; t++)
+			for (unsigned e = 0; e < 2; e++) {
+				Value *v = findScalarElement(tiles[t], e);
+				if (auto *wide = dyn_cast_or_null<FPExtInst>(v))
+					v = wide->getOperand(0);
+				auto *l = dyn_cast_or_null<LoadInst>(v);
+				if (!l || !l->isSimple() || !(l->getType()->isHalfTy() || l->getType()->isBFloatTy()) || (small && small != l->getType()) ||
+				    (first && l->getParent() != first->getParent()))
+					return false;
+				small = l->getType();
+				from[t][e] = l;
+				first = !first || l->comesBefore(first) ? l : first;
+				last = !last || last->comesBefore(l) ? l : last;
+			}
+		for (Instruction *i = first; i != last; i = i->getNextNode())   // all four at the place of the last
+			if (i->mayWriteToMemory())
+				return false;
+		LoadInst *anchor = nullptr;
+		std::array<int64_t, 32> own[2][2], base;
+		auto fits = [&](LoadInst *a) {
+			for (unsigned t = 0; t < 2; t++)
+				for (unsigned e = 0; e < 2; e++)
+					if (!tables.offsets(a, from[t][e], own[t][e]))
+						return false;
+			return tables.offsets(a, a, base);
+		};
+		for (LoadInst *a : anchors)
+			if (a->getPointerAddressSpace() == first->getPointerAddressSpace() && tables.dt.dominates(a, last) && fits(a)) {
+				anchor = a;
+				break;
+			}
+		if (!anchor) {
+			if (!fits(first))
+				return false;
+			anchors.push_back(anchor = first);
+		}
+		// where the element k0 of dword k1 of a lane in the units' layout is: which tile, element and lane of Metal's
+		auto need = [&](unsigned l, unsigned k1, unsigned k0) {
+			auto bitOf = [&](unsigned n) { return (l >> n) & 1; };
+			return isA ? own[bitOf(0)][k0][bitOf(3) << 4 | bitOf(4) << 3 | (l & 6) | k1] : own[bitOf(2)][bitOf(1)][(l & 0x18) | k1 << 2 | k0 << 1 | bitOf(0)];
+		};
+		IRBuilder<> at(last);
+		at.SetCurrentDebugLocation(DebugLoc());
+		Type *index = k.getDataLayout().getIndexType(last->getPointerOperandType());
+		// loads `t` at table[lane] bytes; null: not a sum over the bits of the lane's number
+		auto read = [&](Type *t, const std::array<int64_t, 32> &table) -> Value * {
+			std::array<int64_t, 6> by {};
+			by[5] = index->getIntegerBitWidth();
+			for (unsigned n = 0; n < 5; n++)
+				by[n] = table[1u << n] - table[0];
+			for (unsigned l = 0; l < 32; l++) {
+				int64_t sum = table[0];
+				for (unsigned n = 0; n < 5; n++)
+					sum += (l >> n) & 1 ? by[n] : 0;
+				if (sum != table[l])
+					return nullptr;
+			}
+			Value *&off = laneOffsets[by];
+			if (!off) {
+				IRBuilder<> first(cast<Instruction>(across)->getParent()->getTerminator());
+				Value *sum = first.getInt32(0);
+				for (unsigned n = 0; n < 5; n++)
+					sum = first.CreateAdd(sum, first.CreateMul(first.CreateAnd(first.CreateLShr(lane, n), 1), ConstantInt::getSigned(i32, by[n])));
+				off = first.CreateSExt(sum, index);
+			}
+			Value *p = at.CreateGEP(at.getInt8Ty(), at.CreateGEP(at.getInt8Ty(), anchor->getPointerOperand(), off), ConstantInt::getSigned(index, table[0]));
+			const uint32_t low = tables.se.getMinTrailingZeros(tables.address(from[0][0])[0]);
+			return at.CreateAlignedLoad(t, p, Align(low >= 2 && t == i32 && all_of(table, [&](int64_t v) { return (v - table[0]) % 4 == 0; }) &&
+			                                               (table[0] + base[0] - own[0][0][0]) % 4 == 0 ? 4 : 2));
+		};
+		for (unsigned k1 = 0; k1 < 2; k1++) {
+			std::array<int64_t, 32> half[2], turned[2];
+			for (unsigned l = 0; l < 32; l++)
+				for (unsigned h = 0; h < 2; h++) {
+					half[h][l] = need(l, k1, h) - base[l];
+					turned[h][l] = need((l & ~2u) | h << 1, k1, (l >> 1) & 1) - base[l];
+				}
+			auto neighbours = [](const std::array<int64_t, 32> (&t)[2]) {
+				for (unsigned l = 0; l < 32; l++)
+					if (t[1][l] != t[0][l] + 2)
+						return false;
+				return true;
+			};
+			x[k1] = nullptr;
+			if (neighbours(half))
+				x[k1] = read(i32, half[0]);
+			else if (neighbours(turned)) {   // k0 and lane bit 1 the wrong way round: one exchange with the lane two on
+				if ((x[k1] = read(i32, turned[0]))) {
+					Value *theirs = at.CreateIntrinsic(Intrinsic::amdgcn_update_dpp, {i32}, {PoisonValue::get(i32), x[k1], at.getInt32(0x162), at.getInt32(15),
+					                                                                      at.getInt32(15), at.getFalse()});
+					x[k1] = at.CreateIntrinsic(Intrinsic::amdgcn_perm, {}, {theirs, x[k1], halves});
+				}
+			}
+			if (!x[k1]) {
+				Value *lo = read(small, half[0]), *hi = lo ? read(small, half[1]) : nullptr;
+				if (!hi)
+					return false;
+				lo = at.CreateInsertElement(PoisonValue::get(FixedVectorType::get(small, 2)), lo, uint64_t(0));
+				x[k1] = at.CreateBitCast(at.CreateInsertElement(lo, hi, uint64_t(1)), i32);
+			}
+		}
+		return loaded = true;
+	};
+
 	// A and B, two steps at a time (an odd last one with zeros)
-	b.SetInsertPoint(loop->getTerminator());
+	b.SetInsertPoint(spot);
+	static const char *const directEnv = getenv("RDNA4_AIR2AMDGPU_WMMALOAD");   // 0: A and B loaded in Metal's layout, then rearranged
+	const bool asIs = !directEnv || atoi(directEnv);
 	auto gather = [&](SmallVectorImpl<SmallVector<Value *, 4>> &tiles, size_t at, size_t step, bool isA) -> Value * {
 		Value *w = PoisonValue::get(FixedVectorType::get(i32, 4));
 		for (unsigned s = 0; s < 2; s++) {
 			Value *x[2] = {b.getInt32(0), b.getInt32(0)};
+			if (asIs && step + s < depth && direct({tiles[at][step + s], tiles[std::min(at + 1, tiles.size() - 1)][step + s]}, isA, x)) {
+				for (unsigned k1 = 0; k1 < 2; k1++)
+					w = b.CreateInsertElement(w, x[k1], uint64_t(s * 2 + k1));
+				continue;
+			}
+			x[0] = x[1] = b.getInt32(0);
 			if (step + s < depth)
-				for (unsigned t = 0; t < 2; t++)
+				for (unsigned t = 0; t < 2 && at + t < tiles.size(); t++)
 					if (!(x[t] = narrow(tiles[at + t][step + s])))
 						return nullptr;
 			exchange(x[0], x[1], isA ? 0 : 2);   // A: t and k1; B: u and k1
@@ -1015,7 +1215,23 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 	const Intrinsic::ID wmma = small->isHalfTy() ? Intrinsic::amdgcn_wmma_f32_16x16x16_f16 : Intrinsic::amdgcn_wmma_f32_16x16x16_bf16;
 	for (size_t r = 0; r < rows.size(); r += 2) {
 		for (size_t c = 0; c < cols.size(); c += 2) {
-			Chain *t[4] = {tile[{r, c}], tile[{r, c + 1}], tile[{r + 1, c}], tile[{r + 1, c + 1}]};
+			Chain *t[4] = {tile[{r, c}], tile[{r, c + 1}], tile[{r + 1, c}], tile[{r + 1, c + 1}]};   // (null: past an odd last row or column)
+			auto product = [&](Value *d) {
+				for (size_t step = 0; step < depth; step += 2)
+					d = b.CreateIntrinsic(wmma, {f8, as[{r, step}]->getType()}, {as[{r, step}], bs[{c, step}], d});
+				return d;
+			};
+			Value *result[4];
+			if (straight) {
+				Value *in[4];
+				for (unsigned i = 0; i < 4; i++)
+					in[i] = t[i] ? t[i]->from : Constant::getNullValue(f2);
+				fromUnits(product(toUnits(in)), result);
+				for (unsigned i = 0; i < 4; i++)
+					if (t[i])
+						t[i]->last->replaceAllUsesWith(result[i]);
+				continue;
+			}
 			// the sums around the loop and out of it in the units' layout: converted where they come from other blocks, and after the loop
 			auto carried = [&](PHINode *Chain::*which) {
 				PHINode *like = t[0]->*which, *w = PHINode::Create(f8, like->getNumIncomingValues(), "", like->getIterator());
@@ -1024,7 +1240,7 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 						continue;
 					Value *in[4];
 					for (unsigned i = 0; i < 4; i++)
-						in[i] = (t[i]->*which)->getIncomingValueForBlock(from);
+						in[i] = t[i] ? (t[i]->*which)->getIncomingValueForBlock(from) : Constant::getNullValue(f2);
 					b.SetInsertPoint(from->getTerminator());
 					w->addIncoming(toUnits(in), from);
 				}
@@ -1032,19 +1248,19 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks) {
 			};
 			PHINode *in = carried(&Chain::in), *out = carried(&Chain::out);
 			b.SetInsertPoint(loop->getTerminator());
-			Value *d = in;
-			for (size_t step = 0; step < depth; step += 2)
-				d = b.CreateIntrinsic(wmma, {f8, as[{r, step}]->getType()}, {as[{r, step}], bs[{c, step}], d});
+			Value *d = product(in);
 			in->addIncoming(d, loop);
 			out->addIncoming(d, loop);
 			b.SetInsertPoint(exit->getFirstInsertionPt());
-			Value *result[4];
 			fromUnits(out, result);
 			for (unsigned i = 0; i < 4; i++)
-				t[i]->out->replaceAllUsesWith(result[i]);
+				if (t[i])
+					t[i]->out->replaceAllUsesWith(result[i]);
 		}
 	}
 	for (Chain &ch : chains) {
+		if (straight)
+			break;
 		ch.out->eraseFromParent();
 		ch.in->replaceAllUsesWith(PoisonValue::get(f2));
 		ch.in->eraseFromParent();
@@ -1093,20 +1309,39 @@ static bool matrixUnits(Function &k, FunctionAnalysisManager &fam) {
 	for (Instruction &i : instructions(k))
 		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->getCalledFunction()->getName().starts_with(kMatrixMark))
 			marks[c->getParent()].push_back(c);
-	bool any = false, left = false;
+	bool any = false, left = false, loaded = false;
 	for (auto &[block, calls] : marks) {
-		if (matrixUnitsLoop(calls)) {
+		fam.invalidate(k, PreservedAnalyses::none());   // (of the blocks before)
+		if (matrixUnitsLoop(calls, false, fam, loaded)) {
 			any = true;
 			continue;
 		}
-		left = true;
-		for (CallInst *c : calls) {
-			IRBuilder<> b(c);
-			c->replaceAllUsesWith(matrixMultiplyAccumulate(b, c));
-			c->eraseFromParent();
+		// no such loop: each set of products that share operands or sums by itself
+		EquivalenceClasses<Value *> sets;
+		for (CallInst *c : calls)
+			for (Value *v : {c->getArgOperand(0), c->getArgOperand(1), c->getArgOperand(2)})
+				if (!isa<Constant>(v) && (v != c->getArgOperand(2) || is_contained(calls, v)))
+					sets.unionSets(c, v);
+				else
+					sets.insert(c);
+		MapVector<Value *, SmallVector<CallInst *, 64>> parts;
+		for (CallInst *c : calls)
+			parts[sets.getLeaderValue(c)].push_back(c);
+		for (auto &[leader, part] : parts) {
+			fam.invalidate(k, PreservedAnalyses::none());
+			if (matrixUnitsLoop(part, true, fam, loaded)) {
+				any = true;
+				continue;
+			}
+			left = true;
+			for (CallInst *c : part) {
+				IRBuilder<> b(c);
+				c->replaceAllUsesWith(matrixMultiplyAccumulate(b, c));
+				c->eraseFromParent();
+			}
 		}
 	}
-	if (any && left) {
+	if (any && (left || loaded)) {
 		FunctionPassManager tidy;
 		tidy.addPass(EarlyCSEPass());
 		tidy.addPass(InstCombinePass());
@@ -7596,6 +7831,14 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	if (stageIn && !getenv("RDNA4_DRAW_SCRATCH"))   // the paravirtual host does not fill those kernargs
 		return "[[stage_in]] of a kernel is only supported by the native driver";
 
+	// Whether the matrix units may do its products (matrixUnitsLoop): tried first, and its lane's and SIMD group's numbers made of what
+	// says they are that.
+	// (compiled twice when the units turn out not to fit, so only where there is half or bfloat to widen)
+	const bool matrices = any_of(*m, [](const Function &f) { return f.getName().starts_with("air.simdgroup_matrix_8x8_multiply_accumulate."); }) &&
+	                      any_of(*m, [](const Function &f) {
+		                      return any_of(instructions(f), [](const Instruction &i) { return isa<FPExtInst>(i) || i.getType()->getScalarType()->is16bitFPTy(); });
+	                      });
+
 	// The kernel: kernargs as documented above.
 	const unsigned nBuffers = static_cast<unsigned>(maxLocation + 1);
 	SmallVector<Type *, 40> params;
@@ -7723,6 +7966,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 			const unsigned slot = static_cast<unsigned>(a.location);
 			Value *offPtr = b.CreateIntToPtr(b.CreateAdd(table, b.getInt64(4ull * slot)), PointerType::get(ctx, 4));
 			Value *off = b.CreateLoad(b.getInt32Ty(), offPtr);
+			if (matrices)   // (Metal's lengths are multiples of 16, and so are the encoder's offsets)
+				off = b.CreateAnd(off, ~15u);
 			callArgs.push_back(b.CreateIntToPtr(off, air->getArg(i)->getType()));
 			continue;
 		}
@@ -7774,8 +8019,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		         : a.role == StageSize    ? asType(b, air->getArg(i)->getType(), in.size)
 		         : a.role == StageOrigin  ? asType(b, air->getArg(i)->getType(), in.origin)
 		         : a.role == IndexInGroup ? linear
-		         : a.role == Lane         ? b.CreateAnd(linear, 31)
-		         : a.role == SimdInGroup  ? b.CreateLShr(linear, 5)
+		         : a.role == Lane         ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)}) : b.CreateAnd(linear, 31))
+		         : a.role == SimdInGroup  ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_readfirstlane, {b.getInt32Ty()}, {b.CreateLShr(linear, 5)}) : b.CreateLShr(linear, 5))
 		         : a.role == SimdWidth    ? b.getInt32(32)
 		         : a.role == QuadInGroup  ? b.CreateLShr(linear, 2)
 		         : a.role == QuadLane     ? b.CreateAnd(linear, 3)
@@ -7803,11 +8048,6 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	for (const auto &[idx, arg] : roles)
 		simdArgs |= arg.role == Lane || arg.role == SimdInGroup || arg.role == SimdWidth || arg.role == SimdsInGroup || arg.role == SimdsInFullGroup;
 	SmallVector<char, 0> object;
-	// (compiled twice when the units turn out not to fit, so only where there is half or bfloat to widen)
-	const bool matrices = any_of(*m, [](const Function &f) { return f.getName().starts_with("air.simdgroup_matrix_8x8_multiply_accumulate."); }) &&
-	                      any_of(*m, [](const Function &f) {
-		                      return any_of(instructions(f), [](const Instruction &i) { return isa<FPExtInst>(i) || i.getType()->getScalarType()->is16bitFPTy(); });
-	                      });
 	static const char *const unitsEnv = getenv("RDNA4_AIR2AMDGPU_WMMA");   // 0: never the matrix units
 	std::string why = kNotForUnits;
 	if (matrices && !(unitsEnv && !atoi(unitsEnv))) {
