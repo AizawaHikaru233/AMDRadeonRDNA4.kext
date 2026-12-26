@@ -7263,6 +7263,7 @@ static uint32_t readCopyMargin(void)
 - (uint64_t)placeCode:(const void *)code bytes:(uint32_t)bytes error:(kern_return_t *)error;
 - (void)releaseCode:(uint64_t)gpu bytes:(uint32_t)bytes;
 - (BOOL)drawnInFlight:(RDNA4MTLTexture *)t;   // a draw not yet waited for draws into it, a view of it or the texture it views
+- (NSError *)waitForTargets;                      // (work queue) the next draw waits for the draws in flight, their targets written back
 - (void)trackDrawWrite:(RDNA4MTLTexture *)t;      // (work queue) a draw wrote this texture: later consumers need the same barrier as for colour
 - (NSError *)waitForDraws;                       // (work queue) what the card is given next waits for all it was given before
 - (id)copyPipelineForFormat:(MTLPixelFormat)format;
@@ -11100,10 +11101,28 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 }
 - (void)setDepthStoreAction:(MTLStoreAction)action { _depthStore = action; }   // (its resolve only: depth is kept on the card either way)
 - (void)setStencilStoreAction:(MTLStoreAction)action { _stencilStore = action; }
-- (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before { _pastBarrier = NO; }
+// A barrier for textures: the draws before it overlap those behind it with their colour and depth still in the card's caches, and a draw
+// that reads an attachment through an argument buffer does not name it (a bound one: drawnInFlight). So the next draw waits for them.
+- (void)waitForTargets
+{
+	__unsafe_unretained RDNA4MTLDevice *device = (RDNA4MTLDevice *)_commandBuffer.device;   // (the command buffer keeps it)
+	[_commandBuffer recordDraw:^NSError * { return [device waitForTargets]; }];
+}
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before
+{
+	_pastBarrier = NO;
+	if (scope & ~(MTLBarrierScope)MTLBarrierScopeBuffers)
+		[self waitForTargets];
+}
 - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained[])r count:(NSUInteger)count afterStages:(MTLRenderStages)after
-                      beforeStages:(MTLRenderStages)before { _pastBarrier = NO; }
-- (void)textureBarrier { _pastBarrier = NO; }
+                      beforeStages:(MTLRenderStages)before
+{
+	_pastBarrier = NO;
+	for (NSUInteger i = 0; i < count; i++)
+		if ([(id)r[i] isKindOfClass:[RDNA4MTLTexture class]])
+			return [self waitForTargets];
+}
+- (void)textureBarrier { _pastBarrier = NO; [self waitForTargets]; }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
 - (void)insertDebugSignpost:(NSString *)name { }
@@ -16988,6 +17007,7 @@ static const uint32_t kCodeSlab = 4u << 20, kCodeGrain = 256;   // the hardware'
 // By the root texture: a pass draws into a level's view (level:) or a view, the next draw samples the texture; by the object, that draw
 // missed the barrier and read texels not yet written: squares in every menu's glass blur, popping in and out (2026-11-22)
 - (BOOL)drawnInFlight:(RDNA4MTLTexture *)t { return [_drawnInFlight containsObject:t.root]; }
+- (NSError *)waitForTargets { return _drawnInFlight.count ? [self gpuBarrier:NULL count:0] : nil; }
 - (void)trackDrawWrite:(RDNA4MTLTexture *)t
 {
 	if (!t)
