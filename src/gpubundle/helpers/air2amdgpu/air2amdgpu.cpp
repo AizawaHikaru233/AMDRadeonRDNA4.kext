@@ -2318,6 +2318,28 @@ static std::string legalize(Function &k) {
 		// Level `level` (0-7) of a draw's texture as an image of its own: its level 0 T#, else the host's level table entry past it
 		// (RDNA4_MTLC_LEVEL_FIRST; the shader marked rdna4-levels so the host writes it). Draws' shaders only: kernels' tables have none.
 		const bool drawStage = (k.getCallingConv() == CallingConv::AMDGPU_PS || k.getCallingConv() == CallingConv::AMDGPU_GS) && gLevelTables;
+		// Whether texture `t` has its levels in that table. One read from memory (an argument buffer's) has not: it is a slot of the device's
+		// handle pool, and a level's place past it is another texture's T# or none. Its own T# has all its levels, for the hardware's LOD.
+		auto hasLevelTable = [&](Value *t) {
+			SmallVector<Value *, 4> from = {t};
+			SmallPtrSet<Value *, 8> seen;
+			while (drawStage && !from.empty()) {
+				auto *u = dyn_cast<User>(from.pop_back_val());
+				if (!u || !seen.insert(u).second)
+					continue;
+				if (isa<LoadInst>(u))
+					return false;
+				if (auto *select = dyn_cast<SelectInst>(u))
+					from.append({select->getTrueValue(), select->getFalseValue()});
+				else if (auto *phi = dyn_cast<PHINode>(u))
+					from.append(phi->value_op_begin(), phi->value_op_end());
+				else if (isa<GEPOperator, ExtractValueInst, ExtractElementInst, FreezeInst>(u) || Operator::getOpcode(u) == Instruction::IntToPtr ||
+				         Operator::getOpcode(u) == Instruction::PtrToInt || Operator::getOpcode(u) == Instruction::BitCast ||
+				         Operator::getOpcode(u) == Instruction::AddrSpaceCast)
+					from.push_back(u->getOperand(0));
+			}
+			return drawStage;
+		};
 		// Textures 16-30 (their T#s from RDNA4_MTLC_TABLE_TEXTURES_HIGH of the table): their levels at RDNA4_MTLC_LEVEL_FIRST_HIGH, a
 		// fragment shader's level 7 of them as level 6 (src/kext/include/rdna4mtlc.h RDNA4_MTLC_LEVEL_SLOT). Which range: the T#'s place in the table.
 		// A word of the fragment stage's table
@@ -2515,7 +2537,7 @@ static std::string legalize(Function &k) {
 					args.push_back(minLod);
 				types.append({t->getType(), sm->getType()});
 				args.append({t, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
-				if (mode == 2 && !cube && drawStage) {
+				if (mode == 2 && !cube && hasLevelTable(c->getArgOperand(0))) {
 					// An explicit LOD in a draw's shader (WindowServer's glass blurs each level from the one before, Tahoe); kernels'
 					// explicit LODs read level 0 as before
 					texel = sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
@@ -2725,7 +2747,7 @@ static std::string legalize(Function &k) {
 			types.append({t->getType(), sm->getType()});
 			args.append({t, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
 			// an explicit LOD in a draw's shader: the cube's levels as the 2D case's (MetalGraphicsPlayground's prefiltered environment)
-			Value *texel = mode == 2 && drawStage ? sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
+			Value *texel = mode == 2 && hasLevelTable(c->getArgOperand(0)) ? sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
 				Value *lt = levelDescriptor(c->getArgOperand(0), level);
 				return b.CreateIntrinsic(ids[3], {v4f, ft, lt->getType(), sm->getType()},
 				                         {b.getInt32(15), sc, tc, face, lt, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
@@ -3214,7 +3236,7 @@ static std::string legalize(Function &k) {
 			// (texture): in a draw's shader, 1 plus the levels of the host's level table whose address differs from the level before
 			// (past the last, it repeats the last). A native chain instead carries the visible level range in its T#.
 			r = b.getInt32(1);
-			if (drawStage) {
+			if (hasLevelTable(c->getArgOperand(0))) {
 				Value *before = b.CreateExtractElement(levelDescriptor(c->getArgOperand(0), b.getInt32(0)), uint64_t(0));
 				for (unsigned l = 1; l < RDNA4_MTLC_LEVELS; l++) {
 					Value *base = b.CreateExtractElement(levelDescriptor(c->getArgOperand(0), b.getInt32(l)), uint64_t(0));
