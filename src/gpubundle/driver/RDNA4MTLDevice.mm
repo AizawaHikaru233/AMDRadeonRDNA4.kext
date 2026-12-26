@@ -4397,7 +4397,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	else
 		[self descriptor:t];
 	_handle = [_device handle:_handle words:t count:8];
-	return (MTLResourceID){ ._impl = _handle };
+	return (MTLResourceID){ ._impl = _handle ?: [_device spareHandle] };   // (no memory for a slot: the spare texel, not address 0)
 }
 
 - (instancetype)initWithBuffer:(RDNA4MTLBuffer *)buffer descriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
@@ -9315,7 +9315,7 @@ static uint32_t lodClamps(float lo, float hi)   // word 1: MIN_LOD [12:0], MAX_L
 		if (!_handle)
 			_handle = [_device handle:0 words:_s count:4];
 	}
-	return (MTLResourceID){ ._impl = _handle };
+	return (MTLResourceID){ ._impl = _handle ?: [_device spareHandle] };
 }
 - (void)dealloc { [_device freeHandle:_handle]; }
 
@@ -17852,6 +17852,17 @@ RDNA4_ANSWER_MISSING
 RDNA4_ANSWER_MISSING
 @end
 
+// Slots of gpuResourceIDs (handle:words:count:)
+constexpr NSUInteger kSlabHandles = 32768;
+struct HandleSlab { id<MTLBuffer> slots; uint64_t gpu; NSMutableIndexSet *free; };
+static HandleSlab *handleSlab(std::vector<HandleSlab> &slabs, uint64_t handle)
+{
+	for (HandleSlab &s : slabs)
+		if (handle - s.gpu < kSlabHandles * 32)
+			return &s;
+	return nullptr;
+}
+
 @implementation RDNA4MTLDevice {
 	id _rdnaCompiler;
 	std::once_flag _compilerOnce;
@@ -17861,8 +17872,7 @@ RDNA4_ANSWER_MISSING
 	uint64_t _codeAt, _codeEnd;                  // the last slab's unused end
 	std::multimap<uint32_t, uint64_t> _codeFree;  // freed pieces: bytes, GPU address
 	os_unfair_lock _codeLock;
-	id<MTLBuffer> _handles;           // (handle:words:count:) the slots, the spare T# in each free one: an explicit-LOD sample reads past its
-	NSMutableIndexSet *_freeHandles;  // handle's slot (RDNA4_MTLC_LEVEL_FIRST), and an all-zero T# can stall the texture unit
+	std::vector<HandleSlab> _handles; // (handle:words:count:)
 	uint64_t _spareHandle;            // (spareHandle)
 	id<MTLBuffer> _defaultComputeTable;
 	io_service_t _service;
@@ -19077,26 +19087,39 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 	}
 }
 
-// ponytail: 32768 slots (1 MiB) for the process, its textures and samplers that were asked their gpuResourceID; a second slab if that runs out.
+// Slots for the process's textures and samplers that were asked their gpuResourceID, in slabs of 1 MiB made as they are needed: a Direct3D 12
+// game's descriptor heaps name a view each, up to a million descriptors, and with one slab the 32769th had no slot. Its handle was 0, and a
+// shader that used it read a T# at address 0, a page fault. A slot stays where it is: its address is in the app's argument buffers. A free one
+// holds the spare T#: an all-zero one, read through a handle the app kept too long, can stall the texture unit.
 - (uint64_t)handle:(uint64_t)handle words:(const uint32_t *)words count:(unsigned)count
 {
-	static const NSUInteger kHandles = 32768;
 	@synchronized(self) {
-		if (!_handles) {
-			uint32_t spare[8];
-			[self spareImage:spare];
-			_handles = [self newBufferWithLength:kHandles * 32 options:MTLResourceStorageModeShared];
-			for (NSUInteger i = 0; _handles && i < kHandles; i++)
-				memcpy((uint8_t *)cpuOf(_handles) + 32 * i, spare, 32);
-			_freeHandles = [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, kHandles)];
+		HandleSlab *slab = nullptr;
+		if (handle) {
+			slab = handleSlab(_handles, handle);
+		} else {
+			for (HandleSlab &s : _handles)
+				if (s.free.count) {
+					slab = &s;
+					break;
+				}
+			if (!slab) {
+				uint32_t spare[8];
+				[self spareImage:spare];
+				id<MTLBuffer> slots = [self newBufferWithLength:kSlabHandles * 32 options:MTLResourceStorageModeShared];
+				if (!slots)
+					return 0;
+				for (NSUInteger i = 0; i < kSlabHandles; i++)
+					memcpy((uint8_t *)cpuOf(slots) + 32 * i, spare, 32);
+				_handles.push_back({ slots, slots.gpuAddress, [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, kSlabHandles)] });
+				slab = &_handles.back();
+			}
+			const NSUInteger i = slab->free.firstIndex;
+			[slab->free removeIndex:i];
+			handle = slab->gpu + 32 * i;
 		}
-		if (!handle && _handles && _freeHandles.count) {
-			const NSUInteger i = _freeHandles.firstIndex;
-			[_freeHandles removeIndex:i];
-			handle = _handles.gpuAddress + 32 * i;
-		}
-		if (handle)
-			memcpy((uint8_t *)cpuOf(_handles) + (handle - _handles.gpuAddress), words, 4 * count);
+		if (slab)
+			memcpy((uint8_t *)cpuOf(slab->slots) + (handle - slab->gpu), words, 4 * count);
 		return handle;
 	}
 }
@@ -19108,8 +19131,11 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 	uint32_t spare[8];
 	[self spareImage:spare];
 	@synchronized(self) {
-		memcpy((uint8_t *)cpuOf(_handles) + (handle - _handles.gpuAddress), spare, 32);
-		[_freeHandles addIndex:(NSUInteger)(handle - _handles.gpuAddress) / 32];
+		HandleSlab *slab = handleSlab(_handles, handle);
+		if (!slab)
+			return;
+		memcpy((uint8_t *)cpuOf(slab->slots) + (handle - slab->gpu), spare, 32);
+		[slab->free addIndex:(NSUInteger)(handle - slab->gpu) / 32];
 	}
 }
 
@@ -20658,7 +20684,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)isPlacementHeapSupported { return NO; }
 - (uint64_t)linearTextureAlignmentBytes { return 256ull; }
 - (uint64_t)llvmVersion { return 32023ull; }
-- (NSUInteger)maxArgumentBufferSamplerCount { return 1024ull; }
+- (NSUInteger)maxArgumentBufferSamplerCount { return 4096; }   // (each has a slot of its own, handle:words:count:; Vulkan asks for 4000, a Direct3D 12 heap has 2048)
 - (uint64_t)maxColorAttachments { return 8ull; }
 - (uint64_t)maxComputeTextures { return 128ull; }
 - (uint64_t)maxComputeThreadgroupMemory { return RDNA4_MAX_LDS; }
