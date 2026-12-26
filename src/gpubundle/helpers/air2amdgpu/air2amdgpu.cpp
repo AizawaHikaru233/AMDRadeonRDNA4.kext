@@ -31,6 +31,11 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/MsgPackDocument.h"
 #include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/Passes.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/Analysis/VectorUtils.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/IRBuilder.h"
@@ -63,6 +68,7 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
+#include "llvm/Target/RegisterTargetPassConfigCallback.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
@@ -3623,6 +3629,36 @@ static bool kernelDesc(const Function &entry, const SmallVectorImpl<char> &objec
 	return found;
 }
 
+// LLVM samples through a descriptor that differs between a wave's lanes in a loop (a waterfall loop), which leaves EXEC at 0. Where a scalar
+// condition is needed on both sides of the loop, the block after it restores SCC first (s_cmp_lg_u32) and EXEC second. SIWholeQuadMode,
+// which must not cut through SCC's live range, then puts what an attribute load after the loop needs (EXEC saved, whole quads) before that
+// compare: it saves 0 and restores it later, and the rest of a fragment shader runs for no lane (what issue #131 saw). Neither
+// instruction reads what the other writes, so EXEC goes first here, right after instruction selection made the loops.
+struct ExecBeforeScc : MachineFunctionPass {
+	static char ID;
+	ExecBeforeScc() : MachineFunctionPass(ID) {}
+	bool runOnMachineFunction(MachineFunction &f) override {
+		if (f.getFunction().getCallingConv() != CallingConv::AMDGPU_PS)
+			return false;
+		const TargetInstrInfo &tii = *f.getSubtarget().getInstrInfo();
+		const TargetRegisterInfo &tri = *f.getSubtarget().getRegisterInfo();
+		bool changed = false;
+		for (MachineBasicBlock &bb : f) {
+			auto cmp = bb.begin();
+			if (cmp == bb.end() || tii.getName(cmp->getOpcode()) != "S_CMP_LG_U32")
+				continue;
+			auto mov = std::next(cmp);
+			if (mov == bb.end() || !tii.getName(mov->getOpcode()).starts_with("S_MOV_B") || !mov->getOperand(0).getReg().isPhysical() ||
+			    !StringRef(tri.getName(mov->getOperand(0).getReg())).starts_with("EXEC"))
+				continue;
+			bb.splice(cmp, &bb, mov);
+			changed = true;
+		}
+		return changed;
+	}
+};
+char ExecBeforeScc::ID;
+
 // Whether the kernel means a wave of 32: Metal's SIMD-group functions (a lane's index, a ballot, a shuffle, a reduction, a quad's broadcast)
 // and `quad_shuffle_xor` are built for one, and so is a `simdgroup.barrier` (translated to a wavefront fence: a wave of 64 would fence half
 // of what the kernel means). Plain per-thread work is not: as waves of 64 the same kernel runs twice the threads a SIMD of the same VGPRs
@@ -4259,6 +4295,10 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 		for (const Instruction &i : instructions(*entry))
 			if (auto *k = dyn_cast<IntrinsicInst>(&i); k && (k->getIntrinsicID() == Intrinsic::amdgcn_kill || k->getIntrinsicID() == Intrinsic::amdgcn_wqm_demote))
 				entry->addFnAttr("rdna4-kills");
+	// (here, not at namespace scope: LLVM's list of these callbacks is a global of its own, which may be constructed later)
+	static const RegisterTargetPassConfigCallback execFirst([](TargetMachine &, PassManagerBase &, TargetPassConfig *config) {
+		config->insertPass(&FinalizeISelID, new ExecBeforeScc);
+	});
 	// A fragment shader for the native driver, its pixels in waves of 64 as Mesa's: into a tiled target waves of 32 filled 205 Gpixel/s, these
 	// 411 (2026-12-24). With scratch in waves of 32 again: the ring's slot is a wave of 32's.
 	static const char *const psEnv = getenv("RDNA4_AIR2AMDGPU_PSWAVE64");
