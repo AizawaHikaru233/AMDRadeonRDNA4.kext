@@ -368,6 +368,7 @@ public:
 	bool coldGopArbKnown { false };
 	void takeExtraDown();
 	bool consoleMcAddress(uint64_t &mc);
+	void followConsole();   // fbPhysBase, where BAR0 was moved since the firmware lit the display
 	void logBootLink(const char *when);
 	const char *auxWhy { "" };   // why the last AUX transaction gave no reply, and the status it ended with
 	uint32_t    auxSts { 0 };

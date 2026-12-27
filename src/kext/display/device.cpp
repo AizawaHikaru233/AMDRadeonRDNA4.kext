@@ -3402,6 +3402,7 @@ bool RDNA4Device::init(IOPCIDevice *pci, IOService *ownerService) {
 		if (haveMmio) {
 			// First: every per-pipe path below keys off the pipe the GOP lit.
 			discoverPipe();
+			followConsole();
 			if (hwCursorRequested)
 				initHardwareCursor();
 			probeMemSize();
@@ -4110,6 +4111,30 @@ DpTrain::Result RDNA4Device::retrainBootLink(const char *why) {
 	      rep.status[0], rep.status[1], rep.status[2] & 1, regReadDmu(2, kDpVidStreamCntl));
 	logBootLink("after");
 	return r;
+}
+
+// The VRAM window may have moved after the firmware lit the display (Resizable BAR resized by OpenCore or Clover: the console at
+// 0x4000000000 by getConsoleInfo, BAR0 at 0x100000000, issue 201). The lit pipe knows where in VRAM its picture is: that place in BAR0
+// is the console's address then, for the modes, the spare surfaces and the compute pool alike.
+void RDNA4Device::followConsole() {
+	constexpr uint32_t kMmFbLocationBase = 0x0554;   // as consoleMcAddress
+	uint32_t off = 0;
+	IODeviceMemory *bar0 = pciDevice->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+	if (!bar0 || !pipe.valid() || !ipDiscovery.regByteOffset(IpDiscovery::HwMmhub, 0, 0, kMmFbLocationBase, off) ||
+	    !RDNA4::validRegisterRead32(rmmioSize, off))
+		return;
+	const uint64_t bar = bar0->getPhysicalAddress(), size = bar0->getLength();
+	if (fbPhysBase >= bar && fbPhysBase < bar + size)
+		return;
+	const uint64_t vram = static_cast<uint64_t>(rmmio[off / 4] & 0xffffff) << 24;
+	const uint64_t lit = regReadDmu(2, 0x060a + hubpOff()) | static_cast<uint64_t>(regReadDmu(2, 0x060b + hubpOff()) & 0xffff) << 32;
+	const bool inside = vram && lit >= vram && lit - vram < size && fbLength <= size - (lit - vram);
+	FBLOG("console: 0x%llx is not in BAR0 (0x%llx, %llu MiB); the lit pipe shows 0x%llx, VRAM at 0x%llx: %s", fbPhysBase, bar, size >> 20,
+	      lit, vram, inside ? "BAR0 moved, the address follows it" : "left as it is");
+	if (!inside)
+		return;
+	fbPhysBase = bar + (lit - vram);
+	owner->setProperty("Console,BaseAddress", fbPhysBase, 64);
 }
 
 // The console's address as the display hub counts it: the memory controller's VRAM base (the MM hub's
