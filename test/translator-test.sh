@@ -153,6 +153,31 @@ lod bound "ptr addrspace(1) %t" '!"air.texture", !"air.location_index", i32 0, i
 lod argument "ptr addrspace(2) %a" '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"A", !"air.arg_name", !"a"' \
 	'%t = load ptr addrspace(1), ptr addrspace(2) %a, align 8' 0
 
+# A fragment function without a colour that writes through a pointer it reads from an argument buffer: known to write memory (the header's last
+# word, bit 17), and not as one that never does (the record "PSFL", bit 1), or the card leaves its pixels out. The same without the store: neither.
+writes() {   # name, the store, bit 17, bit 1 of PSFL
+	cat > "$T/$1.ll" <<LL
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+define void @k(ptr addrspace(2) %a) {
+  %p = load ptr addrspace(1), ptr addrspace(2) %a, align 8
+  $2
+  ret void
+}
+!air.fragment = !{!0}
+!0 = !{ptr @k, !1, !2}
+!1 = !{}
+!2 = !{!3}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"A", !"air.arg_name", !"a"}
+LL
+	check "$1" ok
+	said=$(perl -e 'undef $/; $_ = <>; my $h = unpack("V", substr($_, 28, 4)); my $at = index($_, "PSFL");
+		print $h >> 17 & 1, " ", $at < 0 ? "none" : unpack("V", substr($_, $at + 4, 4)) >> 1 & 1' "$T/$1.out" 2> /dev/null)
+	[ "$said" = "$3 $4" ] || { echo "translator-test: FAIL: $1: writes, keeps: $said, $3 $4 expected"; fail=1; }
+}
+writes stores "store i32 7, ptr addrspace(1) %p, align 4" 1 0
+writes silent "" 0 1
+
 # A fragment function with a [[sample_id]] it does not use translates, and runs once a sample (the record "PSFL", bit 2); without one: once a pixel
 samples() {   # name, the argument, its metadata, its node, bit 2 of PSFL
 	cat > "$T/$1.ll" <<LL

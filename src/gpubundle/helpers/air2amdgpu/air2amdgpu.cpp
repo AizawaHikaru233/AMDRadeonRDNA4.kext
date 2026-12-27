@@ -5563,14 +5563,28 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			pulled.push_back(v.index);
 	if (const std::string why = lowerInterpolants(m, air, pulled); !why.empty())
 		return why;
-	// A vertex function may also write through a pointer in an argument buffer (MoltenVK's descriptor sets), which no argument tells
+	// Either may also write through a pointer or a texture in an argument buffer (MoltenVK's descriptor sets), which no argument tells
 	bool writesThroughPointer = false;
-	for (BasicBlock &bb : *air)
-		for (Instruction &i : bb) {
-			auto *store = dyn_cast<StoreInst>(&i);
+	SmallVector<Function *, 8> bodies = {air};   // (and the functions it calls, not inlined yet)
+	SmallPtrSet<Function *, 8> looked = {air};
+	while (!bodies.empty())
+		for (Instruction &i : instructions(*bodies.pop_back_val())) {
+			if (auto *store = dyn_cast<StoreInst>(&i))
+				writesThroughPointer |= store->getPointerAddressSpace() == 1;
 			auto *call = dyn_cast<CallBase>(&i);
-			writesThroughPointer |= vertex && store && store->getPointerAddressSpace() == 1;
-			if (vertex && call && call->mayWriteToMemory())
+			if (!call)
+				continue;
+			Function *callee = call->getCalledFunction();
+			if (callee && !callee->isDeclaration()) {
+				if (looked.insert(callee).second)
+					bodies.push_back(callee);
+				continue;
+			}
+			// (of AIR's functions a fragment function calls, those that write by their name: a sample need not be declared as a mere read)
+			const StringRef name = callee ? callee->getName() : StringRef();
+			if (!vertex && name.starts_with("air.") && !name.starts_with("air.atomic") && !name.starts_with("air.write_"))
+				continue;
+			if (call->mayWriteToMemory())
 				for (Value *v : call->args())
 					writesThroughPointer |= v->getType()->isPointerTy() && v->getType()->getPointerAddressSpace() == 1;
 		}
@@ -6434,7 +6448,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	                          static_cast<uint32_t>(vars.size()) | (highAttributes ? 1u << 24 : 0) | writes << 20 | (attachment > 0 ? static_cast<uint32_t>(attachment) << 28 : 0) |
 	                          (noColour ? 1u << 31 : 0) | (f->hasFnAttribute("rdna4-levels") ? 1u << 16 : 0) | (dualMember >= 0 || layerMember >= 0 ? 1u << 18 : 0) |
 	                          (viewportMember >= 0 ? 1u << 29 : 0) | (pointSizeMember >= 0 ? 1u << 30 : 0) | clipDistances << 20 | (depthMember >= 0 ? 1u << 19 : 0) |
-	                          ((vertex ? writesThroughPointer : written != 0) || writesTexture || readsFramebuffer || ordered ? 1u << 17 : 0)};
+	                          (writesThroughPointer || (!vertex && written) || writesTexture || readsFramebuffer || ordered ? 1u << 17 : 0)};
 	out.hsaco.assign(reinterpret_cast<const char *>(head), sizeof(head));
 	out.hsaco += code.str();
 	if (exportsIndices)   // bit 19 of the last word, a fragment stage's depth
@@ -6481,7 +6495,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	}
 	if (!vertex) {   // bit 0: its code is for waves of 64 pixels; 1: it never discards one, nor writes memory; 2: run for each sample; 3: exports a sample mask; 4: a stencil;
 		// 5: exports alpha to coverage's alpha to MRTZ; 6: it discards pixels, but writes no memory; 7: [[early_fragment_tests]]
-		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || f->hasFnAttribute("rdna4-writes") || maskMember >= 0;
+		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || f->hasFnAttribute("rdna4-writes") || writesThroughPointer || maskMember >= 0;
 		const bool keeps = !kills && !aside && !written && !writesTexture;
 		bool early = false;
 		for (unsigned k = 3; k < md->getNumOperands(); k++)
