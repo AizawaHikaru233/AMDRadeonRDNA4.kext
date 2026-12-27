@@ -17,6 +17,21 @@ otherwise). The newest version is on top. How versions and branches work is in `
   OpenCore or Clover, the console reported at an address outside BAR0). The driver found no place for its own memory then. It now takes
   the console's place from the display pipe that shows it. The state itself was not reproduced here: tried on the RX 9070 XT, macOS
   Tahoe 26.6.2, with a wrong console address put in on purpose (Metal, sleep and wake, two mode switches, HDCP on both monitors).
+- **A long dispatch of one app is no longer taken for another app's hang** (#202, @shaderforge). When nothing moves for 30 ms, the
+  driver looks at whose work is running on the card, and an app that waits behind it keeps waiting. The limit of 2 seconds stays. On
+  the RX 9070 XT: dispatches of up to 1.3 s beside the desktop, every result right, no queue taken off.
+- **Small gaps in the shader translator** (#203, @shaderforge): packed `rg11b10f` and `rgb9e5` values, gather offsets known only at run
+  time, constant tables with several indices, a choice between two constant samplers or between a constant and a buffer.
+  `small-functions-probe`: 0 of 13 wrong, before 13 of 13.
+- **Triangles, boxes and instances with NaN or infinite numbers no longer crash the app** while an acceleration structure is built
+  (#204, @shaderforge). `ray-not-finite-probe`: 0 of 10 wrong.
+- **Function tables of render pipelines, the cases left** (#205, @shaderforge): functions added to a pipeline later, tables of mesh and
+  object functions, `size()` and `empty()` of visible function tables, and an error where a linked function cannot be translated.
+  `render-function-table-probe`: 0 of 59 wrong.
+- **An indirect dispatch of far too many threadgroups fails with an error** instead of completing without having run (#206,
+  @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
+- #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
+  a GPU hang or a crash.
 
 ## 0.6.0 (2026-12-27)
 
