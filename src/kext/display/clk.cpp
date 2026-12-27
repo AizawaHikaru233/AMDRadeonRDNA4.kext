@@ -512,6 +512,7 @@ void RDNA4Device::smuStarted()
 	uhdClocks = raiseDisplayClocks();
 	uclkKnown = false;   // a firmware started again (after a power loss) has forgotten the hard minimum
 	memoryClockFollowDisplays();
+	hdcpBegin();
 }
 
 /*

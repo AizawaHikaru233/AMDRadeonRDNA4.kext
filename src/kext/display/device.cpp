@@ -539,6 +539,18 @@ int RDNA4Device::auxTransaction(uint8_t inst, uint8_t action, uint32_t address,
                                const uint8_t *data, uint8_t len,
                                uint8_t *reply, uint8_t replyCap,
                                uint8_t *replyBytes) {
+	if (auxLock)
+		IOLockLock(auxLock);
+	const int rc = auxTransactionLocked(inst, action, address, data, len, reply, replyCap, replyBytes);
+	if (auxLock)
+		IOLockUnlock(auxLock);
+	return rc;
+}
+
+int RDNA4Device::auxTransactionLocked(uint8_t inst, uint8_t action, uint32_t address,
+                                      const uint8_t *data, uint8_t len,
+                                      uint8_t *reply, uint8_t replyCap,
+                                      uint8_t *replyBytes) {
 	if (replyBytes) *replyBytes = 0;
 	auxWhy = "no register access";
 	auxSts = 0;
@@ -824,6 +836,151 @@ static void shmZero(volatile uint8_t *shm) {
 		shm32(shm, i) = 0;
 }
 
+// By AUX index, the lit DisplayPort pipe's OTG, or kNone.
+void RDNA4Device::hdcpLit(uint8_t (&otgOf)[8]) const {
+	memset(otgOf, Pipe::kNone, sizeof(otgOf));
+	for (const ExtraPipe &e : extra)
+		if (e.lit && e.on && e.edidLen && !e.hdmi && e.aux < 8)
+			otgOf[e.aux] = e.pipe;
+	if (sinkAuxValid && sinkAuxInst < 8 && pipe.valid())
+		otgOf[sinkAuxInst] = pipe.otg;
+}
+
+// Applications loaded anew (a wake) know none of the displays and sessions of before.
+void RDNA4Device::hdcpForget() {
+	if (hdcpLoadsSeen == compute->hdcpLoads)
+		return;
+	hdcpLoadsSeen = compute->hdcpLoads;
+	bzero(hdcpInDtm, sizeof(hdcpInDtm));
+	bzero(hdcp1Session, sizeof(hdcp1Session));
+	bzero(hdcp2Session, sizeof(hdcp2Session));
+}
+
+// `ms` in a handshake; false once a link is about to go down (HdcpHold): the handshake gives up.
+bool RDNA4Device::hdcpSleep(uint32_t ms) {
+	for (uint32_t t = 0; t < ms && !hdcpHeld; t += 10)
+		IOSleep(ms - t < 10 ? ms - t : 10);
+	return !hdcpHeld;
+}
+
+// Whether the open session still encrypts and its monitor has nothing to say against it (amdgpu's link maintenance):
+// Bstatus (0x68029) LINK_FAILURE [2] and REAUTH_REQ [3], RxStatus (0x69493) REAUTH_REQ [3] and LINK_FAILED [4].
+bool RDNA4Device::hdcpLinkGood(uint8_t aux) {
+	const bool v2 = hdcp2Session[aux] != 0;
+	uint8_t st = 0;
+	if (!dpcdRead(aux, v2 ? 0x69493 : 0x68029, &st, 1) || (st & (v2 ? 0x18 : 0x0c))) {
+		FBLOG("hdcp: AUX%u: the monitor asks for a new session (status 0x%02x)", aux, st);
+		return false;
+	}
+	const int level = hdcpLevel(aux);
+	if (level <= 0)
+		FBLOG("hdcp: AUX%u: the link is no longer encrypted (level %d)", aux, level);
+	return level > 0;
+}
+
+// A lit display's link: its session checked, or a new one started, HDCP 2.2 first and 1.4 if that failed three times.
+// After kHdcpTries it is left alone until its link comes up again (hdcpRestart).
+void RDNA4Device::hdcpFollow(uint8_t aux) {
+	if (hdcp1Session[aux] || hdcp2Session[aux]) {
+		if (hdcpLinkGood(aux)) {
+			if (++hdcpGood[aux] >= 30) {   // a minute without trouble: what went before no longer counts
+				hdcpGood[aux] = 0;
+				hdcpTried[aux] = 0;
+			}
+			return;
+		}
+		hdcpStop(aux);
+	}
+	hdcpGood[aux] = 0;
+	if (hdcpTried[aux] >= kHdcpTries)
+		return;
+	if (hdcpWait[aux]) {
+		hdcpWait[aux]--;
+		return;
+	}
+	uint8_t bcaps = 0, rxcaps[3] {};
+	const bool read = dpcdRead(aux, 0x68028, &bcaps, 1);
+	const bool v2 = hdcpTried[aux] < 3 && dpcdRead(aux, 0x6921d, rxcaps, sizeof(rxcaps)) && rxcaps[0] == 2 &&
+	                (rxcaps[2] & 3) == 2;
+	if (read && !v2 && (bcaps & 3) != 1) {   // Bcaps HDCP_CAPABLE [0], REPEATER [1]
+		FBLOG("hdcp: AUX%u: the monitor has no HDCP, or is a repeater (Bcaps 0x%02x): not encrypted", aux, bcaps);
+		hdcpTried[aux] = kHdcpTries;
+		return;
+	}
+	const int level = v2 ? hdcp2Start(aux) : hdcp1Start(aux);
+	if (level > 0) {
+		hdcpTried[aux]++;   // (also a success: a session that keeps ending within a minute runs out of attempts)
+		return;
+	}
+	hdcpStop(aux);
+	if (hdcpHeld)   // given up for a link that goes down: no failure
+		return;
+	if (++hdcpTried[aux] == kHdcpTries)
+		FBLOG("hdcp: AUX%u: no session after %u attempts (step %d): not encrypted", aux, kHdcpTries, level);
+}
+
+// Every 2 s, HDCP's interval for the link check: each lit display (rdna4-hdcp=1, the default; 2 leaves it to
+// debug.rdna4_hdcp).
+void RDNA4Device::hdcpTick(thread_call_param_t self, thread_call_param_t) {
+	auto *dev = static_cast<RDNA4Device *>(self);
+	if (dev->compute && dev->compute->hdcpReady() && !dev->coldStartPending) {
+		uint32_t on = 0;
+		if (!Trial::bootArg("rdna4-hdcp", on) || on != 1)
+			return;
+		IOLockLock(dev->hdcpLock);
+		dev->hdcpForget();
+		uint8_t otgOf[8];
+		dev->hdcpLit(otgOf);
+		for (uint8_t a = 0; a < 8 && !dev->hdcpHeld; a++) {
+			// ponytail: not on DP 2.1's 128b/132b links, whose encoder DTM would have to be told about
+			const bool dark = a == dev->bootAux() && (!dev->displayPowerOn || dev->uhbrLit);
+			if (otgOf[a] != Pipe::kNone && !dark)
+				dev->hdcpFollow(a);
+		}
+		IOLockUnlock(dev->hdcpLock);
+	}
+	uint64_t deadline = 0;
+	clock_interval_to_deadline(2, kSecondScale, &deadline);
+	thread_call_enter_delayed(dev->hdcpCall, deadline);
+}
+
+void RDNA4Device::hdcpBegin() {
+	if (hdcpLock && !hdcpCall && (hdcpCall = thread_call_allocate(hdcpTick, this)))   // (never freed: once a boot)
+		thread_call_enter(hdcpCall);
+}
+
+void RDNA4Device::hdcpRestart(uint8_t aux) {
+	if (!hdcpLock || aux >= 8)
+		return;
+	OSIncrementAtomic(&hdcpHeld);   // a handshake under way gives the lock up
+	IOLockLock(hdcpLock);
+	hdcpStop(aux);
+	hdcpTried[aux] = 0;
+	hdcpWait[aux] = 1;
+	IOLockUnlock(hdcpLock);
+	OSDecrementAtomic(&hdcpHeld);
+}
+
+// debug.rdna4_hdcp, see there. After it hdcpTick watches a session started by hand like its own, and leaves a display whose
+// session was ended alone until its link comes up again.
+int RDNA4Device::hdcpCommand(int what) {
+	if (!hdcpLock)
+		return -1;
+	const uint8_t aux = static_cast<uint8_t>(what < 0 ? -1 - what : what & 7);
+	int result = 0;
+	IOLockLock(hdcpLock);
+	if (what >= 16) {
+		result = hdcpLevel(aux);
+	} else {
+		hdcpStop(aux);
+		hdcpTried[aux] = kHdcpTries;
+		if (what >= 0)
+			result = what >= 8 ? hdcp2Start(aux) : hdcp1Start(aux);
+	}
+	IOLockUnlock(hdcpLock);
+	return result;
+}
+
 // HDCP 1.4 on a DisplayPort display (docs/hdcp-plan.md, milestone 3), amdgpu's hdcp1_execution.c for a single-stream
 // sink that is not a repeater: DTM learns which pipe drives the display, the HDCP application makes An and Aksv, the
 // sink answers with Bksv and R0', the application checks R0' and starts encryption on the DIG. The keys stay in the
@@ -834,19 +991,9 @@ static void shmZero(volatile uint8_t *shm) {
 int RDNA4Device::hdcpAddDisplay(uint8_t aux, uint8_t &dig, uint8_t &link) {
 	if (!compute)
 		return -1;
-	if (hdcpLoadsSeen != compute->hdcpLoads) {
-		hdcpLoadsSeen = compute->hdcpLoads;
-		bzero(hdcpInDtm, sizeof(hdcpInDtm));
-		bzero(hdcp1Session, sizeof(hdcp1Session));
-		bzero(hdcp2Session, sizeof(hdcp2Session));
-	}
-	uint8_t otgOf[8];   // by AUX index: the lit DisplayPort pipe's OTG
-	memset(otgOf, Pipe::kNone, sizeof(otgOf));
-	for (const ExtraPipe &e : extra)
-		if (e.lit && e.on && e.edidLen && !e.hdmi && e.aux < 8)
-			otgOf[e.aux] = e.pipe;
-	if (sinkAuxValid && sinkAuxInst < 8 && pipe.valid())
-		otgOf[sinkAuxInst] = pipe.otg;
+	hdcpForget();
+	uint8_t otgOf[8];
+	hdcpLit(otgOf);
 
 	// Displays that went dark leave first, so that their OTG or DIG is free for one that uses it now
 	for (uint8_t a = 0; a < 8; a++)
@@ -961,9 +1108,8 @@ int RDNA4Device::hdcp1Start(uint8_t aux) {
 	// wait_for_r0_prime_dp: R0' (0x68005) no sooner than 100 ms after Aksv (amdgpu's watchdog; the HDCP 1.4 rule), then
 	// Bstatus (0x68029) bit 1, R0' available.
 	uint8_t bstatus = 0;
-	IOSleep(100);
-	for (uint32_t ms = 0; ms < 500; ms += 10) {
-		IOSleep(10);
+	(void)hdcpSleep(100);
+	for (uint32_t ms = 0; ms < 500 && hdcpSleep(10); ms += 10) {
 		if (dpcdRead(aux, 0x68029, &bstatus, 1) && (bstatus & 2))
 			break;
 	}
@@ -982,9 +1128,6 @@ int RDNA4Device::hdcp1Start(uint8_t aux) {
 	const bool ran = compute->hdcpRun(false, kH1FirstPart, st);
 	const uint32_t auth = shm32(ta, kH1OutAuth);
 	engine("after FIRST_PART");
-	FBLOG("hdcp: AUX%u: An %02x%02x%02x%02x%02x%02x%02x%02x Aksv %02x%02x%02x%02x%02x Ainfo %02x Bksv %02x%02x%02x%02x%02x "
-	      "Bcaps %02x R0' %02x%02x", aux, an[7], an[6], an[5], an[4], an[3], an[2], an[1], an[0], aksv[4], aksv[3],
-	      aksv[2], aksv[1], aksv[0], ainfo, bksv[4], bksv[3], bksv[2], bksv[1], bksv[0], bcaps, r0p[1], r0p[0]);
 	if (!ran || st || auth != kH1Authenticated) {
 		FBLOG("hdcp: AUX%u: first part of authentication: status 0x%x, authentication %u (%s)", aux, st, auth,
 		      auth == kH1FirstPartComplete ? "a repeater: not handled" : auth == kH1Revoked ? "Bksv revoked" : "failed");
@@ -1056,7 +1199,8 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 		for (uint32_t t = 0; t < ms; t += 10) {
 			if (dpcdRead(aux, 0x69493, &rxstatus, 1) && (rxstatus & bit))
 				return true;
-			IOSleep(10);
+			if (!hdcpSleep(10))
+				break;
 		}
 		return false;
 	};
@@ -1066,8 +1210,9 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 		FBLOG("hdcp: AUX%u: AKE_Init not sent (status 0x%x)", aux, st);
 		return -22;
 	}
-	IOSleep(100);
-	static uint8_t cert[kH2CertSize];   // (the sysctl runs one at a time)
+	if (!hdcpSleep(100))
+		return -40;
+	static uint8_t cert[kH2CertSize];   // (one handshake at a time: hdcpLock)
 	cert[0] = H2AkeSendCert;
 	if (!dpcdRead(aux, 0x6900b, cert + 1, kH2CertSize - 1)) {
 		FBLOG("hdcp: AUX%u: AKE_Send_Cert not read", aux);
@@ -1101,7 +1246,7 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 	// The locality check, L' read 16 ms after LC_Init (DisplayPort has no status bit for it); a few tries.
 	uint8_t lPrime[kH2LPrimeSize] { H2LcSendLPrime };
 	uint32_t lc = 0;
-	for (; lc < 8; lc++) {
+	for (; lc < 8 && !hdcpHeld; lc++) {
 		if (!exchange({}, {}, H2LcInit, 0) || !dpcdWrite(aux, 0x692f0, tx(1), 8))
 			continue;
 		IOSleep(16);
@@ -1109,6 +1254,8 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 		    exchange({ H2LcSendLPrime, lPrime, kH2LPrimeSize }, {}, 0, 0) && !shm32(ta, kH2OutMsg1))
 			break;
 	}
+	if (hdcpHeld)
+		return -40;
 	if (lc == 8) {
 		FBLOG("hdcp: AUX%u: locality check failed 8 times (status 0x%x, message %u)", aux, st, shm32(ta, kH2OutMsg1));
 		return -28;
@@ -1120,7 +1267,8 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 		FBLOG("hdcp: AUX%u: SKE_Send_Eks not sent (status 0x%x)", aux, st);
 		return -29;
 	}
-	IOSleep(210);
+	if (!hdcpSleep(210))
+		return -40;
 	shmZero(ta);
 	shm32(ta, kIn) = session;
 	if (!compute->hdcpRun(false, kH2SetEncryption, st) || st) {
@@ -1131,8 +1279,8 @@ int RDNA4Device::hdcp2Start(uint8_t aux) {
 	int level = -31;
 	uint32_t ms = 0;
 	for (; ms <= 3000 && level <= 0; ms += 100) {
-		if (ms)
-			IOSleep(100);
+		if (ms && !hdcpSleep(100))
+			return -40;
 		level = hdcpLevel(aux);
 	}
 	(void)dpcdRead(aux, 0x69493, &rxstatus, 1);
@@ -1162,8 +1310,11 @@ int RDNA4Device::hdcpLevel(uint8_t aux) {
 // kept the others from encrypting (hdcpAddDisplay).
 void RDNA4Device::hdcpStop(uint8_t aux) {
 	using namespace HdcpTa;
+	if (!compute)
+		return;
+	hdcpForget();
 	uint32_t &h1 = hdcp1Session[aux & 7], &h2 = hdcp2Session[aux & 7];
-	if (!compute || (!h1 && !h2))
+	if (!h1 && !h2)
 		return;
 	volatile uint8_t *ta = compute->hdcpShm(false);
 	shmZero(ta);
@@ -2436,6 +2587,7 @@ void RDNA4Device::switchDisplayPower(bool on) {
 		displayPowerNote(on, "request", "ignored: no discovery/MMIO");
 		return;
 	}
+	HdcpHold hdcp(*this, bootAux());
 
 	// HDMI/DVI boot pipe, with the mode-set engine asked for (rdna4-modeset=1):
 	// the link goes down, so the monitor loses the signal and sleeps, and the
@@ -2733,14 +2885,7 @@ int hdcpSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
 		return err;
 	if (!gSleepTestDev || value < -8 || value > 23)
 		return EINVAL;
-	if (value >= 16)
-		gHdcpLast = gSleepTestDev->hdcpLevel(static_cast<uint8_t>(value - 16));
-	else if (value >= 8)
-		gHdcpLast = gSleepTestDev->hdcp2Start(static_cast<uint8_t>(value - 8));
-	else if (value >= 0)
-		gHdcpLast = gSleepTestDev->hdcp1Start(static_cast<uint8_t>(value));
-	else
-		gSleepTestDev->hdcpStop(static_cast<uint8_t>(-1 - value));
+	gHdcpLast = gSleepTestDev->hdcpCommand(value);
 	return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, rdna4_hdcp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, hdcpSysctl, "I",
@@ -3163,6 +3308,10 @@ bool RDNA4Device::init(IOPCIDevice *pci, IOService *ownerService) {
 		extraLock = IORecursiveLockAlloc();
 	if (!memoryLock)
 		memoryLock = IOLockAlloc();
+	if (!auxLock)
+		auxLock = IOLockAlloc();
+	if (!hdcpLock)
+		hdcpLock = IOLockAlloc();
 
 	uint32_t nosleep = 0;
 	if (PE_parse_boot_argn("rdna4-nosleep", &nosleep, sizeof(nosleep)) && nosleep != 0) {
@@ -3327,6 +3476,14 @@ RDNA4Device::~RDNA4Device() {
 	OSSafeReleaseNULL(dpAperture);
 	OSSafeReleaseNULL(dpVram);
 	freeHardwareCursor();
+	if (hdcpLock) {
+		IOLockFree(hdcpLock);
+		hdcpLock = nullptr;
+	}
+	if (auxLock) {
+		IOLockFree(auxLock);
+		auxLock = nullptr;
+	}
 	if (cursorTrailLock) {
 		IOLockFree(cursorTrailLock);
 		cursorTrailLock = nullptr;
@@ -3923,6 +4080,7 @@ DpTrain::Result RDNA4Device::retrainBootLink(const char *why) {
 		FBLOG("dptrain: %s: not retrained: the firmware's link is not known", why);
 		return DpTrain::Result::BadLink;
 	}
+	HdcpHold hdcp(*this, bootAux());
 	// The stream stops feeding the link while it is down, as for display
 	// sleep, and the transmitter goes off before it is brought up again.
 	const uint32_t kDpVidStreamCntl = 0x2122 + digOff();
@@ -4920,6 +5078,7 @@ bool RDNA4Device::dpPlaneReady() {
 
 // Every mode set reprograms the HUBP (and clears the angle), so the turn is re-applied around it.
 IOReturn RDNA4Device::applyMode(const Modes::Mode &m) {
+	HdcpHold hdcp(*this, bootAux());
 	const IOReturn ret = applyModeRaw(m);
 
 	if (ret == kIOReturnSuccess)
@@ -6225,6 +6384,7 @@ bool RDNA4Device::readSecondEdid(uint8_t hpd) {
 
 // One part of the generated table for the timing the pipe runs now.
 bool RDNA4Device::runSecondPipePart(Pipe2::Part part, size_t *steps) {
+	HdcpHold hdcp(*this, Pipe2::config().dp ? xp().aux : Pipe::kNone);
 	if (part == Pipe2::Part::Wake) {   // (as setDisplayPower's)
 		xp().stream = true;
 		memoryClockFollowDisplays();

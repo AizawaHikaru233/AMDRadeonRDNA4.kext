@@ -403,7 +403,7 @@ WindowServer와 Metal이다. 그대신 카드에서 Apple의 준가상 GPU를 �
 | `rdna4-hdr=0` | HDR 방식 없음. |
 | `rdna4-audio=0` | DisplayPort를 통한 음향 없음(카드의 음향기능은 macOS에 맡긴다). |
 | `rdna4-gfxoff=0` | 놀고있을 때 그라픽블로크의 전원을 내리지 않는다(GFXOFF, 화면이 정지해있을 때 약 3 W 적게). |
-| `rdna4-hdcp=0` | 카드의 HDCP 고정프로그람을 적재하지 않는다. 따라서 `debug.rdna4_hdcp`로 DisplayPort련결을 암호화할수 없다. |
+| `rdna4-hdcp=0` | HDCP를 쓰지 않는다. DisplayPort현시장치와의 련결은 암호화되지 않는다. |
 | `rdna4-nosleep=1` | 현시장치휴면이 아무것도 하지 않는다(화면이 켜진채로 있다). |
 | `rdna4-rot180=1` | 거꾸로 설치된 판넬을 위하여 기동현시장치의 주사출력을 180도 돌려 읽고(HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) 하드웨어유표도 그에 맞추어 반사한다(기정으로 꺼짐; `sysctl debug.rdna4_rot180=0/1`로 실행중에 절환한다). |
 | `rdna4-noedid=1` | EDID를 읽지 않는다(DDC에서 이상하게 동작하는 모니터를 위하여). |
@@ -636,9 +636,9 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
   `rdna4-headvbl=1`이 도움이 되였다.
 - 열쇠프레임들사이에서 크기가 바뀌는 VP9 또는 AV1 흐름(참조확대축소)은 복호화되지 않으며 AV1 super-resolution도
   마찬가지이다. 열쇠프레임에서의 크기변경은 따라간다.
-- HDCP: 보호된 내용(Apple TV 응용프로그람의 구입 및 대여물, Safari의 DRM 흐름)은 재생되지 않는다. 카드의 HDCP 고정프로그람은 기동할 때 적재되지만(`rdna4-hdcp=0`으로 끈다), 련결은
-  `debug.rdna4_hdcp`가 DisplayPort에서 HDCP 1.4 또는 2.2 초기교환(handshake)을 실행한 다음에야 암호화된다([docs/hdcp-plan.md](../hdcp-plan.md)). 어쨌든
-  FairPlay가 구동프로그람 자체의 비데오복호화를 받아들일 가능성은 적다(issue #109).
+- HDCP: 보호된 내용(Apple TV 응용프로그람의 구입 및 대여물, Safari의 DRM 흐름)은 재생되지 않는다. DisplayPort현시장치와의 련결은 현시장치가 지원하면 HDCP 2.2 또는 1.4로
+  암호화된다(`rdna4-hdcp=0`으로 끈다, [docs/hdcp-plan.md](../hdcp-plan.md)). HDMI에는 HDCP가 없다. 어쨌든 FairPlay가 구동프로그람 자체의 비데오복호화를 받아들일 가능성은
+  적다(issue #109).
 
 ### 기계와 카드
 

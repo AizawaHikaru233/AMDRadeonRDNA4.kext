@@ -289,7 +289,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-hdr=0` | HDR 모드를 쓰지 않는다. |
 | `rdna4-audio=0` | DisplayPort 오디오를 쓰지 않는다(카드의 오디오 기능은 macOS에 맡긴다). |
 | `rdna4-gfxoff=0` | 유휴 시 그래픽 블록의 전원을 끄지 않는다(GFXOFF, 화면이 정지해 있는 동안 약 3 W 절감). |
-| `rdna4-hdcp=0` | 카드의 HDCP 펌웨어를 로드하지 않는다. 따라서 `debug.rdna4_hdcp`로 DisplayPort 링크를 암호화할 수 없다. |
+| `rdna4-hdcp=0` | HDCP를 쓰지 않는다. DisplayPort 모니터와의 링크는 암호화되지 않는다. |
 | `rdna4-nosleep=1` | 디스플레이 잠자기가 아무것도 하지 않는다(화면이 켜진 채로 있다). |
 | `rdna4-rot180=1` | 거꾸로 장착된 패널을 위해 부트 디스플레이의 스캔아웃을 180도 돌려 읽고(HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) 하드웨어 커서도 함께 뒤집는다(기본값은 꺼짐; `sysctl debug.rdna4_rot180=0/1`로 실행 중에 전환). |
 | `rdna4-noedid=1` | EDID를 읽지 않는다(DDC에서 오동작하는 모니터용). |
@@ -478,7 +478,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Chromium과 Electron 창에 이전 화면의 64픽셀 블록이 가끔 나타난다(issue #114).
 - 브라우저의 비디오에서 프레임이 누락될 수 있으며, 디스플레이가 하나일 때 확인되었다(issue #112). 보고자에게는 `rdna4-headvbl=1`이 도움이 되었다.
 - 키 프레임 사이에서 크기가 바뀌는 VP9나 AV1 스트림(참조 스케일링)은 디코딩되지 않으며, AV1 super-resolution도 마찬가지다. 키 프레임에서의 크기 변경은 따라간다.
-- HDCP: 보호된 콘텐츠(Apple TV 앱의 구매 및 대여 콘텐츠, Safari의 DRM 스트림)는 재생되지 않는다. 카드의 HDCP 펌웨어는 시작할 때 로드되지만(`rdna4-hdcp=0`으로 끈다), 링크는 `debug.rdna4_hdcp`가 DisplayPort에서 HDCP 1.4 또는 2.2 핸드셰이크를 실행한 뒤에만 암호화된다([docs/hdcp-plan.md](../hdcp-plan.md)). 어차피 FairPlay가 드라이버 자체의 비디오 디코딩을 받아들일 가능성은 낮다(issue #109).
+- HDCP: 보호된 콘텐츠(Apple TV 앱의 구매 및 대여 콘텐츠, Safari의 DRM 스트림)는 재생되지 않는다. DisplayPort 모니터와의 링크는 모니터가 지원하면 HDCP 2.2 또는 1.4로 암호화된다(`rdna4-hdcp=0`으로 끈다, [docs/hdcp-plan.md](../hdcp-plan.md)). HDMI에는 HDCP가 없다. 어차피 FairPlay가 드라이버 자체의 비디오 디코딩을 받아들일 가능성은 낮다(issue #109).
 
 ### 머신과 카드
 

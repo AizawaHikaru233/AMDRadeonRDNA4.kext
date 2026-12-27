@@ -432,7 +432,7 @@ zmieniają (`=0` wyłącza każdą domyślnie włączoną funkcję).
 | `rdna4-hdr=0` | Brak trybów HDR. |
 | `rdna4-audio=0` | Brak dźwięku przez DisplayPort (funkcja audio karty pozostawiona macOS). |
 | `rdna4-gfxoff=0` | Blok graficzny nie jest wyłączany w spoczynku (GFXOFF, około 3 W mniej przy nieruchomym obrazie). |
-| `rdna4-hdcp=0` | Firmware HDCP karty nie jest ładowany, więc `debug.rdna4_hdcp` nie może zaszyfrować łącza DisplayPort. |
+| `rdna4-hdcp=0` | Bez HDCP: łącze z monitorami DisplayPort nie jest szyfrowane. |
 | `rdna4-nosleep=1` | Uśpienie wyświetlacza nic nie robi (ekran pozostaje włączony). |
 | `rdna4-rot180=1` | Odczytywanie scanoutu wyświetlacza rozruchowego obróconego o 180 stopni (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) i odpowiednie odbicie kursora sprzętowego, dla panelu zamontowanego do góry nogami (domyślnie wyłączone; `sysctl debug.rdna4_rot180=0/1` przełącza to w trakcie działania). |
 | `rdna4-noedid=1` | Bez odczytu EDID (dla monitora, który źle się zachowuje na DDC). |
@@ -679,10 +679,10 @@ Programy to `test/metal-bench.m`, `test/ray-bench.m` i `test/mlx-matmul.cpp`.
   pomogło `rdna4-headvbl=1`.
 - Strumień VP9 lub AV1, który zmienia rozmiar między klatkami kluczowymi (skalowanie klatek referencyjnych), nie jest
   dekodowany, podobnie jak super-resolution w AV1. Zmiana rozmiaru na klatce kluczowej jest obsługiwana.
-- HDCP: chronione treści (zakupy i wypożyczenia w aplikacji Apple TV, strumienie z DRM w Safari) nie są odtwarzane. Firmware HDCP
-  karty jest ładowany przy starcie (`rdna4-hdcp=0` to wyłącza), ale łącze jest szyfrowane dopiero wtedy, gdy `debug.rdna4_hdcp`
-  przeprowadzi uzgadnianie HDCP 1.4 lub 2.2 przez DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). FairPlay i tak raczej nie
-  zaakceptuje własnego dekodowania wideo sterownika (zgłoszenie #109).
+- HDCP: chronione treści (zakupy i wypożyczenia w aplikacji Apple TV, strumienie z DRM w Safari) nie są odtwarzane. Łącze z
+  monitorem DisplayPort jest szyfrowane przez HDCP 2.2 lub 1.4, jeśli monitor to obsługuje (`rdna4-hdcp=0` to wyłącza;
+  [docs/hdcp-plan.md](../hdcp-plan.md)); przez HDMI nie ma HDCP. FairPlay i tak raczej nie zaakceptuje własnego dekodowania wideo
+  sterownika (zgłoszenie #109).
 
 ### Komputery i karty
 

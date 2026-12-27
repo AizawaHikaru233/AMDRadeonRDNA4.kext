@@ -417,7 +417,7 @@ padrão).
 | `rdna4-hdr=0` | Sem modos HDR. |
 | `rdna4-audio=0` | Sem áudio via DisplayPort (a função de áudio da placa fica com o macOS). |
 | `rdna4-gfxoff=0` | O bloco gráfico não é desligado quando ocioso (GFXOFF, cerca de 3 W a menos enquanto a tela está parada). |
-| `rdna4-hdcp=0` | O firmware HDCP da placa não é carregado, então `debug.rdna4_hdcp` não pode criptografar um link DisplayPort. |
+| `rdna4-hdcp=0` | Sem HDCP: o link com os monitores DisplayPort não é criptografado. |
 | `rdna4-nosleep=1` | O repouso da tela não faz nada (a tela continua ligada). |
 | `rdna4-rot180=1` | Lê o scanout da tela de inicialização girado 180 graus (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) e espelha o cursor por hardware junto, para um painel montado invertido (desativado por padrão; `sysctl debug.rdna4_rot180=0/1` alterna em tempo real). |
 | `rdna4-noedid=1` | Sem leitura de EDID (para um monitor que se comporta mal no DDC). |
@@ -659,10 +659,10 @@ Os programas são `test/metal-bench.m`, `test/ray-bench.m` e `test/mlx-matmul.cp
 - O vídeo em navegadores pode perder quadros, visto com uma única tela (issue #112); `rdna4-headvbl=1` ajudou quem relatou o problema.
 - Um stream VP9 ou AV1 que muda de tamanho entre quadros-chave (escalonamento de referência) não é decodificado, nem a super-resolução
   do AV1. Uma mudança de tamanho num quadro-chave é acompanhada.
-- HDCP: conteúdo protegido (compras e aluguéis no app Apple TV, streams com DRM no Safari) não é reproduzido. O firmware HDCP da
-  placa é carregado na inicialização (`rdna4-hdcp=0` desativa isso), mas o link só é criptografado depois que `debug.rdna4_hdcp`
-  executa o handshake HDCP 1.4 ou 2.2 via DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). De qualquer forma, é improvável que
-  o FairPlay aceite a decodificação de vídeo própria do driver (issue #109).
+- HDCP: conteúdo protegido (compras e aluguéis no app Apple TV, streams com DRM no Safari) não é reproduzido. O link com um
+  monitor DisplayPort é criptografado com HDCP 2.2 ou 1.4 se o monitor for compatível (`rdna4-hdcp=0` desativa isso;
+  [docs/hdcp-plan.md](../hdcp-plan.md)); via HDMI não há HDCP. De qualquer forma, é improvável que o FairPlay aceite a
+  decodificação de vídeo própria do driver (issue #109).
 
 ### Máquinas e placas
 

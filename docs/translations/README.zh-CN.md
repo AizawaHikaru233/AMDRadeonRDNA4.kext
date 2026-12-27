@@ -288,7 +288,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-hdr=0` | 不提供 HDR 模式。 |
 | `rdna4-audio=0` | 不启用 DisplayPort 音频（显卡的音频功能交给 macOS）。 |
 | `rdna4-gfxoff=0` | 图形模块空闲时不断电（GFXOFF，画面静止时约省 3 W）。 |
-| `rdna4-hdcp=0` | 不加载显卡的 HDCP 固件，因此 `debug.rdna4_hdcp` 无法加密 DisplayPort 链路。 |
+| `rdna4-hdcp=0` | 不使用 HDCP：与 DisplayPort 显示器之间的链路不加密。 |
 | `rdna4-nosleep=1` | 显示器睡眠不起作用（屏幕保持开启）。 |
 | `rdna4-rot180=1` | 将启动显示器的扫描输出旋转 180 度读取（HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`），并相应镜像硬件光标，适用于倒装的面板（默认关闭；`sysctl debug.rdna4_rot180=0/1` 可实时切换）。 |
 | `rdna4-noedid=1` | 不读取 EDID（适用于在 DDC 上行为异常的显示器）。 |
@@ -478,7 +478,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Chromium 和 Electron 窗口有时会出现 64 像素的方块，显示较早的画面（issue #114）。
 - 浏览器中的视频可能丢帧，见于只接一台显示器的情况（issue #112）；`rdna4-headvbl=1` 对报告者有所帮助。
 - 在关键帧之间改变尺寸的 VP9 或 AV1 码流（参考帧缩放）无法解码，AV1 super-resolution 也无法解码。在关键帧处改变尺寸则已支持。
-- HDCP：受保护内容（Apple TV 应用中购买和租借的内容、Safari 中的 DRM 流）无法播放。显卡的 HDCP 固件在启动时加载（`rdna4-hdcp=0` 关闭此功能），但只有在 `debug.rdna4_hdcp` 通过 DisplayPort 执行 HDCP 1.4 或 2.2 握手之后，链路才会被加密（[docs/hdcp-plan.md](../hdcp-plan.md)）。而且无论如何 FairPlay 都不太可能接受驱动自己的视频解码（issue #109）。
+- HDCP：受保护内容（Apple TV 应用中购买和租借的内容、Safari 中的 DRM 流）无法播放。与 DisplayPort 显示器之间的链路，只要显示器支持，就会用 HDCP 2.2 或 1.4 加密（`rdna4-hdcp=0` 关闭此功能；[docs/hdcp-plan.md](../hdcp-plan.md)）；HDMI 上没有 HDCP。而且无论如何 FairPlay 都不太可能接受驱动自己的视频解码（issue #109）。
 
 ### 机器与显卡
 

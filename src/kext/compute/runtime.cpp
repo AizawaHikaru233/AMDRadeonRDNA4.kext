@@ -5515,6 +5515,11 @@ void RDNA4Compute::powerWillSleep() {
 	rtReady = false;
 	__atomic_store_n(&powerSleeping, true, __ATOMIC_RELEASE);
 	__atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
+	if (pspLock)   // HDCP's applications go with the card's power: no command to them after this
+		IOLockLock(pspLock);
+	hdcpUp = false;
+	if (pspLock)
+		IOLockUnlock(pspLock);
 	if (mesUp)
 		mesHaltLocked("system sleep");
 	mesRan = false;                 // (the wake loads MES's firmware again and resets its queues)

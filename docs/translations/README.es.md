@@ -420,7 +420,7 @@ opción predeterminada).
 | `rdna4-hdr=0` | Sin modos HDR. |
 | `rdna4-audio=0` | Sin audio por DisplayPort (la función de audio de la tarjeta se deja a macOS). |
 | `rdna4-gfxoff=0` | El bloque gráfico no se apaga en reposo (GFXOFF, unos 3 W menos mientras la imagen está quieta). |
-| `rdna4-hdcp=0` | No se carga el firmware HDCP de la tarjeta, así que `debug.rdna4_hdcp` no puede cifrar un enlace DisplayPort. |
+| `rdna4-hdcp=0` | Sin HDCP: el enlace con los monitores DisplayPort no se cifra. |
 | `rdna4-nosleep=1` | El reposo de la pantalla no hace nada (la pantalla sigue encendida). |
 | `rdna4-rot180=1` | Leer la imagen de la pantalla de arranque girada 180 grados (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) y reflejar con ella el cursor por hardware, para un panel montado al revés (desactivado de forma predeterminada; `sysctl debug.rdna4_rot180=0/1` lo cambia en vivo). |
 | `rdna4-noedid=1` | Sin lectura del EDID (para un monitor que se comporta mal por DDC). |
@@ -664,10 +664,10 @@ Los programas son `test/metal-bench.m`, `test/ray-bench.m` y `test/mlx-matmul.cp
 - El video en los navegadores puede perder fotogramas, visto con una sola pantalla (issue #112); `rdna4-headvbl=1` ayudó a quien lo informó.
 - Un flujo VP9 o AV1 que cambia de tamaño entre fotogramas clave (escalado de referencias) no se decodifica, ni tampoco la superresolución
   de AV1. Un cambio de tamaño en un fotograma clave sí se sigue.
-- HDCP: el contenido protegido (compras y alquileres de la app Apple TV, streams con DRM en Safari) no se reproduce. El firmware
-  HDCP de la tarjeta se carga al arrancar (`rdna4-hdcp=0` lo desactiva), pero el enlace solo se cifra cuando `debug.rdna4_hdcp` ha
-  ejecutado el protocolo de enlace HDCP 1.4 o 2.2 por DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). De todos modos es poco
-  probable que FairPlay acepte la decodificación de video propia del controlador (issue #109).
+- HDCP: el contenido protegido (compras y alquileres de la app Apple TV, streams con DRM en Safari) no se reproduce. El enlace con
+  un monitor DisplayPort se cifra con HDCP 2.2 o 1.4 si el monitor lo admite (`rdna4-hdcp=0` lo desactiva;
+  [docs/hdcp-plan.md](../hdcp-plan.md)); por HDMI no hay HDCP. De todos modos es poco probable que FairPlay acepte la
+  decodificación de video propia del controlador (issue #109).
 
 ### Equipos y tarjetas
 

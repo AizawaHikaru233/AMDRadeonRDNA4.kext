@@ -1156,6 +1156,8 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 		// come back without the link or the DPCD settings it had (card, 2026-11-26).
 		h->hpdBack = present && h->connected;
 		HLOG(h, "hotplug: HPD%u went %s", h->hpdPin, present ? "high" : "low");
+		if (Pipe2::config().dp)
+			dev.hdcpRestart(dev.xp().aux);
 		h->hpdSeen = present;
 		h->hpdSame = 0;
 	} else {
@@ -1255,6 +1257,7 @@ void bootDpPoll(OSObject *, IOTimerEventSource *timer) {
 	const bool present = dev.bootSinkPresent();
 	if (present != bootDp.seen) {
 		FBLOG("dptrain: the boot display's HPD pin went %s", present ? "high" : "low");
+		dev.hdcpRestart(dev.bootAux());
 		bootDp.returned = present;
 		bootDp.seen = present;
 		bootDp.same = 0;

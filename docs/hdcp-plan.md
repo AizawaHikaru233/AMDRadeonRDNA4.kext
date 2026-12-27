@@ -12,11 +12,11 @@ It does not make protected video play on macOS: FairPlay stops at the
 decoder's key exchange, before the link matters (see the README's
 "Known issues"). It is the link half only.
 
-On by default since 2026-12-27: the applications are loaded at every start
-and wake. `rdna4-hdcp=0` leaves them out, `rdna4-hdcp=1` as a boot-arg also
-logs what each monitor supports, `2` adds a `GET_SRM`. A link is encrypted
-only after `debug.rdna4_hdcp` was written for it: no handshake starts by
-itself.
+On by default since 2026-12-27: every lit DisplayPort monitor that has HDCP
+gets an encrypted link by itself. `rdna4-hdcp=0` turns it off;
+`rdna4-hdcp=2` loads the applications but leaves the handshakes to
+`debug.rdna4_hdcp`, and adds a `GET_SRM`. Any non-zero boot-arg also logs what
+each monitor supports.
 
 ## Milestones
 
@@ -49,7 +49,7 @@ itself.
    HDCP clock gates, `HDCP_INTERRUPT_DEST`, the auth interrupt masks, Bcaps
    forms, the load order, the PSP loading the DMCUB firmware. An HDCP soft
    reset (DIG_BE_CLK_CNTL bit 6) before the session makes CREATE_SESSION
-   fail. The link check every 2 s and teardown are not written.
+   fail. The link check and teardown: see "By itself".
 4. **HDCP 2.x** (`hdcp2_execution.c`): written for a DP sink that is no
    repeater (`sysctl debug.rdna4_hdcp=8+aux`, `16+aux` reads the open
    session's level). On the Samsung (2026-12-17, RxCaps 02 00 02) every
@@ -136,21 +136,36 @@ needs it was not tried (`rdna4-hdcpihc=0`: not sent).
 Not done or not run: HDMI (a lit HDMI pipe is not reported to DTM, so a
 DisplayPort display beside one would probably still fail).
 
-## Card run 2026-12-27: on by default
+## By itself (2026-12-27)
 
-Without the boot-arg, RX 9070 XT, macOS Tahoe 26.6.2, Samsung (AUX0) and
-Lenovo (AUX1), both on DisplayPort:
+`RDNA4Device::hdcpTick`, a thread call every 2 s from the first SMU start on:
+for each lit DisplayPort pipe it checks the open session (Bstatus or RxStatus:
+link failure, reauthentication request; the application's protection level) or
+starts one: HDCP 2.2 for the first three attempts if the monitor has it, then
+1.4. After five attempts, amdgpu's limit, the display is left alone until its
+link comes up again.
 
-- The three applications load in 18 ms, at the start and again on the wake.
-- After a system sleep, new handshakes work: 1.4 on both, 2.2 on the Samsung.
-  Sessions do not survive it, as the applications are loaded anew.
-- Across a mode switch of the Samsung (5120x2880 at 144 Hz with DSC to
-  1920x1080 at 60 Hz) both sessions still read level 1, and new handshakes work in
-  the new mode. This is what the application reports; nobody looked at the
-  screen.
+A link that goes down under encryption must not come back with the card still
+encrypting and the monitor no longer decrypting. So everything that takes a
+DisplayPort link down or trains it is inside an `HdcpHold` (`applyMode`,
+`switchDisplayPower`, `retrainBootLink`, `runSecondPipePart`): the session ends
+first, a handshake under way gives up, and none starts until the hold is gone. A
+change of the hot-plug pin restarts the session too. AUX transfers now take a
+lock, as the handshake's come from a thread of their own.
 
-Left for a link that encrypts itself: start the handshake when a display is
-lit, check the link every 2 s, end the session on unplug, and HDMI.
+A system sleep loses the applications: `powerWillSleep` refuses further
+commands to them, and the wake loads them again.
+
+Card run, RX 9070 XT, macOS Tahoe 26.6.2, Samsung (AUX0, HDCP 2.2) and Lenovo
+(AUX1, HDCP 1.4): both links at level 1 after the start and after a system
+sleep, within 2 s of a display wake, within 4 s of a mode switch of the Samsung
+(to 3840x2160 at 60 Hz and back to 5120x2880 at 144 Hz with DSC), and again after
+a simulated unplug of the Lenovo (`debug.rdna4_hpdmask`), every handshake on the
+first attempt. The level is what the application reports; the picture was looked
+at after a start only, normal on both.
+
+Left: HDMI (and a DisplayPort display beside a lit HDMI one, which DTM is not
+told about: not run), repeaters, DP 2.1's 128b/132b links, telling macOS.
 
 ## What is where
 

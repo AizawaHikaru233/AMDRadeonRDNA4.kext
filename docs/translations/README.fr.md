@@ -421,7 +421,7 @@ valeur par défaut).
 | `rdna4-hdr=0` | Pas de modes HDR. |
 | `rdna4-audio=0` | Pas d'audio via DisplayPort (la fonction audio de la carte est laissée à macOS). |
 | `rdna4-gfxoff=0` | Le bloc graphique ne s'éteint pas au repos (GFXOFF, environ 3 W de moins quand l'image est immobile). |
-| `rdna4-hdcp=0` | Le firmware HDCP de la carte n'est pas chargé ; `debug.rdna4_hdcp` ne peut donc pas chiffrer un lien DisplayPort. |
+| `rdna4-hdcp=0` | Pas de HDCP : le lien vers les moniteurs DisplayPort n'est pas chiffré. |
 | `rdna4-nosleep=1` | La veille de l'écran ne fait rien (l'écran reste allumé). |
 | `rdna4-rot180=1` | Lit le scanout de l'écran de démarrage tourné de 180 degrés (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) et retourne le curseur matériel en conséquence, pour une dalle montée à l'envers (désactivé par défaut ; `sysctl debug.rdna4_rot180=0/1` le bascule à chaud). |
 | `rdna4-noedid=1` | Pas de lecture de l'EDID (pour un moniteur qui se comporte mal en DDC). |
@@ -667,10 +667,10 @@ Les programmes sont `test/metal-bench.m`, `test/ray-bench.m` et `test/mlx-matmul
   qui l'a signalé.
 - Un flux VP9 ou AV1 qui change de taille entre deux images clés (reference scaling) n'est pas décodé, pas plus que la super-résolution
   AV1. Un changement de taille sur une image clé est suivi.
-- HDCP : le contenu protégé (achats et locations dans l'app Apple TV, flux DRM dans Safari) ne se lit pas. Le firmware HDCP de la
-  carte est chargé au démarrage (`rdna4-hdcp=0` le désactive), mais le lien n'est chiffré qu'une fois que `debug.rdna4_hdcp` a
-  exécuté le handshake HDCP 1.4 ou 2.2 en DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). De toute façon, il est peu probable
-  que FairPlay accepte le décodage vidéo propre au pilote (issue #109).
+- HDCP : le contenu protégé (achats et locations dans l'app Apple TV, flux DRM dans Safari) ne se lit pas. Le lien vers un
+  moniteur DisplayPort est chiffré en HDCP 2.2 ou 1.4 si le moniteur le prend en charge (`rdna4-hdcp=0` le désactive ;
+  [docs/hdcp-plan.md](../hdcp-plan.md)) ; en HDMI, il n'y a pas de HDCP. De toute façon, il est peu probable que FairPlay accepte
+  le décodage vidéo propre au pilote (issue #109).
 
 ### Machines et cartes
 

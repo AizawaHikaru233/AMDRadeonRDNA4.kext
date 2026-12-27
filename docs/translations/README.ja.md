@@ -288,7 +288,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-hdr=0` | HDR モードなし。 |
 | `rdna4-audio=0` | DisplayPort 経由のオーディオなし（カードのオーディオ機能は macOS に任せる）。 |
 | `rdna4-gfxoff=0` | アイドル時にグラフィックスブロックの電源を落としません（GFXOFF。画面静止時に約 3 W 削減）。 |
-| `rdna4-hdcp=0` | カードの HDCP ファームウェアを読み込みません。そのため `debug.rdna4_hdcp` で DisplayPort リンクを暗号化できません。 |
+| `rdna4-hdcp=0` | HDCP を使いません。DisplayPort モニターとのリンクは暗号化されません。 |
 | `rdna4-nosleep=1` | ディスプレイスリープで何もしません（画面は点いたまま）。 |
 | `rdna4-rot180=1` | ブートディスプレイのスキャンアウトを 180 度回転して読み出し（HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`）、ハードウェアカーソルもそれに合わせて反転します。上下逆に取り付けたパネル向け（デフォルトはオフ。`sysctl debug.rdna4_rot180=0/1` で動作中に切り替え可能）。 |
 | `rdna4-noedid=1` | EDID を読みません（DDC で不具合を起こすモニター向け）。 |
@@ -477,7 +477,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Chromium や Electron のウインドウに、古い画面の 64 ピクセルのブロックが表示されることがあります（issue #114）。
 - ブラウザーのビデオでコマ落ちすることがあります。ディスプレイ 1 台の構成で確認されています（issue #112）。報告者の環境では `rdna4-headvbl=1` で改善しました。
 - キーフレームとキーフレームの間でサイズが変わる VP9 や AV1 のストリーム（参照スケーリング）はデコードできません。AV1 の super-resolution も同様です。キーフレームでのサイズ変更には追従します。
-- HDCP：保護されたコンテンツ（Apple TV アプリでの購入・レンタル作品、Safari の DRM ストリーム）は再生できません。カードの HDCP ファームウェアは起動時に読み込まれます（`rdna4-hdcp=0` で無効化）。ただし、リンクが暗号化されるのは、`debug.rdna4_hdcp` で DisplayPort 上の HDCP 1.4 または 2.2 のハンドシェイクを実行した後だけです（[docs/hdcp-plan.md](../hdcp-plan.md)）。いずれにせよ、FairPlay がドライバー独自のビデオデコードを受け入れる可能性は低いと考えられます（issue #109）。
+- HDCP：保護されたコンテンツ（Apple TV アプリでの購入・レンタル作品、Safari の DRM ストリーム）は再生できません。DisplayPort モニターとのリンクは、モニターが対応していれば HDCP 2.2 または 1.4 で暗号化されます（`rdna4-hdcp=0` で無効化。[docs/hdcp-plan.md](../hdcp-plan.md)）。HDMI では HDCP は使えません。いずれにせよ、FairPlay がドライバー独自のビデオデコードを受け入れる可能性は低いと考えられます（issue #109）。
 
 ### マシンとカード
 
