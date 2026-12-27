@@ -464,6 +464,9 @@ struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna
 - (BOOL)consumeGpuDirty;
 - (void)reachable;                             // it is in a residency set: kernels may write it unannounced (consumeGpuDirty)
 - (void)ensureImported;
+@property (readonly) BOOL unseen, mappedVram;   // (see kUnseenMin) nobody asked where it is yet; its memory is VRAM, the CPU's pointer the BAR
+- (void)seen;                                   // it stays where it is from now on: host memory, unless the card is using it
+- (void)keepInPlace:(int)uses;                  // a command buffer more (1) or less (-1) that has its address
 // A copy in VRAM of a host buffer the card reads again and again (a model's weights), kept while nothing writes the buffer: see cardCopy:.
 @property (readonly) uint64_t writesEncoded;   // (encoding) grows with every write of the card's encoded so far that could be to it
 - (void)willWrite;                             // (encoding) the card may write it
@@ -1515,6 +1518,18 @@ static std::vector<__unsafe_unretained RDNA4MTLBuffer *> gCarded;   // the buffe
 static std::atomic<uint64_t> gCardBytes;
 static std::multimap<const uint8_t *, const uint8_t *> gImported;   // (gCardLock) memory of the process's that is a buffer as it lies, by its start:
                                                                    // one over another's memory writes that one too, which is then never copied
+// A large Shared buffer without hazard tracking starts in VRAM and goes to host memory when the app first asks for its contents or its GPU
+// address: MLX asks for the contents of what the CPU reads or writes only, and every result between two operations crossed PCIe twice, at
+// the speed of the host's memory. An app's kernel can not tell, and the CPU never reads VRAM: one the card is still using when it is asked for
+// stays there for good, its pointer the BAR's (reads at 20 MB/s, but right). RDNA4_UNSEEN=0: none.
+constexpr uint64_t kUnseenMin = 256 << 10, kUnseenMax = 4ull << 30;   // a buffer's least size; all of them together
+static std::atomic<uint64_t> gUnseenBytes;
+static bool calledByApp(const void *returnAddress)   // (not by this driver)
+{
+	static unsigned long size;
+	static const uint8_t *const text = getsegmentdata((const struct mach_header_64 *)&__dso_handle, "__TEXT", &size);
+	return (const uint8_t *)returnAddress - text >= (ptrdiff_t)size || (const uint8_t *)returnAddress < text;
+}
 constexpr uint64_t kCardMin = 1 << 20, kCardMax = 8ull << 30;   // a buffer's least size; all copies together
 
 static BOOL cardCopiesOn(void)
@@ -1577,7 +1592,9 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	uint64_t _watchEncoded, _watchRun, _watchDisk;
 	uint32_t _skips, _misses;
 	BOOL _listed;   // in gCarded
-	std::atomic<bool> _unwatchable;
+	std::atomic<bool> _unwatchable, _unseen;
+	std::atomic<int> _inPlace;   // (keepInPlace:)
+	BOOL _mappedVram, _everUsed;
 	BOOL _watched, _cardFilled;   // (_cardFilled: the copy holds what the buffer has held since the watch began)
 	CFAbsoluteTime _cardUsed;
 }
@@ -1797,12 +1814,18 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	static const char *const sharedVramEnv = getenv("RDNA4_SHARED_VRAM");
 	static const NSUInteger kSharedVramMin = sharedVramEnv ? (NSUInteger)strtoull(sharedVramEnv, nullptr, 0) : 0;
 	const BOOL writeOnly = (options & MTLResourceCPUCacheModeMask) == MTLResourceCPUCacheModeWriteCombined;
-	if (sm == MTLStorageModeShared && ((writeOnly && length >= 65536) || (kSharedVramMin && length >= kSharedVramMin)) &&
+	static const BOOL unseenOn = (!getenv("RDNA4_UNSEEN") || atoi(getenv("RDNA4_UNSEEN"))) && !isWindowServer();
+	const BOOL unseen = unseenOn && zeroed && !writeOnly && length >= kUnseenMin && gUnseenBytes + bytes <= kUnseenMax &&
+	                    (options & MTLResourceHazardTrackingModeMask) == MTLResourceHazardTrackingModeUntracked;
+	if (sm == MTLStorageModeShared && ((writeOnly && length >= 65536) || (kSharedVramMin && length >= kSharedVramMin) || unseen) &&
 	    rdna4_alloc_host_flags(device.gpu, bytes, RDNA4_HOST_VRAM, &_buf, &_cpu) == KERN_SUCCESS) {   // zeroed by the kext
 		[device invalidateComputeL2];
 		_device = device;
 		_length = length;
 		_options = options;
+		_mappedVram = YES;
+		if (unseen)
+			_unseen = true, gUnseenBytes += bytes;
 		return self;   // _allocated 0: dealloc frees it with rdna4_free
 	}
 	const StatTime timed { kStatAllocUs };
@@ -1847,8 +1870,52 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	return self;
 }
 
+- (void)seen
+{
+	// The card may be about to finish with it: an event the app waited for is signalled before its command buffer ends. Not for ever: that
+	// command buffer may wait for something the app does next.
+	for (const uint64_t t0 = nowUs(); _unseen && _inPlace && nowUs() - t0 < 2000000;) {
+		id<MTLCommandBuffer> last = _lastUser;
+		if (last && last.status < MTLCommandBufferStatusCommitted)
+			break;
+		usleep(20);
+	}
+	os_unfair_lock_lock(&_importLock);
+	RDNA4MTLBuffer *host = nil;   // (its memory becomes ours, and ours goes with it)
+	if (_unseen && !_inPlace && (host = [[RDNA4MTLBuffer alloc] initWithDevice:_device length:_length options:MTLResourceStorageModeShared zeroed:!_everUsed]) &&
+	    (!_everUsed || [self readVramAt:0 into:host->_cpu length:_length] == KERN_SUCCESS)) {
+		std::swap(_buf, host->_buf);
+		std::swap(_cpu, host->_cpu);
+		std::swap(_large, host->_large);
+		std::swap(_watchedPieces, host->_watchedPieces);
+		std::swap(_allocated, host->_allocated);
+		std::swap(_mappedVram, host->_mappedVram);
+		std::swap(_reusedSameL2Gen, host->_reusedSameL2Gen);
+		std::swap(_l2UsedGen, host->_l2UsedGen);
+	}
+	if (_unseen.exchange(false))
+		gUnseenBytes -= ((_length ?: 1) + 4095) & ~4095ull;
+	os_unfair_lock_unlock(&_importLock);
+}
+
+- (BOOL)unseen { return _unseen; }
+- (BOOL)mappedVram { return _mappedVram; }
+- (void)keepInPlace:(int)uses
+{
+	if (uses < 0) {
+		_inPlace += uses;
+		return;
+	}
+	os_unfair_lock_lock(&_importLock);   // (not while -seen moves it)
+	_inPlace += uses;
+	_everUsed = YES;
+	os_unfair_lock_unlock(&_importLock);
+}
+
 - (void)dealloc
 {
+	if (_unseen)
+		gUnseenBytes -= ((_length ?: 1) + 4095) & ~4095ull;
 	if (_imported && !isWindowServer()) {
 		std::lock_guard<std::mutex> hold(gCardLock);
 		const auto i = gImported.find((const uint8_t *)_cpu);
@@ -1949,8 +2016,19 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 
 - (id<MTLDevice>)device { return _device; }
 - (NSUInteger)length { return _length; }
-- (void *)contents { return _cpu; }
-- (uint64_t)gpuAddress { [self ensureImported]; return _buf.gpu; }
+- (void *)contents
+{
+	if (_unseen && calledByApp(__builtin_return_address(0)))
+		[self seen];
+	return _cpu;
+}
+- (uint64_t)gpuAddress
+{
+	if (_unseen && calledByApp(__builtin_return_address(0)))
+		[self seen];
+	[self ensureImported];
+	return _buf.gpu;
+}
 - (const rdna4_buffer_t *)runtimeBuffer { [self ensureImported]; return &_buf; }
 - (MTLResourceOptions)resourceOptions { return _options; }
 // the mode it was made with (its memory is host memory the card reads either way): Apple's GL-on-Metal renderer returns a buffer to the
@@ -5234,12 +5312,14 @@ RDNA4_ANSWER_MISSING
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
 {
+	[self seen];   // (the texture keeps its addresses)
 	return [[RDNA4MTLTexture alloc] initWithBuffer:self descriptor:d offset:offset bytesPerRow:bpr];
 }
 
 // Metal's "tiled" textures over memory (Core Animation's, WindowServer): rows `bpr` apart all the same, so linear here.
 - (id<MTLTexture>)newTiledTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
 {
+	[self seen];
 	return [[RDNA4MTLTexture alloc] initWithBuffer:self descriptor:d offset:offset bytesPerRow:bpr];
 }
 @end
@@ -9756,11 +9836,11 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 		return;
 	if (_bound[index] != buffer)
 		[_commandBuffer hold:buffer];   // (kept by the command buffer, as a draw's: hold:)
+	[_commandBuffer uses:buffer];   // (first: its address stays as it is from here on)
 	_bound[index] = buffer;
 	_addresses[index] = buffer ? buffer.gpuAddress + offset : 0;
 	if (buffer && _addresses[index] == offset)
 		[_commandBuffer lacksAddress:buffer];
-	[_commandBuffer uses:buffer];
 }
 
 - (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
@@ -10179,7 +10259,7 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			uint64_t total = 0;
 			for (uint32_t i = 0; i < n && step->hosts < 4; i++) {
 				RDNA4MTLBuffer *b = [(id)_bound[i] isKindOfClass:[RDNA4MTLBuffer class]] ? (RDNA4MTLBuffer *)_bound[i] : nil;
-				if (!b || b.vram || b.stageChunk || (pipeline.written >> i & 1))
+				if (!b || b.vram || b.mappedVram || b.stageChunk || (pipeline.written >> i & 1))
 					continue;
 				const uint64_t from = _addresses[i] & ~15ull, end = (b.gpuAddress + b.length + 15) & ~15ull;
 				BOOL alone = from < end && end - from >= kRereadMin && (end - from <= kRereadMax || b.length > kPieceMax);
@@ -14072,6 +14152,7 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	NSMutableDictionary *_userDictionary;
 	NSMutableSet<RDNA4MTLBuffer *> *_buffersWritten;   // (mayWrite:, _holdsLock) large ones in host memory
 	BOOL _anyBufferWritten;
+	NSMutableSet<RDNA4MTLBuffer *> *_inPlace;   // (keepsInPlace:)
 	CFMutableSetRef _holds;   // (hold:) what its encoders bound, kept until it has run (letGo)
 	os_unfair_lock _holdsLock;   // (encoders of it on several threads)
 	__unsafe_unretained id _usedRecent[64];   // (uses:) the same, marked as used by this command buffer
@@ -14108,6 +14189,7 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 }
 - (void)dealloc
 {
+	[self leavesInPlace];   // (never committed)
 	gBuffersLive--;
 	[self dropSlot];
 	if (_holds)
@@ -14142,6 +14224,26 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 		gWritesEncoded++;
 }
 
+- (void)keepsInPlace:(__unsafe_unretained RDNA4MTLBuffer *)buffer   // (encoding) -seen leaves it where it is until this has run
+{
+	if (!buffer.unseen)
+		return;
+	os_unfair_lock_lock(&_holdsLock);
+	if (![_inPlace containsObject:buffer]) {
+		[_inPlace ?: (_inPlace = [NSMutableSet set]) addObject:buffer];
+		[buffer keepInPlace:1];
+	}
+	os_unfair_lock_unlock(&_holdsLock);
+}
+- (void)leavesInPlace
+{
+	os_unfair_lock_lock(&_holdsLock);
+	NSSet<RDNA4MTLBuffer *> *const all = _inPlace;
+	_inPlace = nil;
+	os_unfair_lock_unlock(&_holdsLock);
+	for (RDNA4MTLBuffer *b in all)
+		[b keepInPlace:-1];
+}
 - (void)hold:(__unsafe_unretained id)object
 {
 	if (!object)
@@ -14149,6 +14251,8 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	const uintptr_t recent = ((uintptr_t)(__bridge const void *)object >> 4) & 63;
 	if (_holdRecent[recent] == object)   // (the same buffers and textures bound draw after draw)
 		return;
+	if ([object isKindOfClass:[RDNA4MTLBuffer class]])
+		[self keepsInPlace:(RDNA4MTLBuffer *)object];
 	os_unfair_lock_lock(&_holdsLock);
 	if (!_holds) {
 		CFSetCallBacks callbacks = kCFTypeSetCallBacks;
@@ -14565,8 +14669,10 @@ static RDNA4Op runsOnlyIf(BOOL (^when)(void), RDNA4Op op)
 		return;
 	if ([(id)resource isKindOfClass:[RDNA4MTLTexture class]])
 		[(RDNA4MTLTexture *)resource usedBy:self];
-	else if ([(id)resource isKindOfClass:[RDNA4MTLBuffer class]])
+	else if ([(id)resource isKindOfClass:[RDNA4MTLBuffer class]]) {
 		[(RDNA4MTLBuffer *)resource usedBy:self];
+		[self keepsInPlace:(RDNA4MTLBuffer *)resource];
+	}
 	if (held)
 		_usedRecent[recent] = resource;
 }
@@ -15067,6 +15173,7 @@ static int64_t earlyBacklog(void)
 			for (id<MTLDrawable> d in self->_drawables)
 				[d present];
 			[self->_drawables removeAllObjects];
+			[self leavesInPlace];
 			for (NSArray *s in self->_signals)
 				eventSignal(s[0], [s[1] unsignedLongLongValue]);
 			[self->_signals removeAllObjects];

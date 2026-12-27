@@ -302,6 +302,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   RX 9070 XT, TFLOP/s before and after, plain and transposed: float32 1024^3 7-8 -> 9, 2048^3 13-18 -> 22-25, 4096^3 11-15 -> 21-25, a
   512-token batch through a layer of 14336 9 -> 25; float16 4096^3 62-70 -> 76-98. All of `test/mlx-ops.cpp`'s 72 operations are right,
   `test/gemmlib-probe.c`: 0 of 640 products wrong, `test/mlx-chain.cpp` (each product's input just written by the kernel before): 0 of 32.
+- **What MLX computes on the card stays on the card.** Its buffers are Shared ones, so every result between two operations went to the
+  computer's memory and back. A large Shared buffer without hazard tracking now stays in the card's memory until the app asks for its
+  contents or its GPU address, which MLX does only when the CPU needs them. RX 9070 XT, ms before and after (Apple M5): 16M random numbers
+  24.6 -> 0.45 (5.9), sorting 16M floats 118 -> 9.1 (38), 4096 FFTs of 1024 3.5 -> 0.16 (1.1), softmax 1.9 -> 0.26 (1.2), a + b 2.3 -> 0.38
+  (1.7), 3x3 convolutions 5.1 -> 1.8 (6.9), 32 quantized layers on 512 tokens 11 -> 5.8 (198). Results that the CPU reads one and all, with
+  no buffer reused, are copied first: 64 MB 32 -> 46 ms, 4 MB 2.1 -> 2.6, 256 KB 0.15 -> 0.38; with reuse the times are as before. Needs a
+  resizable BAR that covers the card's memory; at most 4 GB at once. `RDNA4_UNSEEN=0` turns it off. `test/unseen-buffers-probe.m`: 0 of 114 cases wrong.
 - **MLX reads a prompt with a quantized model four times faster.** Products with weights of 4 or 8 bits, which such models are made of, ran on
   plain multiply-adds; they now use the card's matrix units (`src/gpubundle/mlx/gemmlib.c`). RX 9070 XT, 32 layers of 4096x4096 in 4 bits on
   512 tokens: 47 -> 11 ms (Apple M5: 198), on 32 tokens 4.9 -> 3.5; in 8 bits 47 -> 12 and 10 -> 4.1. One token at a time is as before (0.6).
