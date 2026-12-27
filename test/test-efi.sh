@@ -4,7 +4,8 @@ set -eu
 EFISH=$(cd "$(dirname "$0")/.." && pwd)/tools/package/efi.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/rdna4-efi-test.XXXXXX")
 DISKS=
-trap 'for d in $DISKS; do hdiutil detach -force -quiet "/dev/${d%s*}"; done; rm -rf "$T"' EXIT
+eject() { hdiutil detach -force -quiet "/dev/${1%s*}" || { sleep 2; hdiutil detach -force -quiet "/dev/${1%s*}"; }; }
+trap 'for d in $DISKS; do eject "$d" || true; done; rm -rf "$T"' EXIT   # (a disk still busy is no failed test: CI, 2026-12-27)
 GUID=7C436110-AB2A-4BBB-A880-FE41995C9F82
 PB=/usr/libexec/PlistBuddy
 n=0
