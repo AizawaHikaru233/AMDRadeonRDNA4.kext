@@ -1,6 +1,9 @@
 # The power features held back under lit displays, plan
 
-Status, 2026-11-25: step 1 done and on by default (memory free unless an extra display runs a 4K-class mode); GFXOFF built, opt-in (rdna4-gfxoff=1), with a known hang on a mode switch (below). Asked for by Sunneva after the OpenMW speed work: display DPM,
+Status, 2026-12-27: GFXOFF is on by default since 2026-11-28 (`rdna4-gfxoff=0` turns it off), the hang on a mode switch is fixed, and
+it works with MES since 0.5.4. What follows is the plan and its first runs.
+
+Earlier status, 2026-11-25: step 1 done and on by default (memory free unless an extra display runs a 4K-class mode); GFXOFF built, opt-in (rdna4-gfxoff=1), with a known hang on a mode switch (below). Asked for by Sunneva after the OpenMW speed work: display DPM,
 memory and fabric deep sleep, GFXOFF.
 
 ## What holds them back today (rig: RX 9070 XT, two displays lit, desktop idle)

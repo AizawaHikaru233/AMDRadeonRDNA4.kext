@@ -3,7 +3,21 @@
 What each version adds, and what of it has run on the card (RX 9070 XT, macOS Big Sur 11.6.6 unless a line says
 otherwise). The newest version is on top. How versions and branches work is in `CONTRIBUTING.md`.
 
-## After 0.5.11 (on `next`, no number yet)
+## 0.6.0 (2026-12-27)
+
+**In short** (on the RX 9070 XT, macOS Tahoe 26.6.2, unless a line says otherwise)
+
+- **Most of Metal 3 is there**, much of it by @shaderforge: mesh and object shaders, tessellation, indirect command buffers encoded by
+  the CPU or by a shader, ray queries, bounding boxes and intersection functions, function pointers, dynamic libraries, binary
+  archives, argument encoders, heaps, 8x MSAA, programmable sample positions, raster order groups, occlusion queries that count, GPU
+  timestamps, and every texture call of the shading language.
+- **Faster**: pixels at the card's full rate (up to four times), HDR games up to 60 %, OpenGL games up to 28 %, ray tracing 1.7 to 3
+  times, new shaders ready up to five times sooner, clears and uploads up to twenty times.
+- **Machine learning**: MLX's matrix multiplies at about 28 TFLOPS in FP32 and 124 in FP16, its results kept on the card, quantized
+  models on the matrix units. Still experimental: single operations were tested, not a whole model.
+- **Displays**: any refresh rate a monitor announces on the DisplayPort boot display, up to 3840x2160 and a pixel clock of 1080 MHz; the
+  login screen up to 11 seconds sooner; about 30 W less while the displays sleep with a fast mode set; HDCP on the link as an opt-in test.
+- **Installing**: a disk image whose installer does the EFI partition too, RDNA4 Gadget in 18 languages, and a build without Xcode.
 
 - **A shader the driver has not seen before is ready up to five times sooner.** A game waits for it when something new comes on screen. The
   translator was started anew for each function, one after the other; now it stays for the next one (and leaves after ten seconds without
@@ -409,8 +423,6 @@ otherwise). The newest version is on top. How versions and branches work is in `
   the GPU's L2 cache, and the next kernel read those: all of them up to 1 MiB, most at 4 MiB. The card's copy engine writes past that
   cache on RDNA4, and the driver assumed it did not. Found and measured by @LuisFellp (#114). `mtlprobe stalel2` checks fills,
   uploads, copies and Managed buffers.
-- **Metal no longer claims tessellation.** The device answered YES to `supportsTessellation` although patch draws put nothing on
-  screen; it now answers NO, so an app that asks can take its other path.
 - **HDCP encrypts the DisplayPort link (opt-in test, `rdna4-hdcp=1`).** HDCP 1.4 failed and HDCP 2.2 authenticated without
   encrypting while another display was lit, because the PSP's topology application was told only about the display being
   authenticated; it is now told about every lit one. On the rig's two DisplayPort monitors: 1.4 on each alone, 2.2 on the one

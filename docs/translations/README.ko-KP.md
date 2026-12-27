@@ -57,7 +57,7 @@ Navi 48로 위장하여 쓸수도 없다(그 명령흐름은 다른 구조의것
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**지원, 리용자들이 실행.** 구동프로그람 자체 가속기우에서 Metal과 OpenGL로 동작하는 탁상화면: Sequoia 15.8.2에서 4K 현시장치 3대(기여자 한명, PR 45, 61, 119, 125), Tahoe 26.7.3에서 DisplayPort 현시장치 2대와 240 Hz의 5K 현시장치(issue #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**지원, 리용자들이 실행.** 개정번호 `0xC2` 카드의 Tahoe 26.7.2에서는 0.4.0부터 탁상화면이 Metal로 카드에서 합성된다(issue #10). Sequoia 15.8.3에서는 0.5.4로 가속탁상화면이 동작하지만 Weather.app이 Metal Performance Shaders 커널을 콤파일하다가 비정상종료한다(issue #108, 미해결). 48개의 계산단위가 보고된다.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**지원, 기여자가 실행.** Proxmox 가상기계에서 Sequoia 15.8.1에 직통련결(pass-through)하여 3440x1440의 구동프로그람 자체 가속기우 탁상화면, Metal 유희, 방식절환, 자체 갱신률에서의 기동현시장치를 확인하였다(PR 46-49, 55, 56). 짧은 수직공백을 위한 기억기 클로크고정과 가상기계용 GFXOFF 보호는 PR 54(미해결)에 있다. 실기계(bare metal)에서는 아직 실행해보지 않았다.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**시험단계: 리용자들만 실행.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 현시장치 2대, issue #34)에서는 전체 초기화가 진행되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 및 240 Hz의 HDMI. Intel iGPU가 있는 기계의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 현시장치들을 설정하는 도중에 비정상종료한다(미해결). 다른 리용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 및 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). kext는 이 카드 고유의 내장프로그람묶음(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)을 포함하고있으며 카드가 보고하는 GC 판에 따라 선택한다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 등록기 기준주소와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고 쉐이더엔진 2개와 계산단위 32개이며, 그 VBIOS의 현시경로(DisplayPort 2개, HDMI 1개)는 주콤퓨터시험에서 해석되였고 kext의 3각형 및 색3각형 명령흐름이 옳게 그려졌다. 또한 kext는 그 카드의 VBIOS와 내장프로그람을 리용하여 에뮬레이터에서 모든 초기화단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해보지 않았다.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**시험단계: 리용자들만 실행.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 현시장치 2대, issue #34)에서는 전체 초기화가 진행되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 및 240 Hz의 HDMI. Intel iGPU가 있는 기계의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 현시장치들을 설정하는 도중에 비정상종료한다(미해결). 다른 리용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 및 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). 다른 RX 9060 XT 16 GB는 0.5.11에서 가속으로 동작한다(issue #162). kext는 이 카드 고유의 내장프로그람묶음(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)을 포함하고있으며 카드가 보고하는 GC 판에 따라 선택한다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 등록기 기준주소와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고 쉐이더엔진 2개와 계산단위 32개이며, 그 VBIOS의 현시경로(DisplayPort 2개, HDMI 1개)는 주콤퓨터시험에서 해석되였고 kext의 3각형 및 색3각형 명령흐름이 옳게 그려졌다. 또한 kext는 그 카드의 VBIOS와 내장프로그람을 리용하여 에뮬레이터에서 모든 초기화단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해보지 않았다.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>RX 9060 XT와 같으나 시험하지 않았다. 당분간은 RX 9060 XT(계산단위 32개)로 이름붙이고 계산한다.</sub> |
 
 카드마다 다른것(VRAM 용량, 쉐이더엔진, 현시경로, 계산용 기억기구역의 위치)은 가정하지 않고 카드에서 읽어들인다
@@ -72,9 +72,9 @@ Linux에서 RX 9060 XT의 현시엔진 등록기들을 차례로 읽었더니(`t
 
 | macOS | 상태 |
 |---|---|
-| <sub>macOS 27(x86_64 핵심부, 실례로 Liberator)</sub> | <sub>**아직 실행해보지 않았다**(0.6.0의 목표). kext는 Darwin 26을 받아들인다. Lilu 자체는 그것을 지원하는 Lilu 발행판이 나올 때까지 거기서 `-lilubetaall`이 필요하다.</sub> |
+| <sub>macOS 27(x86_64 핵심부, 실례로 Liberator)</sub> | <sub>**아직 실행해보지 않았다**. kext는 Darwin 26을 받아들인다. Lilu 자체는 그것을 지원하는 Lilu 발행판이 나올 때까지 거기서 `-lilubetaall`이 필요하다.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**시험됨**: 주시험체계이다. *기능*에 있는 모든것이 Metal, OpenGL, Vulkan을 포함하여 여기서 동작한다.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**리용자 보고**: RX 9070 XT들(26.7.3, issue #23, #40, 기여자의 PR들), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 구동프로그람 가속기우의 탁상화면; RX 9060 XT의 현시장치(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해보지 않았다.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**리용자 보고**: RX 9070 XT들(26.7.3, issue #23, #40, 기여자의 PR들), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 구동프로그람 가속기우의 탁상화면; RX 9060 XT의 현시장치(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해보지 않았다.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 이후</sub> | <sub>**시험 필요.** 현시장치와 계산은 26.6.2에서처럼 동작할것이다. 카드에서의 OpenGL에는 Tahoe 26.6.2의 묘화기가 필요하며(kext가 적재될 때 그것을 수정한다. 다른 판에서는 쏘프트웨어로 남는다) 구동프로그람의 IOSurface 검색은 26.6.2의 IOSurface 내부구조를 따른다.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>기여자(Jan Claußen)가 RX 9070에서 **시험함**: 4K 현시장치 3대(2대는 수동형 DP++ 변환기뒤)를 련결한 구동프로그람 자체 가속기우의 탁상화면, 가동중련결, 구동프로그람의 Metal 장치우의 OpenGL 창(kitty); GL 응용프로그람(Mixxx)의 프레임조절, 동영상배경화면과 하드웨어비데오(PR 45). 그 기계에서는 체계휴면을 쓸수 없다(`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**리용자 보고**: Proxmox 가상기계에서 15.8.1에 직통련결한 AI PRO R9700(기여자, PR 46-49, 54-56)과 15.8.3의 RX 9070 GRE(issue #108), 둘다 구동프로그람 가속기우의 탁상화면. 여기서는 실행해보지 않았다.</sub> |
@@ -126,10 +126,10 @@ macOS 26에서는 Lilu **1.7.1 또는 그 이상**이 필요하다(오래된 Lil
   Liquid Glass, 응용프로그람창들, 움직이는 배경화면.
 - 계산(간접 dispatch 포함)과 블리트; 모든 형태의 그리기(색인, 실례화, 간접, 원시도형재시작), 정점서술자(동적보폭 포함), 8개까지의 색첨부물, 혼합(이중원천혼합 포함), 깊이 및 스텐실 검사, 2x,
   4x와 8x 다중표본화, sRGB, 밉준위를 가진 텍스쳐, 텍스쳐보기와 배렬, 3D 텍스쳐, IOSurface.
-- **광선추적**: 가속구조(원시도형 및 실례)와 쉐이더에서의 광선질의 — MetalQuake의 광선추적그림자.
-- 3D 유희: 4K 현시장치의 HDR에서 초당 약 150프레임으로 동작하는 MetalQuake.
-- mesh 및 object 쉐이더, tessellation, 간접명령완충기(CPU나 쉐이더가 부호화), 가림질문(occlusion query), raster order group, placement heap,
-  BC압축텍스쳐, GPU 시간표식.
+- **광선추적**: 가속구조(3각형, 경계통, 실례)와 쉐이더에서의 광선질의 및 사귐함수, 카드의 광선가속기에서 — MetalQuake의 광선추적그림자.
+- 3D 유희: 4K 현시장치의 HDR에서 초당 약 160프레임으로 동작하는 MetalQuake.
+- mesh 및 object 쉐이더, tessellation, 함수지적자, 동적서고, binary archive, 간접명령완충기(CPU나 쉐이더가 부호화), 가림질문(occlusion query), raster
+  order group, placement heap, 8x MSAA, BC압축텍스쳐, GPU 시간표식.
 - Safari와 Chrome에서의 WebGL(Safari의 격리된 GPU 프로쎄스는 `rdna4-webkitgpu`에 의하여 번들적재가 허용된다. 기정으로
   켜져있다).
 - `tools/metal/m1/mtlprobe.m`이 그것을 검사한다(`mtlprobe all`).
@@ -148,11 +148,11 @@ Mixxx, Sublime Text. Tahoe 26.6.2의 묘화기에서만 된다(kext가 적재될
 
 ### Vulkan
 
-- Metal우의 **MoltenVK를 통하여**: Vulkan 응용프로그람과 유희는 여느 Mac에서처럼 동작한다(3840x2160에서 vkQuake, 초당 약 82프레임). 구동프로그람 자체의 Metal 장치에는 Metal
-  인수완충기가 있으므로 MoltenVK가 변경없이 그우에서 동작한다. Apple의 준가상 구동프로그람(그것이 없다)에서는 `src/gpubundle/vulkan/moltenvk/install.sh`(리용자마다 한번)가 그것을 끈다.
+- Metal우의 **MoltenVK를 통하여**: Vulkan 응용프로그람과 유희는 여느 Mac에서처럼 동작한다. 구동프로그람 자체의 Metal 장치에는 Metal 인수완충기가 있으므로 MoltenVK가 변경없이
+  그우에서 동작한다. Apple의 준가상 구동프로그람(그것이 없다)에서는 `src/gpubundle/vulkan/moltenvk/install.sh`(리용자마다 한번)가 그것을 끈다.
 - Mesa의 Vulkan 구동프로그람인 **RADV**를 macOS용으로 구축(`make mesa`, `src/gpubundle/vulkan/`): Metal없이 카드에서의 Vulkan,
   창안에서(`VK_EXT_metal_surface`), 동시에 6개 프로그람까지. Khronos의 적재기를 쓰는 프로그람들은 구동프로그람번들안의 명세화일(아래)을 통하여 그것을 찾는다.
-  `src/gpubundle/vulkan/radv-app.sh`는 MoltenVK를 대상으로 구축된 응용프로그람의 사본을 만들어 RADV에서 동작하게 한다(3840x2160에서 vkQuake, 초당 약 87프레임).
+  `src/gpubundle/vulkan/radv-app.sh`는 MoltenVK를 대상으로 구축된 응용프로그람의 사본을 만들어 RADV에서 동작하게 한다.
 
 ### 비데오
 
@@ -195,8 +195,7 @@ SGEMM은 10-12 TFLOPS, 행렬연산단위(WMMA)는 FP16에서 99 TFLOPS. 아래�
 Metal 장치에서 동작한다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 옳은 결과를 내며 우연수(`mx.random`)도 동작한다. 4096x4096 행렬곱하기는 FP32에서 약 28 TFLOPS, 카드의
 행렬장치를 쓰는 FP16에서 124 TFLOPS로 실행된다.
 
-이 결과는 0.6.0의것이다. 0.5.11에서는 FP32 곱하기가 약 0.6 TFLOPS로 실행되며 그것을 반복하면 카드가 멎을수 있다. BF16도 행렬장치를 쓰며, 검사하는 연산에는 량자화된 행렬곱하기도 들어있다. 지금까지는
-개별적인 연산만 시험하였으며 언어모형과 같은 완전한 모형은 시험하지 않았다.
+BF16도 행렬장치를 쓰며, 검사하는 연산에는 량자화된 행렬곱하기도 들어있다. 지금까지는 개별적인 연산만 시험하였으며 언어모형과 같은 완전한 모형은 시험하지 않았다.
 
 ### 전력
 
@@ -559,7 +558,7 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 
 ## 성능
 
-2026-12-26에 0.6.0으로 될 `next` 갈래로, Resizable BAR를 켠 RX 9070 XT, Ryzen 7 9700X, macOS Tahoe 26.6.2에서 측정하였다. 매 수값은 세번 실행한 결과의 가운데값이다.
+2026-12-27에 0.6.0으로 Resizable BAR를 켠 RX 9070 XT, Ryzen 7 9700X, macOS Tahoe 26.6.2에서 측정하였다. 매 수값은 세번 실행한 결과의 가운데값이다.
 
 **이 프로젝트의 시험에서는 Apple M5 Mac을 기준으로 삼는다**(8핵심 GPU, 16 GB, macOS 26.5.2). `test/`의 Metal 시험을 이 Mac에서도 실행하고 카드의 결과를 Apple 자체 구동프로그람의
 결과와 대조한다. 표에는 비교를 위하여 그 속도도 함께 주었다. 하나는 탁상형콤퓨터용 도형카드이고 다른 하나는 처리기에 내장된 GPU이므로 두 구동프로그람이 아니라 두 기계를 비교한것이다.
@@ -567,36 +566,36 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 | 시험 | RX 9070 XT | Apple M5 |
 |---|---|---|
 | FP32 곱하기-더하기 | 40 TFLOPS | 3.0 TFLOPS |
-| 4 MiB 완충기를 읽고 쓰는 핵심부 | 3250 GB/s | 299 GB/s |
-| 256 MiB 완충기를 읽고 쓰는 핵심부 | 573 GB/s | 130 GB/s |
-| 4 MiB 완충기의 복사 | 2200 GB/s | 300 GB/s |
-| 256 MiB 완충기의 복사 | 571 GB/s | 133 GB/s |
-| 그리기호출 1000번 | 1.07 ms | 0.25 ms |
-| 그리기호출 10000번 | 11.1 ms | 0.77 ms |
-| 3각형 131072개의 가속구조 만들기 | 25 ms | 3.9 ms |
-| 3각형 131072개로 된 언덕을 향한 광선, 카메라에서 | 6660 백만개/s | 3950 백만개/s |
-| 3각형 131072개로 된 언덕을 향한 광선, 우연방향 | 2090 백만개/s | 2650 백만개/s |
-| 흩어진 3각형 131072개를 향한 광선, 카메라에서 | 875 백만개/s | 1570 백만개/s |
-| 흩어진 3각형 131072개를 향한 광선, 우연방향 | 463 백만개/s | 340 백만개/s |
-| 그물 사본 2000개를 향한 광선, 카메라에서 | 1130 백만개/s | 1960 백만개/s |
-| 그물 사본 2000개를 향한 광선, 우연방향 | 719 백만개/s | 1040 백만개/s |
+| 4 MiB 완충기를 읽고 쓰는 핵심부 | 3230 GB/s | 299 GB/s |
+| 256 MiB 완충기를 읽고 쓰는 핵심부 | 575 GB/s | 130 GB/s |
+| 4 MiB 완충기의 복사 | 2220 GB/s | 300 GB/s |
+| 256 MiB 완충기의 복사 | 574 GB/s | 133 GB/s |
+| 그리기호출 1000번 | 1.11 ms | 0.25 ms |
+| 그리기호출 10000번 | 11.2 ms | 0.77 ms |
+| 3각형 131072개의 가속구조 만들기 | 23 ms | 3.9 ms |
+| 3각형 131072개로 된 언덕을 향한 광선, 카메라에서 | 6700 백만개/s | 3950 백만개/s |
+| 3각형 131072개로 된 언덕을 향한 광선, 우연방향 | 2080 백만개/s | 2650 백만개/s |
+| 흩어진 3각형 131072개를 향한 광선, 카메라에서 | 878 백만개/s | 1570 백만개/s |
+| 흩어진 3각형 131072개를 향한 광선, 우연방향 | 514 백만개/s | 340 백만개/s |
+| 그물 사본 2000개를 향한 광선, 카메라에서 | 1530 백만개/s | 1960 백만개/s |
+| 그물 사본 2000개를 향한 광선, 우연방향 | 721 백만개/s | 1040 백만개/s |
 
 전송속도는 읽은 바이트와 쓴 바이트를 다 센 값이다. 그리기호출과 가속구조 만들기, 그리고 광선시험 여섯개가운데서 네개에서는 M5가 앞선다.
 
 | 카드에서 실행한 유희 | 결과 |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, Vulkan 경로추적, 1920x1080, 계산은 1280x720 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan 경로추적, 1920x1080, 계산은 1280x720 | 118.0 fps |
 
 | MLX: 행렬곱하기 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 카드에서는 MLX 0.34.0을 실행하였다. M5에서는 Homebrew가 구축한 MLX 0.32.1을 실행하였는데 여기에는 M5의 신경망가속기용 핵심부가 없다. 그것이 있는 구축판은 측정하지 않았다. 행렬 하나 또는 둘 다 전치된
 경우 FP32는 카드에서 14~31 TFLOPS로 실행된다.
@@ -651,6 +650,7 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 - Sequoia 15.8.3의 RX 9070 GRE에서는 Weather.app이 열리자마자 종료한다(issue #108).
 - 가상기계에 직통련결한 경우(Proxmox, VFIO) macOS가 종료되였거나 재기동된 다음 가상기계가 다시 시작되면 카드가 호스트를
   멎게 할수 있다(issue #130).
+- 한 RX 9070 XT(Tahoe 26.7.5)에서는 Resizable BAR를 켜면 Metal이 시동되지 않고 끄면 4K 현시장치가 깜빡인다. 원인은 아직 모른다(issue #201).
 
 ## 사용허가
 

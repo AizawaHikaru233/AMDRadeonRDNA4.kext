@@ -46,7 +46,7 @@ macOS 没有 RDNA 3 或 RDNA 4 的驱动：Apple 对 AMD 的支持止步于 RDNA
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**已支持，已有用户运行。** 桌面运行在驱动自己的加速器上，Metal 和 OpenGL 可用：Sequoia 15.8.2 搭配三台 4K 显示器（一位贡献者，PR 45、61、119、125），Tahoe 26.7.3 搭配两台 DisplayPort 显示器以及一台 240 Hz 的 5K 显示器（issue #106、#124）。</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**已支持，已有用户运行。** 在一张修订版本 `0xC2` 的卡上，Tahoe 26.7.2 自 0.4.0 起桌面即通过 Metal 在显卡上合成（issue #10）；在 Sequoia 15.8.3 上，0.5.4 的加速桌面可以运行，但 Weather.app 在编译 Metal Performance Shaders 内核时会中止（issue #108，未解决）。它的 48 个计算单元能被正确报告。</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**已支持，已有贡献者运行。** 在 Proxmox 虚拟机中直通给 Sequoia 15.8.1：桌面以 3440x1440 运行在驱动自己的加速器上，Metal 游戏、分辨率切换、启动显示器以其自身刷新率运行均可用（PR 46-49、55、56）。针对短垂直消隐的显存频率保持，以及虚拟机下的 GFXOFF 防护，在 PR 54 中（未合并）。尚未在实体机上运行过。</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**实验性：仅有用户运行。** 在一张 RX 9060 XT 8 GB 上（Tahoe 26.6.2，两台 HDMI 显示器，issue #34），整个初始化流程跑通，WindowServer 在显卡上合成：Liquid Glass、Metal、144 Hz 与 240 Hz 的 HDMI。在一台带 Intel 核显的机器中的 RX 9060 XT 16 GB 上（Tahoe 26.7.2，issue #42），初始化可以完成，但 WindowServer 在设置显示器时中止（未解决）。另一位用户的 RX 9060 XT 通过 DisplayPort 以 75 Hz 和 100 Hz 驱动一台 MSI MP243X（Tahoe 26.7.4，issue #127）。kext 自带这张卡的整套固件（PSP 14.0.2、SMU 14.0.2、SDMA 7.0.0、GC 12.0.0），根据显卡报告的 GC 版本选用。在 Linux 下对一张 RX 9060 XT 16 GB 的实测：寄存器基址和 `GB_ADDR_CONFIG` 与 RX 9070 XT 相同，2 个着色器引擎、32 个计算单元，其 VBIOS 中的显示通路（两个 DisplayPort、一个 HDMI）可被主机端测试正确解析，kext 的三角形与彩色三角形命令流绘制正确；kext 还能在模拟器中用这张卡的 VBIOS 和固件跑完每个初始化阶段（PR 17）。本项目未在 Navi 44 显卡上运行过它。</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**实验性：仅有用户运行。** 在一张 RX 9060 XT 8 GB 上（Tahoe 26.6.2，两台 HDMI 显示器，issue #34），整个初始化流程跑通，WindowServer 在显卡上合成：Liquid Glass、Metal、144 Hz 与 240 Hz 的 HDMI。在一台带 Intel 核显的机器中的 RX 9060 XT 16 GB 上（Tahoe 26.7.2，issue #42），初始化可以完成，但 WindowServer 在设置显示器时中止（未解决）。另一位用户的 RX 9060 XT 通过 DisplayPort 以 75 Hz 和 100 Hz 驱动一台 MSI MP243X（Tahoe 26.7.4，issue #127）。另一张 RX 9060 XT 16 GB 在 0.5.11 下可以加速运行（issue #162）。kext 自带这张卡的整套固件（PSP 14.0.2、SMU 14.0.2、SDMA 7.0.0、GC 12.0.0），根据显卡报告的 GC 版本选用。在 Linux 下对一张 RX 9060 XT 16 GB 的实测：寄存器基址和 `GB_ADDR_CONFIG` 与 RX 9070 XT 相同，2 个着色器引擎、32 个计算单元，其 VBIOS 中的显示通路（两个 DisplayPort、一个 HDMI）可被主机端测试正确解析，kext 的三角形与彩色三角形命令流绘制正确；kext 还能在模拟器中用这张卡的 VBIOS 和固件跑完每个初始化阶段（PR 17）。本项目未在 Navi 44 显卡上运行过它。</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>同 RX 9060 XT，未经测试；目前按 RX 9060 XT 命名和计数（32 个计算单元）。</sub> |
 
 各张卡之间的所有差异（显存容量、着色器引擎、显示通路、计算内存池的位置）都从显卡上读取，而不是预设（`src/kext/amdgpu/sku.hpp` 只保存名称和计算单元数量）。当 `lib/linux-firmware/amdgpu/` 中同时有两种芯片的固件时，一个 kext 会同时带上两套固件（`tools/build/fetch-firmware.sh` 会把两套都下载下来）；如果构建时缺少某张卡的固件，该卡会停在固件阶段，并给出相应提示。
@@ -57,9 +57,9 @@ macOS 没有 RDNA 3 或 RDNA 4 的驱动：Apple 对 AMD 的支持止步于 RDNA
 
 | macOS | 状态 |
 |---|---|
-| <sub>macOS 27（x86_64 内核，例如 Liberator）</sub> | <sub>**尚未运行**（0.6.0 的目标）。kext 接受 Darwin 26；在 Lilu 发布支持它的版本之前，Lilu 本身在那里需要 `-lilubetaall`。</sub> |
+| <sub>macOS 27（x86_64 内核，例如 Liberator）</sub> | <sub>**尚未运行**。kext 接受 Darwin 26；在 Lilu 发布支持它的版本之前，Lilu 本身在那里需要 `-lilubetaall`。</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**已测试**：主要测试系统。*功能* 中的一切都在这里运行，包括 Metal、OpenGL 和 Vulkan。</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**用户反馈可用**：桌面运行在驱动的加速器上，涉及多张 RX 9070 XT（26.7.3，issue #23、#40 以及一位贡献者的 PR）、一张 RX 9070（26.7.3，issue #106、#124）、一张 RX 9070 GRE（26.7.2，issue #10）；一张 RX 9060 XT 的显示输出（26.7.4，issue #127）和初始化（26.7.2，issue #42）。本项目未在这些版本上运行过。</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**用户反馈可用**：桌面运行在驱动的加速器上，涉及多张 RX 9070 XT（26.7.3，issue #23、#40 以及一位贡献者的 PR）、一张 RX 9070（26.7.3，issue #106、#124）、一张 RX 9070 GRE（26.7.2，issue #10）；一张 RX 9060 XT 的显示输出（26.7.4，issue #127）和初始化（26.7.2，issue #42）。本项目未在这些版本上运行过。</sub> |
 | <sub>Tahoe 26.0 - 26.6.1、26.8 及更高版本</sub> | <sub>**有待测试。** 显示和计算应当与 26.6.2 上一样可用。显卡上的 OpenGL 需要 Tahoe 26.6.2 的渲染器（kext 在其加载时打补丁；其他版本仍走软件渲染），驱动的 IOSurface 查找也依赖 26.6.2 的 IOSurface 内部实现。</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>由一位贡献者（Jan Claußen）在 RX 9070 上**测试**：桌面运行在驱动自己的加速器上，三台 4K 显示器（其中两台接在被动 DP++ 转接头后面）、热插拔，以及在驱动的 Metal 设备上运行的 OpenGL 窗口（kitty）；GL 应用（Mixxx）的帧节奏、视频壁纸和硬件视频（PR 45）。该机器上系统睡眠不可用（`rdna4-syssleep=0`）。</sub> |
 | <sub>Sequoia 15.8.1、15.8.3</sub> | <sub>**用户反馈可用**：一张在 Proxmox 虚拟机中直通给 15.8.1 的 AI PRO R9700（一位贡献者，PR 46-49、54-56），以及一张运行 15.8.3 的 RX 9070 GRE（issue #108），两者的桌面都运行在驱动的加速器上。本项目未在这些版本上运行过。</sub> |
@@ -91,9 +91,9 @@ macOS 没有 RDNA 3 或 RDNA 4 的驱动：Apple 对 AMD 的支持止步于 RDNA
 
 - 桌面：WindowServer 在显卡上合成，由显卡的显示引擎扫描输出。登录窗口、程序坞、带模糊玻璃效果的 Liquid Glass、应用窗口、动态壁纸。
 - 计算（包括间接调度）和 blit；各种形式的绘制（索引、实例化、间接、图元重启），顶点描述符（包括动态步长），最多八个颜色附件，混合（包括双源混合），深度和模板测试，2x、4x 与 8x 多重采样，sRGB，带 mip 层级的纹理，纹理视图和纹理数组，3D 纹理，IOSurface。
-- **光线追踪**：加速结构（图元和实例）以及着色器中的光线查询——MetalQuake 的光线追踪阴影。
-- 3D 游戏：MetalQuake 在 4K 显示器上以 HDR、每秒约 150 帧运行。
-- 网格着色器和对象着色器、曲面细分、间接命令缓冲区（由 CPU 或着色器编码）、遮挡查询、光栅顺序组、placement heap、BC 压缩纹理以及 GPU 时间戳。
+- **光线追踪**：加速结构（三角形、包围盒和实例），以及着色器中的光线查询和相交函数，由显卡的光线加速器执行——MetalQuake 的光线追踪阴影。
+- 3D 游戏：MetalQuake 在 4K 显示器上以 HDR、每秒约 160 帧运行。
+- 网格着色器和对象着色器、曲面细分、函数指针、动态库、二进制归档（binary archive）、间接命令缓冲区（由 CPU 或着色器编码）、遮挡查询、光栅顺序组、placement heap、8x MSAA、BC 压缩纹理以及 GPU 时间戳。
 - Safari 和 Chrome 中的 WebGL（`rdna4-webkitgpu` 允许 Safari 沙盒化的 GPU 进程加载该 bundle，默认开启）。
 - 用 `tools/metal/m1/mtlprobe.m` 进行检查（`mtlprobe all`）。
 
@@ -105,8 +105,8 @@ macOS 的 OpenGL 4.1 运行在 Metal 之上（`AppleMetalOpenGLRenderer`），�
 
 ### Vulkan
 
-- **通过 MoltenVK** 运行在 Metal 上：Vulkan 应用和游戏的运行方式与在任何 Mac 上相同（vkQuake 在 3840x2160 下约每秒 82 帧）。驱动自己的 Metal 设备支持 Metal 参数缓冲区，因此 MoltenVK 可以不加修改地在其上运行；在 Apple 的半虚拟化驱动上（它不支持参数缓冲区），`src/gpubundle/vulkan/moltenvk/install.sh`（每个用户运行一次）会将其关闭。
-- **RADV**，Mesa 的 Vulkan 驱动，为 macOS 构建（`make mesa`、`src/gpubundle/vulkan/`）：不经 Metal 直接在显卡上运行 Vulkan，可以在窗口中运行（`VK_EXT_metal_surface`），最多同时运行六个程序。使用 Khronos 加载器的程序通过驱动 bundle 中的清单文件找到它（见下文）；`src/gpubundle/vulkan/radv-app.sh` 可以为一个基于 MoltenVK 构建的应用制作一份运行在 RADV 上的副本（vkQuake 在 3840x2160 下约每秒 87 帧）。
+- **通过 MoltenVK** 运行在 Metal 上：Vulkan 应用和游戏的运行方式与在任何 Mac 上相同。驱动自己的 Metal 设备支持 Metal 参数缓冲区，因此 MoltenVK 可以不加修改地在其上运行；在 Apple 的半虚拟化驱动上（它不支持参数缓冲区），`src/gpubundle/vulkan/moltenvk/install.sh`（每个用户运行一次）会将其关闭。
+- **RADV**，Mesa 的 Vulkan 驱动，为 macOS 构建（`make mesa`、`src/gpubundle/vulkan/`）：不经 Metal 直接在显卡上运行 Vulkan，可以在窗口中运行（`VK_EXT_metal_surface`），最多同时运行六个程序。使用 Khronos 加载器的程序通过驱动 bundle 中的清单文件找到它（见下文）；`src/gpubundle/vulkan/radv-app.sh` 可以为一个基于 MoltenVK 构建的应用制作一份运行在 RADV 上的副本。
 
 ### 视频
 
@@ -135,7 +135,7 @@ macOS 的 OpenGL 4.1 运行在 Metal 之上（`AppleMetalOpenGLRenderer`），�
 
 **实验性功能，自 0.5.10 起。** Apple 的 [MLX](https://github.com/ml-explore/mlx) 在启用 Metal 后端（`CMakeLists.txt` 中的一行）并为 x86_64 构建后，可在驱动的 Metal 设备上运行。`test/mlx-ops.cpp` 检查的 72 种运算全部给出正确结果，随机数（`mx.random`）也可用。4096x4096 矩阵乘法在 FP32 下约为 28 TFLOPS，在 FP16 下使用显卡的矩阵单元可达 124 TFLOPS。
 
-以上结果针对 0.6.0。在 0.5.11 中，FP32 乘法约为 0.6 TFLOPS，反复运行可能使显卡挂起。BF16 同样使用矩阵单元，检查的运算中也包括量化矩阵乘法。目前只测试过单个运算，尚未测试语言模型之类的完整模型。
+BF16 同样使用矩阵单元，检查的运算中也包括量化矩阵乘法。目前只测试过单个运算，尚未测试语言模型之类的完整模型。
 
 ### 电源
 
@@ -413,43 +413,43 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 ## 性能
 
-于 2026-12-26 使用 `next` 分支（即将成为 0.6.0）测得，环境为启用 Resizable BAR 的 RX 9070 XT、Ryzen 7 9700X 和 macOS Tahoe 26.6.2。每个数值均为三次运行的中位数。
+于 2026-12-27 使用 0.6.0 测得，环境为启用 Resizable BAR 的 RX 9070 XT、Ryzen 7 9700X 和 macOS Tahoe 26.6.2。每个数值均为三次运行的中位数。
 
 **本项目的测试以一台 Apple M5 Mac 为参照**（8 核 GPU、16 GB、macOS 26.5.2）：`test/` 中的 Metal 测试也在它上面运行，显卡的结果会与 Apple 自家驱动的结果核对。表格同时列出它的速度以供比较。一个是台式机显卡，另一个是集成在处理器中的 GPU，因此比较的是两台机器，而不是两个驱动。
 
 | 测试 | RX 9070 XT | Apple M5 |
 |---|---|---|
 | FP32 乘加运算 | 40 TFLOPS | 3.0 TFLOPS |
-| 读写 4 MiB 缓冲区的计算内核 | 3250 GB/s | 299 GB/s |
-| 读写 256 MiB 缓冲区的计算内核 | 573 GB/s | 130 GB/s |
-| 复制 4 MiB 缓冲区 | 2200 GB/s | 300 GB/s |
-| 复制 256 MiB 缓冲区 | 571 GB/s | 133 GB/s |
-| 1000 次绘制调用 | 1.07 ms | 0.25 ms |
-| 10000 次绘制调用 | 11.1 ms | 0.77 ms |
-| 构建 131072 个三角形的加速结构 | 25 ms | 3.9 ms |
-| 射向由 131072 个三角形组成的山丘的光线, 从相机发出 | 6660 百万条/s | 3950 百万条/s |
-| 射向由 131072 个三角形组成的山丘的光线, 随机方向 | 2090 百万条/s | 2650 百万条/s |
-| 射向 131072 个分散三角形的光线, 从相机发出 | 875 百万条/s | 1570 百万条/s |
-| 射向 131072 个分散三角形的光线, 随机方向 | 463 百万条/s | 340 百万条/s |
-| 射向一个网格的 2000 份副本的光线, 从相机发出 | 1130 百万条/s | 1960 百万条/s |
-| 射向一个网格的 2000 份副本的光线, 随机方向 | 719 百万条/s | 1040 百万条/s |
+| 读写 4 MiB 缓冲区的计算内核 | 3230 GB/s | 299 GB/s |
+| 读写 256 MiB 缓冲区的计算内核 | 575 GB/s | 130 GB/s |
+| 复制 4 MiB 缓冲区 | 2220 GB/s | 300 GB/s |
+| 复制 256 MiB 缓冲区 | 574 GB/s | 133 GB/s |
+| 1000 次绘制调用 | 1.11 ms | 0.25 ms |
+| 10000 次绘制调用 | 11.2 ms | 0.77 ms |
+| 构建 131072 个三角形的加速结构 | 23 ms | 3.9 ms |
+| 射向由 131072 个三角形组成的山丘的光线, 从相机发出 | 6700 百万条/s | 3950 百万条/s |
+| 射向由 131072 个三角形组成的山丘的光线, 随机方向 | 2080 百万条/s | 2650 百万条/s |
+| 射向 131072 个分散三角形的光线, 从相机发出 | 878 百万条/s | 1570 百万条/s |
+| 射向 131072 个分散三角形的光线, 随机方向 | 514 百万条/s | 340 百万条/s |
+| 射向一个网格的 2000 份副本的光线, 从相机发出 | 1530 百万条/s | 1960 百万条/s |
+| 射向一个网格的 2000 份副本的光线, 随机方向 | 721 百万条/s | 1040 百万条/s |
 
 传输速率同时计入读取和写入的字节。M5 在绘制调用、构建加速结构以及六项光线测试中的四项上领先。
 
 | 显卡上的游戏 | 结果 |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, Vulkan 路径追踪，1920x1080，以 1280x720 计算 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan 路径追踪，1920x1080，以 1280x720 计算 | 118.0 fps |
 
 | MLX: 矩阵乘积 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 显卡运行的是 MLX 0.34.0。M5 运行的是 Homebrew 构建的 MLX 0.32.1，其中没有面向 M5 神经加速器的内核；未测量包含这些内核的构建。当一个或两个矩阵被转置时，FP32 在显卡上为 14 到 31 TFLOPS。
 
@@ -486,6 +486,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Navi 44 显卡（RX 9060 XT、RX 9060）只在用户的机器上运行过。在其中一台上，WindowServer 在设置显示器时停止（issue #42）。
 - 在 Sequoia 15.8.3 下的 RX 9070 GRE 上，Weather.app 一打开就会退出（issue #108）。
 - 直通给虚拟机（Proxmox、VFIO）时，如果 macOS 关机或重启后虚拟机再次启动，显卡可能使宿主机死机（issue #130）。
+- 在一张 RX 9070 XT（Tahoe 26.7.5）上，启用 Resizable BAR 时 Metal 无法启动，关闭时 4K 显示器会闪烁。原因尚不清楚（issue #201）。
 
 ## 许可证
 

@@ -13,6 +13,7 @@ A checklist for each binary release, from reading the build on 2026-11-23. It is
 | bundle, `bin/` | The Mesa patches and ABI header from Navi48-MacOS and Navi48-bringup | MIT, BSD 3-Clause | `Contents/Resources/Licenses/Navi48-*` |
 | bundle | LLVM and lld, linked statically into `air2amdgpu` (LLVM with our `src/gpubundle/helpers/air2amdgpu/llvm-dpp-combine.patch`) | Apache-2.0 with LLVM exception | `Contents/Resources/Licenses/LLVM` |
 | bundle | Microsoft's reference tessellator from Mesa (`lib/Mesa/src/gallium/auxiliary/tessellator`), compiled into the driver | MIT | `Contents/Resources/Licenses/Microsoft-tessellator` |
+| bundle | AMD FidelityFX FSR 1, a port of `ffx_fsr1.h` (`src/kext/shaders/fsr1.cl`, `lib/FidelityFX-FSR`), compiled into the driver | MIT | `Contents/Resources/Licenses/FidelityFX-FSR` (since 0.6.0) |
 | bundle | AMD FidelityFX SDK's FSR 3.1 upscaler passes, compiled into `fsr3.metallib` (`lib/FidelityFX-SDK`) | MIT | `Contents/Resources/Licenses/FidelityFX-SDK` |
 
 `tools/package/licenses.sh` copies these at build time and stops the build when a component is there without its licence.
@@ -27,10 +28,10 @@ A checklist for each binary release, from reading the build on 2026-11-23. It is
 ## Open
 
 - **Releases up to 0.4.0 ship without the Lilu, MacKernelSDK, amdgpu-code, Mesa, Navi48 and LLVM texts.** Only the AMD firmware licence was
-  in them. The next release fixes this. Whether to re-upload the older zips is the maintainer's decision.
+  in them. 0.4.0's successors carry them. Whether to re-upload the older zips is the maintainer's decision.
 - **APSL 2.0** asks that the source of the covered code is available. MacKernelSDK is public, and the repository pins its commit.
 - **Mesa's MIT notices** name many copyright holders, in each source file. The bundle carries Mesa's licence and the MIT text, not a list of
   every holder.
-- **AMD FidelityFX FSR 1 (MIT).** `src/kext/shaders/fsr1.cl` is a port of `ffx_fsr1.h` (the `lib/FidelityFX-FSR` submodule) and carries
-  AMD's notice. Nothing ships it yet; once the kext or bundle embeds its code object, its licence text goes with the others above.
+- **AMD FidelityFX FSR 1 (MIT).** The driver bundle has carried its code since before 0.6.0, with only the FidelityFX SDK's MIT text from
+  AMD beside it; its own text ships since 0.6.0.
 - **LGPL references.** `docs/metal-spike.md` names reims-vgpu (LGPL-3.0-or-later) as read-only reference. Nothing here was compared against it.

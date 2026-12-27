@@ -58,7 +58,7 @@ nafn.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Stutt, keyrt af notendum.** Skjáborðið á eigin hraðli rekilsins með Metal og OpenGL: Sequoia 15.8.2 með þremur 4K-skjáum (þátttakandi, PR 45, 61, 119, 125), Tahoe 26.7.3 með tveimur DisplayPort-skjáum og 5K-skjá á 240 Hz (issues #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Stutt, keyrt af notendum.** Á korti af útgáfu `0xC2` undir Tahoe 26.7.2 er skjáborðið sett saman á kortinu með Metal frá og með 0.4.0 (issue #10); undir Sequoia 15.8.3 keyrir hraðaða skjáborðið á 0.5.4, þar sem Weather.app stöðvast með villu (abort) þegar það þýðir reiknikjarna úr Metal Performance Shaders (issue #108, opið). Tilkynnt er um 48 reiknieiningar þess.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Stutt, keyrt af þátttakanda.** Framsent (passthrough) til Sequoia 15.8.1 í Proxmox-sýndarvél: skjáborðið á eigin hraðli rekilsins í 3440x1440, Metal-leikir, skipti milli skjáhama og ræsiskjárinn á eigin endurnýjunartíðni (PR 46-49, 55, 56). Að halda minnisklukkunni fastri við stutt lóðrétt auðbil (vertical blank) og GFXOFF-vörnin fyrir sýndarvélar eru í PR 54 (opið). Ekki enn keyrt beint á vélbúnaði (bare metal).</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Tilraunastig: aðeins keyrt af notendum.** Á RX 9060 XT 8 GB (Tahoe 26.6.2, tveir HDMI-skjáir, issue #34) keyrir öll gangsetningin (bring-up) og WindowServer setur skjámyndina saman á kortinu: Liquid Glass, Metal, HDMI á 144 og 240 Hz. Á RX 9060 XT 16 GB í vél með innbyggðum Intel-skjákjarna (iGPU) (Tahoe 26.7.2, issue #42) lýkur gangsetningunni en WindowServer stöðvast með villu meðan það setur upp skjáina (opið). RX 9060 XT annars notanda stýrir MSI MP243X á 75 og 100 Hz yfir DisplayPort (Tahoe 26.7.4, issue #127). Kextið hefur með sér eigið fastbúnaðarsett kortsins (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valið eftir GC-útgáfunni sem kortið gefur upp. Mælt á RX 9060 XT 16 GB undir Linux: sömu grunnvistföng gista (registers) og sama `GB_ADDR_CONFIG` og á RX 9070 XT, 2 shader-vélar (shader engines) og 32 reiknieiningar, skjáleiðir VBIOS þess (tvær DisplayPort, ein HDMI) þáttaðar af hýsilprófunum, og þríhyrnings- og litaþríhyrningsstraumar kextsins teiknast rétt; kextið fer einnig í gegnum öll stig gangsetningar í herminum með VBIOS og fastbúnaði þess korts (PR 17). Hér hefur kextið ekki verið keyrt á Navi 44-korti.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Tilraunastig: aðeins keyrt af notendum.** Á RX 9060 XT 8 GB (Tahoe 26.6.2, tveir HDMI-skjáir, issue #34) keyrir öll gangsetningin (bring-up) og WindowServer setur skjámyndina saman á kortinu: Liquid Glass, Metal, HDMI á 144 og 240 Hz. Á RX 9060 XT 16 GB í vél með innbyggðum Intel-skjákjarna (iGPU) (Tahoe 26.7.2, issue #42) lýkur gangsetningunni en WindowServer stöðvast með villu meðan það setur upp skjáina (opið). RX 9060 XT annars notanda stýrir MSI MP243X á 75 og 100 Hz yfir DisplayPort (Tahoe 26.7.4, issue #127). Annað RX 9060 XT 16 GB keyrir með hröðun með 0.5.11 (issue #162). Kextið hefur með sér eigið fastbúnaðarsett kortsins (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valið eftir GC-útgáfunni sem kortið gefur upp. Mælt á RX 9060 XT 16 GB undir Linux: sömu grunnvistföng gista (registers) og sama `GB_ADDR_CONFIG` og á RX 9070 XT, 2 shader-vélar (shader engines) og 32 reiknieiningar, skjáleiðir VBIOS þess (tvær DisplayPort, ein HDMI) þáttaðar af hýsilprófunum, og þríhyrnings- og litaþríhyrningsstraumar kextsins teiknast rétt; kextið fer einnig í gegnum öll stig gangsetningar í herminum með VBIOS og fastbúnaði þess korts (PR 17). Hér hefur kextið ekki verið keyrt á Navi 44-korti.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>Eins og RX 9060 XT, óprófað; það er í bili nefnt og talið sem RX 9060 XT (32 reiknieiningar).</sub> |
 
 Allt sem er ólíkt milli kortanna (stærð VRAM, shader-vélar, skjáleiðir, staðsetning reiknisafnsins (compute pool)) er lesið af
@@ -73,9 +73,9 @@ ekki fastbúnaðarsett fyrir stöðvast á fastbúnaðarstiginu með skilaboðum
 
 | macOS | Staða |
 |---|---|
-| <sub>macOS 27 (x86_64-kjarni, t.d. Liberator)</sub> | <sub>**Ekki enn keyrt** (markmið 0.6.0). Kextið samþykkir Darwin 26; Lilu sjálft þarf `-lilubetaall` þar þangað til Lilu-útgáfa styður það.</sub> |
+| <sub>macOS 27 (x86_64-kjarni, t.d. Liberator)</sub> | <sub>**Ekki enn keyrt**. Kextið samþykkir Darwin 26; Lilu sjálft þarf `-lilubetaall` þar þangað til Lilu-útgáfa styður það.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Prófað**: aðalprófunarkerfið. Allt í *Eiginleikum* keyrir hér, Metal, OpenGL og Vulkan meðtalin.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Tilkynnt af notendum**: skjáborðið á hraðli rekilsins á RX 9070 XT-kortum (26.7.3, issues #23 og #40 og PR þátttakanda), RX 9070 (26.7.3, issues #106 og #124), RX 9070 GRE (26.7.2, issue #10); skjáir RX 9060 XT (26.7.4, issue #127) og gangsetning þess (26.7.2, issue #42). Ekki keyrt hér.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Tilkynnt af notendum**: skjáborðið á hraðli rekilsins á RX 9070 XT-kortum (26.7.3, issues #23 og #40 og PR þátttakanda), RX 9070 (26.7.3, issues #106 og #124), RX 9070 GRE (26.7.2, issue #10); skjáir RX 9060 XT (26.7.4, issue #127) og gangsetning þess (26.7.2, issue #42). Ekki keyrt hér.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 og síðar</sub> | <sub>**Þarfnast prófunar.** Skjáirnir og reiknivinnslan ættu að keyra eins og á 26.6.2. OpenGL á kortinu þarf teiknara (renderer) Tahoe 26.6.2 (kextið plástrar hann við hleðslu; með öllum öðrum útgáfum helst OpenGL í hugbúnaði), og IOSurface-uppfletting rekilsins fylgir innri gerð IOSurface í 26.6.2.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**Prófað** af þátttakanda (Jan Claußen) á RX 9070: skjáborðið á eigin hraðli rekilsins með þremur 4K-skjáum (tveimur á bak við óvirk DP++-millistykki), heittenging og OpenGL-gluggar (kitty) á Metal-tæki rekilsins; rammataktur (frame pacing) fyrir GL-forrit (Mixxx), myndskeiðsbakgrunnurinn og vélbúnaðarmyndskeið (PR 45). Kerfissvefn er ekki nothæfur á þeirri vél (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Tilkynnt af notendum**: AI PRO R9700 framsent til 15.8.1 í Proxmox-sýndarvél (þátttakandi, PR 46-49, 54-56) og RX 9070 GRE á 15.8.3 (issue #108), bæði með skjáborðið á hraðli rekilsins. Ekki keyrt hér.</sub> |
@@ -131,11 +131,13 @@ og hjálparforrit þýðir þá yfir í gfx1201 (`src/gpubundle/helpers/air2amdg
   litaviðhengi (colour attachments), blöndun (líka dual-source blending), dýptar- og stencil-prófanir, 2x, 4x og 8x
   fjölsýnataka (multisampling), sRGB, áferðir (textures) með mip-stigum, áferðarsýnir og -fylki, þrívíðar áferðir,
   IOSurfaces.
-- **Geislarakning**: hröðunarformgerðir (acceleration structures, bæði fyrir frumform og tilvik) og geislafyrirspurnir (ray
-  queries) í shaderum — geislaraktir skuggar MetalQuake.
-- Þrívíddarleikir: MetalQuake með HDR á 4K-skjá á um 150 römmum á sekúndu.
-- Mesh- og object-skyggingarforrit, tessellation, indirect command buffers (kóðaðir af örgjörvanum eða
-  skyggingarforriti), occlusion queries, raster order groups, placement heaps, BC-þjappaðar áferðir og tímastimplar GPU.
+- **Geislarakning**: hröðunarformgerðir (acceleration structures, fyrir þríhyrninga, afmörkunarkassa og tilvik),
+  geislafyrirspurnir (ray queries) og skurðföll (intersection functions) í shaderum, á geislahröðlum kortsins —
+  geislaraktir skuggar MetalQuake.
+- Þrívíddarleikir: MetalQuake með HDR á 4K-skjá á um 160 römmum á sekúndu.
+- Mesh- og object-skyggingarforrit, tessellation, fallabendar, kvik söfn (dynamic libraries), binary archives, indirect
+  command buffers (kóðaðir af örgjörvanum eða skyggingarforriti), occlusion queries, raster order groups, placement
+  heaps, 8x MSAA, BC-þjappaðar áferðir og tímastimplar GPU.
 - WebGL í Safari og Chrome (GPU-ferli Safari í sandkassa fær að hlaða knippið (bundle) inn þökk sé `rdna4-webkitgpu`, sem er
   sjálfgefið á).
 - `tools/metal/m1/mtlprobe.m` prófar þetta (`mtlprobe all`).
@@ -154,13 +156,13 @@ OpenGL 4.1 í macOS keyrir á Metal (`AppleMetalOpenGLRenderer`), og þar með �
 
 ### Vulkan
 
-- **Í gegnum MoltenVK** á Metal: Vulkan-forrit og -leikir keyra eins og á hvaða Mac sem er (vkQuake í 3840x2160, um 82 rammar á
-  sekúndu). Eigið Metal-tæki rekilsins hefur Metal argument buffers, svo MoltenVK keyrir óbreytt á því; á hálfsýndarrekli Apple
-  (sem vantar þá) slekkur `src/gpubundle/vulkan/moltenvk/install.sh` (einu sinni fyrir hvern notanda) á þeim.
-- **RADV**, Vulkan-rekill Mesa, smíðaður fyrir macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan á kortinu án Metal, í gluggum
-  (`VK_EXT_metal_surface`), allt að sex forrit í einu. Forrit sem nota hleðsluforrit Khronos (loader) finna hann í gegnum
-  lýsiskrána (manifest) í rekilsknippinu (sjá neðar); `src/gpubundle/vulkan/radv-app.sh` býr til afrit af forriti sem smíðað er gegn
-  MoltenVK og keyrir afritið á RADV (vkQuake í 3840x2160, um 87 rammar á sekúndu).
+- **Í gegnum MoltenVK** á Metal: Vulkan-forrit og -leikir keyra eins og á hvaða Mac sem er. Eigið Metal-tæki rekilsins
+  hefur Metal argument buffers, svo MoltenVK keyrir óbreytt á því; á hálfsýndarrekli Apple (sem vantar þá) slekkur
+  `src/gpubundle/vulkan/moltenvk/install.sh` (einu sinni fyrir hvern notanda) á þeim.
+- **RADV**, Vulkan-rekill Mesa, smíðaður fyrir macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan á kortinu án Metal,
+  í gluggum (`VK_EXT_metal_surface`), allt að sex forrit í einu. Forrit sem nota hleðsluforrit Khronos (loader) finna
+  hann í gegnum lýsiskrána (manifest) í rekilsknippinu (sjá neðar); `src/gpubundle/vulkan/radv-app.sh` býr til afrit af
+  forriti sem smíðað er gegn MoltenVK og keyrir afritið á RADV.
 
 ### Myndskeið
 
@@ -205,7 +207,6 @@ TFLOPS, fylkjaeiningarnar (WMMA) á 99 TFLOPS í FP16. Sjá *Keyrsluumhverfi fyr
 niðurstöður og slembitölur (`mx.random`) virka. 4096x4096 fylkjamargföldun keyrir á um 28 TFLOPS í FP32 og, á fylkjaeiningum
 kortsins, á 124 TFLOPS í FP16.
 
-Þessar niðurstöður eiga við 0.6.0. Í 0.5.11 keyrir FP32-margföldunin á um 0.6 TFLOPS og sé hún endurtekin getur kortið frosið.
 BF16 notar líka fylkjaeiningarnar og skammtaðar (quantized) fylkjamargfaldanir eru meðal aðgerðanna sem eru prófaðar. Hingað til
 hafa aðeins stakar aðgerðir verið prófaðar, ekki heilt líkan á borð við mállíkan.
 
@@ -576,8 +577,8 @@ Hvað hver mappa og hver frumkóðaskrá er: [docs/index.md](../index.md). Hönn
 
 ## Afköst
 
-Mælt 2026-12-26 með greininni `next`, sem verður 0.6.0, á RX 9070 XT með Resizable BAR virkt, Ryzen 7 9700X og macOS Tahoe 26.6.2.
-Hver tala er miðgildi þriggja keyrslna.
+Mælt 2026-12-27 með 0.6.0 á RX 9070 XT með Resizable BAR virkt, Ryzen 7 9700X og macOS Tahoe 26.6.2. Hver tala er miðgildi
+þriggja keyrslna.
 
 **Mac með Apple M5 er viðmiðið í prófunum verkefnisins** (8 kjarna GPU, 16 GB, macOS 26.5.2): Metal-prófin í `test/` eru líka
 keyrð á henni og niðurstöður kortsins bornar saman við niðurstöður rekils Apple. Töflurnar sýna hraða hennar til samanburðar.
@@ -586,37 +587,37 @@ Annað er skjákort fyrir borðtölvu og hitt GPU sem er innbyggt í örgjörvan
 | Próf | RX 9070 XT | Apple M5 |
 |---|---|---|
 | Margföldun með samlagningu í FP32 | 40 TFLOPS | 3.0 TFLOPS |
-| Kjarni sem les og skrifar 4 MiB biðminni | 3250 GB/s | 299 GB/s |
-| Kjarni sem les og skrifar 256 MiB biðminni | 573 GB/s | 130 GB/s |
-| Afritun 4 MiB biðminna | 2200 GB/s | 300 GB/s |
-| Afritun 256 MiB biðminna | 571 GB/s | 133 GB/s |
-| 1000 teikniköll | 1.07 ms | 0.25 ms |
-| 10000 teikniköll | 11.1 ms | 0.77 ms |
-| Smíði hröðunargrindar fyrir 131072 þríhyrninga | 25 ms | 3.9 ms |
-| Geislar á hæðir úr 131072 þríhyrningum, frá myndavél | 6660 milljónir/s | 3950 milljónir/s |
-| Geislar á hæðir úr 131072 þríhyrningum, í slembnar áttir | 2090 milljónir/s | 2650 milljónir/s |
-| Geislar á 131072 dreifða þríhyrninga, frá myndavél | 875 milljónir/s | 1570 milljónir/s |
-| Geislar á 131072 dreifða þríhyrninga, í slembnar áttir | 463 milljónir/s | 340 milljónir/s |
-| Geislar á 2000 afrit af neti, frá myndavél | 1130 milljónir/s | 1960 milljónir/s |
-| Geislar á 2000 afrit af neti, í slembnar áttir | 719 milljónir/s | 1040 milljónir/s |
+| Kjarni sem les og skrifar 4 MiB biðminni | 3230 GB/s | 299 GB/s |
+| Kjarni sem les og skrifar 256 MiB biðminni | 575 GB/s | 130 GB/s |
+| Afritun 4 MiB biðminna | 2220 GB/s | 300 GB/s |
+| Afritun 256 MiB biðminna | 574 GB/s | 133 GB/s |
+| 1000 teikniköll | 1.11 ms | 0.25 ms |
+| 10000 teikniköll | 11.2 ms | 0.77 ms |
+| Smíði hröðunargrindar fyrir 131072 þríhyrninga | 23 ms | 3.9 ms |
+| Geislar á hæðir úr 131072 þríhyrningum, frá myndavél | 6700 milljónir/s | 3950 milljónir/s |
+| Geislar á hæðir úr 131072 þríhyrningum, í slembnar áttir | 2080 milljónir/s | 2650 milljónir/s |
+| Geislar á 131072 dreifða þríhyrninga, frá myndavél | 878 milljónir/s | 1570 milljónir/s |
+| Geislar á 131072 dreifða þríhyrninga, í slembnar áttir | 514 milljónir/s | 340 milljónir/s |
+| Geislar á 2000 afrit af neti, frá myndavél | 1530 milljónir/s | 1960 milljónir/s |
+| Geislar á 2000 afrit af neti, í slembnar áttir | 721 milljónir/s | 1040 milljónir/s |
 
 Flutningshraðinn telur bæði lesin og skrifuð bæti. M5 er á undan í teikniköllum, í smíði hröðunargrinda og í fjórum af
 geislaprófunum sex.
 
 | Leikir á kortinu | Niðurstaða |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, path tracing í Vulkan, 1920x1080, reiknað í 1280x720 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, path tracing í Vulkan, 1920x1080, reiknað í 1280x720 | 118.0 fps |
 
 | MLX: Fylkjamargföldun | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 Kortið keyrði MLX 0.34.0. M5 keyrði MLX 0.32.1 eins og Homebrew byggir það, án kjarnanna fyrir taugahraðla M5; útgáfa sem hefur þá
 var ekki mæld. Þegar öðru fylkinu eða báðum er bylt keyrir FP32 á 14 til 31 TFLOPS á kortinu.
@@ -673,6 +674,8 @@ Forritin eru `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
 - Á RX 9070 GRE undir Sequoia 15.8.3 lokast Weather.app um leið og það er opnað (issue #108).
 - Þegar kortið er framsent (passthrough) til sýndarvélar (Proxmox, VFIO) getur það fryst hýsilinn þegar slökkt hefur verið á macOS
   eða það endurræst og sýndarvélin fer aftur í gang (issue #130).
+- Á einu RX 9070 XT (Tahoe 26.7.5) ræsist Metal ekki með Resizable BAR virkt og 4K-skjár flöktir þegar slökkt er á því.
+  Orsökin er ekki enn þekkt (issue #201).
 
 ## Leyfi
 

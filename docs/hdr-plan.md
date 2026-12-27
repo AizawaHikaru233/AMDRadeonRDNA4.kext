@@ -1,6 +1,9 @@
 # HDR output (HDR10 to the monitor), plan
 
-Status, 2026-11-26: with `rdna4-hdr=1` (and `rdna4-vrr=1`, which serves the timing range) macOS offers HDR on the rig's
+Status, 2026-12-27: on by default since 2026-11-28 (`rdna4-hdr=0` turns it off), also with variable refresh. What follows is
+the plan and its first runs.
+
+Earlier status, 2026-11-26: with `rdna4-hdr=1` (and `rdna4-vrr=1`, which serves the timing range) macOS offers HDR on the rig's
 Samsung, and switching it on sends the HDR static metadata (PQ): the Samsung's "HDR Tone Mapping" goes active with HDR
 on and greyed out with it off, and the picture looked normal. BT.2020 is signalled in a VSC SDP (link stable; not yet
 judged by eye). The link stays 8 bits a component. Off by default.

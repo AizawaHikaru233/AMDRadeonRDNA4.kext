@@ -1,6 +1,9 @@
 # Variable refresh (FreeSync / DisplayPort Adaptive-Sync), plan
 
-Status, 2026-11-26: with `rdna4-vrr=1` variable refresh works on both rig monitors, card-verified. The Lenovo (second
+Status, 2026-12-27: on by default since 2026-11-28 (`rdna4-vrr=0` turns it off), also with HDR. What follows is the plan and its
+first runs.
+
+Earlier status, 2026-11-26: with `rdna4-vrr=1` variable refresh works on both rig monitors, card-verified. The Lenovo (second
 pipe) read 48 Hz idle and 70-144 Hz while dragging on its OSD. The Samsung (boot display, 2560x1440@144) counted 48-51
 frames a second idle and 86-144 while dragging (debug.rdna4_otghz). macOS gets every EDID block with the option on: the
 Samsung's 144 Hz timings are in a DisplayID block that our translator used to hide (it served two blocks). At 4K the

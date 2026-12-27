@@ -57,7 +57,7 @@ navn.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Understøttet, kørt af brugere.** Skrivebordet på driverens egen accelerator med Metal og OpenGL: Sequoia 15.8.2 med tre 4K-skærme (en bidragyder, PRs 45, 61, 119, 125), Tahoe 26.7.3 med to DisplayPort-skærme og en 5K-skærm ved 240 Hz (issues #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Understøttet, kørt af brugere.** På et kort med revision `0xC2` under Tahoe 26.7.2 laver skrivebordet compositing på kortet med Metal fra 0.4.0 (issue #10); under Sequoia 15.8.3 kører det accelererede skrivebord på 0.5.4, hvor Weather.app afbryder under kompileringen af en Metal Performance Shaders-kernel (issue #108, åben). Kortets 48 compute units rapporteres.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Understøttet, kørt af en bidragyder.** Videregivet via passthrough til Sequoia 15.8.1 i en Proxmox-VM: skrivebordet på driverens egen accelerator ved 3440x1440, Metal-spil, skift af skærmtilstand og boot-skærmen ved dens egen opdateringsfrekvens (PRs 46-49, 55, 56). Fastholdelsen af hukommelsesclocken ved korte vertikale blankingintervaller og GFXOFF-beskyttelsen til VM'er ligger i PR 54 (åben). Endnu ikke kørt direkte på hardwaren uden VM.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Eksperimentel: kun kørt af brugere.** På et RX 9060 XT 8 GB (Tahoe 26.6.2, to HDMI-skærme, issue #34) kører hele initialiseringen, og WindowServer laver compositing på kortet: Liquid Glass, Metal, HDMI ved 144 og 240 Hz. På et RX 9060 XT 16 GB i en maskine med en Intel-iGPU (Tahoe 26.7.2, issue #42) gennemføres initialiseringen, men WindowServer afbryder, mens den sætter skærmene op (åben). En anden brugers RX 9060 XT driver en MSI MP243X ved 75 og 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). Kexten har kortets eget firmwaresæt med (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valgt ud fra den GC-version, kortet rapporterer. Målt på et RX 9060 XT 16 GB under Linux: de samme registerbaser og samme `GB_ADDR_CONFIG` som på RX 9070 XT, 2 shader engines og 32 compute units, skærmstierne i kortets VBIOS (to DisplayPort, én HDMI) parset af host-testene, og kextens trekant- og farvetrekant-streams tegner korrekt; kexten kører også gennem alle initialiseringstrin i emulatoren med det korts VBIOS og firmware (PR 17). Her er den ikke blevet kørt på et Navi 44-kort.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Eksperimentel: kun kørt af brugere.** På et RX 9060 XT 8 GB (Tahoe 26.6.2, to HDMI-skærme, issue #34) kører hele initialiseringen, og WindowServer laver compositing på kortet: Liquid Glass, Metal, HDMI ved 144 og 240 Hz. På et RX 9060 XT 16 GB i en maskine med en Intel-iGPU (Tahoe 26.7.2, issue #42) gennemføres initialiseringen, men WindowServer afbryder, mens den sætter skærmene op (åben). En anden brugers RX 9060 XT driver en MSI MP243X ved 75 og 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). Et andet RX 9060 XT 16 GB kører accelereret med 0.5.11 (issue #162). Kexten har kortets eget firmwaresæt med (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valgt ud fra den GC-version, kortet rapporterer. Målt på et RX 9060 XT 16 GB under Linux: de samme registerbaser og samme `GB_ADDR_CONFIG` som på RX 9070 XT, 2 shader engines og 32 compute units, skærmstierne i kortets VBIOS (to DisplayPort, én HDMI) parset af host-testene, og kextens trekant- og farvetrekant-streams tegner korrekt; kexten kører også gennem alle initialiseringstrin i emulatoren med det korts VBIOS og firmware (PR 17). Her er den ikke blevet kørt på et Navi 44-kort.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>Som RX 9060 XT, utestet; det navngives og tælles indtil videre som et RX 9060 XT (32 compute units).</sub> |
 
 Alt, hvad der adskiller kortene (VRAM-størrelse, shader engines, skærmstier, compute-puljens placering), læses fra
@@ -72,9 +72,9 @@ På et RX 9060 XT under Linux frøs maskinen ved `ODM_MEM_PWR_CTRL2`, da display
 
 | macOS | Status |
 |---|---|
-| <sub>macOS 27 (x86_64-kerne, f.eks. Liberator)</sub> | <sub>**Endnu ikke kørt** (målet for 0.6.0). Kexten accepterer Darwin 26; Lilu selv har brug for `-lilubetaall` der, indtil en Lilu-release understøtter det.</sub> |
+| <sub>macOS 27 (x86_64-kerne, f.eks. Liberator)</sub> | <sub>**Endnu ikke kørt**. Kexten accepterer Darwin 26; Lilu selv har brug for `-lilubetaall` der, indtil en Lilu-release understøtter det.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Testet**: det primære testsystem. Alt under *Funktioner* kører her, også Metal, OpenGL og Vulkan.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Rapporteret af brugere**: skrivebordet på driverens accelerator på RX 9070 XT-kort (26.7.3, issues #23 og #40 og en bidragyders PRs), et RX 9070 (26.7.3, issues #106 og #124), et RX 9070 GRE (26.7.2, issue #10); et RX 9060 XT's skærme (26.7.4, issue #127) og initialisering (26.7.2, issue #42). Ikke kørt her.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Rapporteret af brugere**: skrivebordet på driverens accelerator på RX 9070 XT-kort (26.7.3, issues #23 og #40 og en bidragyders PRs), et RX 9070 (26.7.3, issues #106 og #124), et RX 9070 GRE (26.7.2, issue #10); et RX 9060 XT's skærme (26.7.4, issue #127) og initialisering (26.7.2, issue #42). Ikke kørt her.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 og senere</sub> | <sub>**Skal testes.** Skærmene og compute bør køre som på 26.6.2. OpenGL på kortet kræver rendereren fra Tahoe 26.6.2 (kexten patcher den, når den indlæses; alle andre versioner forbliver i software), og driverens IOSurface-opslag følger IOSurface-internals i 26.6.2.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**Testet** af en bidragyder (Jan Claußen) på et RX 9070: skrivebordet på driverens egen accelerator med tre 4K-skærme (to bag passive DP++-adaptere), hot-plug og OpenGL-vinduer (kitty) på driverens Metal-device; frame pacing for GL-apps (Mixxx), video-baggrundsbilledet og hardwarevideo (PR 45). Systemdvale kan ikke bruges på den maskine (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Rapporteret af brugere**: et AI PRO R9700 videregivet via passthrough til 15.8.1 i en Proxmox-VM (en bidragyder, PRs 46-49, 54-56) og et RX 9070 GRE på 15.8.3 (issue #108), begge med skrivebordet på driverens accelerator. Ikke kørt her.</sub> |
@@ -128,11 +128,12 @@ AIR og oversættes til gfx1201 af et hjælpeprogram (`src/gpubundle/helpers/air2
   restart), vertex descriptors (også med dynamiske strides), op til otte farve-attachments, blending (også dual-source
   blending), dybde- og stenciltest, 2x, 4x og 8x multisampling, sRGB, teksturer med mip-niveauer, teksturvisninger og
   -arrays, 3D-teksturer, IOSurfaces.
-- **Ray tracing**: accelerationsstrukturer (primitive og instance) og ray queries i shadere — MetalQuakes
-  ray-tracede skygger.
-- 3D-spil: MetalQuake i HDR på en 4K-skærm med omkring 150 billeder i sekundet.
-- Mesh- og object-shadere, tessellation, indirect command buffers (kodet af CPU'en eller en shader), occlusion queries,
-  raster order groups, placement heaps, BC-komprimerede teksturer og GPU-tidsstempler.
+- **Ray tracing**: accelerationsstrukturer (trekanter, bounding boxes og instanser), ray queries og intersection
+  functions i shadere, på kortets ray accelerators — MetalQuakes ray-tracede skygger.
+- 3D-spil: MetalQuake i HDR på en 4K-skærm med omkring 160 billeder i sekundet.
+- Mesh- og object-shadere, tessellation, funktionspointere, dynamiske biblioteker, binary archives, indirect command
+  buffers (kodet af CPU'en eller en shader), occlusion queries, raster order groups, placement heaps, 8x MSAA,
+  BC-komprimerede teksturer og GPU-tidsstempler.
 - WebGL i Safari og Chrome (Safaris sandboxede GPU-proces får lov at indlæse bundlet via `rdna4-webkitgpu`, slået til som
   standard).
 - `tools/metal/m1/mtlprobe.m` tjekker det (`mtlprobe all`).
@@ -151,13 +152,13 @@ med rendereren fra Tahoe 26.6.2 (kexten patcher den, når den indlæses).
 
 ### Vulkan
 
-- **Via MoltenVK** på Metal: Vulkan-apps og -spil kører som på enhver Mac (vkQuake ved 3840x2160, omkring 82 billeder i sekundet).
-  Driverens egen Metal-device har Metal argument buffers, så MoltenVK kører uændret på den; på Apples paravirtuelle driver (som
-  mangler dem) slår `src/gpubundle/vulkan/moltenvk/install.sh` (én gang pr. bruger) dem fra.
-- **RADV**, Mesas Vulkan-driver, bygget til macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan på kortet uden Metal, i vinduer
-  (`VK_EXT_metal_surface`), op til seks programmer ad gangen. Programmer, der bruger Khronos' loader, finder den via manifestet i
-  driver-bundlet (se nedenfor); `src/gpubundle/vulkan/radv-app.sh` laver en kopi af en app bygget mod MoltenVK, som kører på RADV
-  (vkQuake ved 3840x2160, omkring 87 billeder i sekundet).
+- **Via MoltenVK** på Metal: Vulkan-apps og -spil kører som på enhver Mac. Driverens egen Metal-device har Metal
+  argument buffers, så MoltenVK kører uændret på den; på Apples paravirtuelle driver (som mangler dem) slår
+  `src/gpubundle/vulkan/moltenvk/install.sh` (én gang pr. bruger) dem fra.
+- **RADV**, Mesas Vulkan-driver, bygget til macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan på kortet uden Metal, i
+  vinduer (`VK_EXT_metal_surface`), op til seks programmer ad gangen. Programmer, der bruger Khronos' loader, finder den
+  via manifestet i driver-bundlet (se nedenfor); `src/gpubundle/vulkan/radv-app.sh` laver en kopi af en app bygget mod
+  MoltenVK, som kører på RADV.
 
 ### Video
 
@@ -202,9 +203,8 @@ TFLOPS i FP16. Se *Compute-runtime* nedenfor.
 giver de rigtige resultater, og tilfældige tal (`mx.random`) virker. En matrixmultiplikation på 4096x4096 kører med omkring 28
 TFLOPS i FP32 og, på kortets matrixenheder, med 124 TFLOPS i FP16.
 
-Disse resultater gælder 0.6.0. I 0.5.11 kører FP32-multiplikationen med omkring 0.6 TFLOPS, og gentages den, kan kortet hænge.
-BF16 bruger også matrixenhederne, og kvantiserede matrixmultiplikationer er blandt de kontrollerede operationer. Indtil nu er kun
-enkelte operationer testet, ikke en hel model som f.eks. en sprogmodel.
+BF16 bruger også matrixenhederne, og kvantiserede matrixmultiplikationer er blandt de kontrollerede operationer. Indtil nu er
+kun enkelte operationer testet, ikke en hel model som f.eks. en sprogmodel.
 
 ### Strømstyring
 
@@ -574,8 +574,8 @@ Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og m
 
 ## Ydelse
 
-Målt 2026-12-26 med grenen `next`, som bliver til 0.6.0, på et RX 9070 XT med Resizable BAR slået til, en Ryzen 7 9700X og macOS
-Tahoe 26.6.2. Hvert tal er medianen af tre kørsler.
+Målt 2026-12-27 med 0.6.0 på et RX 9070 XT med Resizable BAR slået til, en Ryzen 7 9700X og macOS Tahoe 26.6.2. Hvert tal er
+medianen af tre kørsler.
 
 **En Mac med Apple M5 er referencen i projektets test** (GPU med 8 kerner, 16 GB, macOS 26.5.2): Metal-testene i `test/` køres
 også på den, og kortets resultater sammenlignes med dem fra Apples egen driver. Tabellerne viser dens hastighed til sammenligning.
@@ -585,37 +585,37 @@ ikke de to drivere.
 | Test | RX 9070 XT | Apple M5 |
 |---|---|---|
 | Multiplikation med addition i FP32 | 40 TFLOPS | 3.0 TFLOPS |
-| En kerne, der læser og skriver buffere på 4 MiB | 3250 GB/s | 299 GB/s |
-| En kerne, der læser og skriver buffere på 256 MiB | 573 GB/s | 130 GB/s |
-| Kopiering af buffere på 4 MiB | 2200 GB/s | 300 GB/s |
-| Kopiering af buffere på 256 MiB | 571 GB/s | 133 GB/s |
-| 1000 tegnekald | 1.07 ms | 0.25 ms |
-| 10000 tegnekald | 11.1 ms | 0.77 ms |
-| Bygning af accelerationsstrukturen for 131072 trekanter | 25 ms | 3.9 ms |
-| Stråler mod bakker af 131072 trekanter, fra et kamera | 6660 millioner/s | 3950 millioner/s |
-| Stråler mod bakker af 131072 trekanter, i tilfældige retninger | 2090 millioner/s | 2650 millioner/s |
-| Stråler mod 131072 spredte trekanter, fra et kamera | 875 millioner/s | 1570 millioner/s |
-| Stråler mod 131072 spredte trekanter, i tilfældige retninger | 463 millioner/s | 340 millioner/s |
-| Stråler mod 2000 kopier af et net, fra et kamera | 1130 millioner/s | 1960 millioner/s |
-| Stråler mod 2000 kopier af et net, i tilfældige retninger | 719 millioner/s | 1040 millioner/s |
+| En kerne, der læser og skriver buffere på 4 MiB | 3230 GB/s | 299 GB/s |
+| En kerne, der læser og skriver buffere på 256 MiB | 575 GB/s | 130 GB/s |
+| Kopiering af buffere på 4 MiB | 2220 GB/s | 300 GB/s |
+| Kopiering af buffere på 256 MiB | 574 GB/s | 133 GB/s |
+| 1000 tegnekald | 1.11 ms | 0.25 ms |
+| 10000 tegnekald | 11.2 ms | 0.77 ms |
+| Bygning af accelerationsstrukturen for 131072 trekanter | 23 ms | 3.9 ms |
+| Stråler mod bakker af 131072 trekanter, fra et kamera | 6700 millioner/s | 3950 millioner/s |
+| Stråler mod bakker af 131072 trekanter, i tilfældige retninger | 2080 millioner/s | 2650 millioner/s |
+| Stråler mod 131072 spredte trekanter, fra et kamera | 878 millioner/s | 1570 millioner/s |
+| Stråler mod 131072 spredte trekanter, i tilfældige retninger | 514 millioner/s | 340 millioner/s |
+| Stråler mod 2000 kopier af et net, fra et kamera | 1530 millioner/s | 1960 millioner/s |
+| Stråler mod 2000 kopier af et net, i tilfældige retninger | 721 millioner/s | 1040 millioner/s |
 
 Overførselshastighederne tæller både læste og skrevne byte. M5 er hurtigere til tegnekald, til at bygge accelerationsstrukturer og
 i fire af de seks stråletest.
 
 | Spil på kortet | Resultat |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, path tracing i Vulkan, 1920x1080, beregnet i 1280x720 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, path tracing i Vulkan, 1920x1080, beregnet i 1280x720 | 118.0 fps |
 
 | MLX: Matrixprodukt | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 Kortet kørte MLX 0.34.0. M5 kørte MLX 0.32.1, som Homebrew bygger det, uden kernerne til M5's neurale acceleratorer; et build, der
 har dem, er ikke målt. Når en eller begge matricer er transponeret, kører FP32 med 14 til 31 TFLOPS på kortet.
@@ -673,6 +673,8 @@ Programmerne er `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp
 - På et RX 9070 GRE under Sequoia 15.8.3 lukker Weather.app ned, når den åbnes (issue #108).
 - Når kortet er videregivet til en VM via passthrough (Proxmox, VFIO), kan det få værten til at fryse, når macOS har lukket ned eller
   genstartet, og VM'en starter igen (issue #130).
+- På ét RX 9070 XT (Tahoe 26.7.5) starter Metal ikke med Resizable BAR slået til, og en 4K-skærm flimrer, når det er
+  slået fra. Årsagen er endnu ikke kendt (issue #201).
 
 ## Licens
 

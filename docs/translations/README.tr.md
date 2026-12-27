@@ -56,7 +56,7 @@ taşır.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Destekleniyor, kullanıcılar çalıştırıyor.** Masaüstü sürücünün kendi hızlandırıcısında, Metal ve OpenGL ile: Sequoia 15.8.2'de üç 4K ekranla (bir katkıda bulunan, PR 45, 61, 119, 125), Tahoe 26.7.3'te iki DisplayPort ekranı ve 240 Hz'de bir 5K ekranla (issue #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Destekleniyor, kullanıcılar çalıştırıyor.** Tahoe 26.7.2 altında `0xC2` revizyonlu bir kartta masaüstü 0.4.0'dan itibaren Metal ile kartta birleştiriliyor (issue #10); Sequoia 15.8.3 altında hızlandırılmış masaüstü 0.5.4 ile çalışıyor, burada Weather.app bir Metal Performance Shaders kernel'ini derlerken sonlanıyor (abort) (issue #108, açık). 48 hesaplama birimi bildirilir.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Destekleniyor, bir katkıda bulunan çalıştırıyor.** Bir Proxmox sanal makinesinde Sequoia 15.8.1'e passthrough ile aktarıldı: sürücünün kendi hızlandırıcısında 3440x1440'ta masaüstü, Metal oyunları, mod değişimleri ve kendi yenileme hızında önyükleme ekranı (PR 46-49, 55, 56). Kısa dikey boşluklar (vertical blank) için bellek saat hızının sabit tutulması ve sanal makineler için GFXOFF koruması PR 54'te (açık). Henüz doğrudan donanım üzerinde (bare metal) çalıştırılmadı.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Deneysel: yalnızca kullanıcılar çalıştırdı.** Bir RX 9060 XT 8 GB üzerinde (Tahoe 26.6.2, iki HDMI ekran, issue #34) başlatma (bring-up) baştan sona çalışıyor ve WindowServer kartta birleştirme yapıyor: Liquid Glass, Metal, 144 ve 240 Hz'de HDMI. Intel iGPU'lu bir makinedeki bir RX 9060 XT 16 GB üzerinde (Tahoe 26.7.2, issue #42) başlatma tamamlanıyor, ancak WindowServer ekranları kurarken sonlanıyor (açık). Başka bir kullanıcının RX 9060 XT'si bir MSI MP243X'i DisplayPort üzerinden 75 ve 100 Hz'de sürüyor (Tahoe 26.7.4, issue #127). Kext kartın kendi bellenim setini taşır (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0); set, kartın bildirdiği GC sürümüne göre seçilir. Linux altında bir RX 9060 XT 16 GB üzerinde ölçüldü: RX 9070 XT ile aynı register tabanları ve `GB_ADDR_CONFIG`, 2 shader motoru ve 32 hesaplama birimi; VBIOS'undaki ekran yolları (iki DisplayPort, bir HDMI) host testlerince ayrıştırıldı ve kext'in üçgen ve renkli üçgen akışları doğru çiziyor; kext ayrıca o kartın VBIOS'u ve bellenimiyle emülatörde her başlatma aşamasından geçiyor (PR 17). Kext, projenin kendi içinde bir Navi 44 kartında çalıştırılmadı.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Deneysel: yalnızca kullanıcılar çalıştırdı.** Bir RX 9060 XT 8 GB üzerinde (Tahoe 26.6.2, iki HDMI ekran, issue #34) başlatma (bring-up) baştan sona çalışıyor ve WindowServer kartta birleştirme yapıyor: Liquid Glass, Metal, 144 ve 240 Hz'de HDMI. Intel iGPU'lu bir makinedeki bir RX 9060 XT 16 GB üzerinde (Tahoe 26.7.2, issue #42) başlatma tamamlanıyor, ancak WindowServer ekranları kurarken sonlanıyor (açık). Başka bir kullanıcının RX 9060 XT'si bir MSI MP243X'i DisplayPort üzerinden 75 ve 100 Hz'de sürüyor (Tahoe 26.7.4, issue #127). Başka bir RX 9060 XT 16 GB, 0.5.11 ile hızlandırmalı çalışıyor (issue #162). Kext kartın kendi bellenim setini taşır (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0); set, kartın bildirdiği GC sürümüne göre seçilir. Linux altında bir RX 9060 XT 16 GB üzerinde ölçüldü: RX 9070 XT ile aynı register tabanları ve `GB_ADDR_CONFIG`, 2 shader motoru ve 32 hesaplama birimi; VBIOS'undaki ekran yolları (iki DisplayPort, bir HDMI) host testlerince ayrıştırıldı ve kext'in üçgen ve renkli üçgen akışları doğru çiziyor; kext ayrıca o kartın VBIOS'u ve bellenimiyle emülatörde her başlatma aşamasından geçiyor (PR 17). Kext, projenin kendi içinde bir Navi 44 kartında çalıştırılmadı.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>RX 9060 XT gibi, test edilmedi; şimdilik RX 9060 XT olarak adlandırılır ve sayılır (32 hesaplama birimi).</sub> |
 
 Kartlar arasında farklı olan her şey (VRAM boyutu, shader motorları, ekran yolları, hesaplama havuzunun yeri) varsayılmaz, karttan
@@ -71,9 +71,9 @@ Linux altında bir RX 9060 XT'de ekran motorunun register'larını art arda okum
 
 | macOS | Durum |
 |---|---|
-| <sub>macOS 27 (x86_64 çekirdeği, ör. Liberator)</sub> | <sub>**Henüz çalıştırılmadı** (0.6.0'ın hedefi). Kext Darwin 26'yı kabul eder; Lilu'nun kendisi, onu destekleyen bir Lilu sürümü çıkana kadar orada `-lilubetaall` gerektirir.</sub> |
+| <sub>macOS 27 (x86_64 çekirdeği, ör. Liberator)</sub> | <sub>**Henüz çalıştırılmadı**. Kext Darwin 26'yı kabul eder; Lilu'nun kendisi, onu destekleyen bir Lilu sürümü çıkana kadar orada `-lilubetaall` gerektirir.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Test edildi**: ana test sistemi. *Özellikler* altındaki her şey, Metal, OpenGL ve Vulkan dahil, burada çalışır.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Kullanıcılar bildirdi**: sürücünün hızlandırıcısında masaüstü; RX 9070 XT'lerde (26.7.3, issue #23 ve #40 ve bir katkıda bulunanın PR'ları), bir RX 9070'te (26.7.3, issue #106 ve #124), bir RX 9070 GRE'de (26.7.2, issue #10); bir RX 9060 XT'nin ekranları (26.7.4, issue #127) ve başlatması (26.7.2, issue #42). Burada çalıştırılmadı.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Kullanıcılar bildirdi**: sürücünün hızlandırıcısında masaüstü; RX 9070 XT'lerde (26.7.3, issue #23 ve #40 ve bir katkıda bulunanın PR'ları), bir RX 9070'te (26.7.3, issue #106 ve #124), bir RX 9070 GRE'de (26.7.2, issue #10); bir RX 9060 XT'nin ekranları (26.7.4, issue #127) ve başlatması (26.7.2, issue #42). Burada çalıştırılmadı.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 ve sonrası</sub> | <sub>**Test edilmesi gerekiyor.** Ekranlar ve hesaplama 26.6.2'deki gibi çalışmalı. Kartta OpenGL, Tahoe 26.6.2'nin renderer'ını gerektirir (kext onu yüklenirken yamalar; diğer her sürüm yazılımda kalır) ve sürücünün IOSurface araması 26.6.2'nin IOSurface iç yapısını izler.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>Bir katkıda bulunan (Jan Claußen) tarafından bir RX 9070'te **test edildi**: sürücünün kendi hızlandırıcısında üç 4K ekranla masaüstü (ikisi pasif DP++ adaptörlerinin arkasında), hot-plug ve sürücünün Metal aygıtında OpenGL pencereleri (kitty); GL uygulamaları için kare zamanlaması (frame pacing) (Mixxx), video duvar kâğıdı ve donanım video (PR 45). Sistem uykusu o makinede kullanılamıyor (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Kullanıcılar bildirdi**: bir Proxmox sanal makinesinde 15.8.1'e passthrough ile aktarılan bir AI PRO R9700 (bir katkıda bulunan, PR 46-49, 54-56) ve 15.8.3'te bir RX 9070 GRE (issue #108), ikisinde de masaüstü sürücünün hızlandırıcısında. Burada çalıştırılmadı.</sub> |
@@ -127,11 +127,12 @@ gelir ve bir yardımcı program tarafından gfx1201'e çevrilir (`src/gpubundle/
   restart), vertex tanımlayıcıları (dinamik stride'lar da), sekize kadar renk eki (color attachment), harmanlama
   (dual-source blending de), derinlik ve stencil testleri, 2x, 4x ve 8x çoklu örnekleme, sRGB, mip seviyeli dokular,
   doku görünümleri ve dizileri, 3D dokular, IOSurface'ler.
-- **Işın izleme**: hızlandırma yapıları (primitive ve instance) ve shader'larda ışın sorguları (ray query) — MetalQuake'in ışın
-  izlemeli gölgeleri.
-- 3D oyunlar: 4K ekranda HDR ile saniyede yaklaşık 150 karede MetalQuake.
-- Mesh ve object shader'ları, tessellation, dolaylı komut arabellekleri (CPU'nun veya bir shader'ın kodladığı),
-  occlusion query'ler, raster order group'lar, placement heap'ler, BC sıkıştırmalı dokular ve GPU zaman damgaları.
+- **Işın izleme**: hızlandırma yapıları (üçgenler, sınırlayıcı kutular ve instance'lar), shader'larda ışın sorguları
+  (ray query) ve kesişim fonksiyonları, kartın ışın hızlandırıcılarında — MetalQuake'in ışın izlemeli gölgeleri.
+- 3D oyunlar: 4K ekranda HDR ile saniyede yaklaşık 160 karede MetalQuake.
+- Mesh ve object shader'ları, tessellation, fonksiyon işaretçileri, dinamik kitaplıklar, binary archive'lar, dolaylı
+  komut arabellekleri (CPU'nun veya bir shader'ın kodladığı), occlusion query'ler, raster order group'lar, placement
+  heap'ler, 8x MSAA, BC sıkıştırmalı dokular ve GPU zaman damgaları.
 - Safari ve Chrome'da WebGL (Safari'nin sandbox'lı GPU işleminin bundle'ı yüklemesine `rdna4-webkitgpu` izin verir, varsayılan
   olarak açık).
 - `tools/metal/m1/mtlprobe.m` bunu denetler (`mtlprobe all`).
@@ -150,14 +151,14 @@ Yalnızca Tahoe 26.6.2'nin renderer'ı ile (kext onu yüklenirken yamalar).
 
 ### Vulkan
 
-- Metal üzerinde **MoltenVK aracılığıyla**: Vulkan uygulamaları ve oyunları her Mac'te olduğu gibi çalışır (3840x2160'ta vkQuake,
-  saniyede yaklaşık 82 kare). Sürücünün kendi Metal aygıtında Metal argument buffer'ları vardır, bu yüzden MoltenVK onda
-  değiştirilmeden çalışır; Apple'ın paravirtual sürücüsünde (bunlar onda yoktur) `src/gpubundle/vulkan/moltenvk/install.sh` (kullanıcı başına
-  bir kez) onları kapatır.
-- **RADV**, Mesa'nın Vulkan sürücüsü, macOS için derlenmiş (`make mesa`, `src/gpubundle/vulkan/`): Metal olmadan kartta Vulkan,
-  pencerelerde (`VK_EXT_metal_surface`), aynı anda altı programa kadar. Khronos'un loader'ını kullanan programlar onu sürücü
-  bundle'ındaki manifest aracılığıyla bulur (aşağıda); `src/gpubundle/vulkan/radv-app.sh`, MoltenVK'ya karşı derlenmiş bir uygulamanın
-  RADV üzerinde çalışan bir kopyasını oluşturur (3840x2160'ta vkQuake, saniyede yaklaşık 87 kare).
+- Metal üzerinde **MoltenVK aracılığıyla**: Vulkan uygulamaları ve oyunları her Mac'te olduğu gibi çalışır. Sürücünün
+  kendi Metal aygıtında Metal argument buffer'ları vardır, bu yüzden MoltenVK onda değiştirilmeden çalışır; Apple'ın
+  paravirtual sürücüsünde (bunlar onda yoktur) `src/gpubundle/vulkan/moltenvk/install.sh` (kullanıcı başına bir kez)
+  onları kapatır.
+- **RADV**, Mesa'nın Vulkan sürücüsü, macOS için derlenmiş (`make mesa`, `src/gpubundle/vulkan/`): Metal olmadan kartta
+  Vulkan, pencerelerde (`VK_EXT_metal_surface`), aynı anda altı programa kadar. Khronos'un loader'ını kullanan
+  programlar onu sürücü bundle'ındaki manifest aracılığıyla bulur (aşağıda); `src/gpubundle/vulkan/radv-app.sh`,
+  MoltenVK'ya karşı derlenmiş bir uygulamanın RADV üzerinde çalışan bir kopyasını oluşturur.
 
 ### Video
 
@@ -202,9 +203,8 @@ derlendiğinde (`CMakeLists.txt` dosyasında tek satır), sürücünün Metal ay
 işlemin hepsi doğru sonuç verir ve rastgele sayılar (`mx.random`) çalışır. 4096x4096 matris çarpımı FP32'de yaklaşık 28 TFLOPS,
 kartın matris birimlerinde FP16'da 124 TFLOPS hızında çalışır.
 
-Bu sonuçlar 0.6.0 içindir. 0.5.11'de FP32 çarpımı yaklaşık 0.6 TFLOPS hızında çalışır ve art arda yinelenmesi kartı
-kilitleyebilir. BF16 da matris birimlerini kullanır; denetlenen işlemler arasında nicemlenmiş (quantized) matris çarpımları da
-vardır. Şimdiye kadar yalnızca tek tek işlemler denendi, dil modeli gibi eksiksiz bir model denenmedi.
+BF16 da matris birimlerini kullanır; denetlenen işlemler arasında nicemlenmiş (quantized) matris çarpımları da vardır. Şimdiye
+kadar yalnızca tek tek işlemler denendi, dil modeli gibi eksiksiz bir model denenmedi.
 
 ### Güç yönetimi
 
@@ -577,8 +577,8 @@ Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravi
 
 ## Performans
 
-2026-12-26 tarihinde, 0.6.0 olacak `next` dalıyla, Resizable BAR açık bir RX 9070 XT, Ryzen 7 9700X ve macOS Tahoe 26.6.2 üzerinde
-ölçüldü. Her değer üç çalıştırmanın ortancasıdır.
+2026-12-27 tarihinde, 0.6.0 ile, Resizable BAR açık bir RX 9070 XT, Ryzen 7 9700X ve macOS Tahoe 26.6.2 üzerinde ölçüldü. Her
+değer üç çalıştırmanın ortancasıdır.
 
 **Projenin testlerinde referans, Apple M5'li bir Mac'tir** (8 çekirdekli GPU, 16 GB, macOS 26.5.2): `test/` içindeki Metal
 testleri onda da çalıştırılır ve kartın sonuçları Apple'ın kendi sürücüsünün sonuçlarıyla karşılaştırılır. Tablolar karşılaştırma
@@ -588,37 +588,37 @@ iki makineyi karşılaştırır.
 | Test | RX 9070 XT | Apple M5 |
 |---|---|---|
 | FP32'de çarpma ve toplama | 40 TFLOPS | 3.0 TFLOPS |
-| 4 MiB arabellekleri okuyup yazan bir çekirdek | 3250 GB/s | 299 GB/s |
-| 256 MiB arabellekleri okuyup yazan bir çekirdek | 573 GB/s | 130 GB/s |
-| 4 MiB arabelleklerin kopyalanması | 2200 GB/s | 300 GB/s |
-| 256 MiB arabelleklerin kopyalanması | 571 GB/s | 133 GB/s |
-| 1000 çizim çağrısı | 1.07 ms | 0.25 ms |
-| 10000 çizim çağrısı | 11.1 ms | 0.77 ms |
-| 131072 üçgenin hızlandırma yapısının kurulması | 25 ms | 3.9 ms |
-| 131072 üçgenlik tepelere ışınlar, kameradan | 6660 milyon/sn | 3950 milyon/sn |
-| 131072 üçgenlik tepelere ışınlar, rastgele yönlerde | 2090 milyon/sn | 2650 milyon/sn |
-| 131072 dağınık üçgene ışınlar, kameradan | 875 milyon/sn | 1570 milyon/sn |
-| 131072 dağınık üçgene ışınlar, rastgele yönlerde | 463 milyon/sn | 340 milyon/sn |
-| Bir ağın 2000 kopyasına ışınlar, kameradan | 1130 milyon/sn | 1960 milyon/sn |
-| Bir ağın 2000 kopyasına ışınlar, rastgele yönlerde | 719 milyon/sn | 1040 milyon/sn |
+| 4 MiB arabellekleri okuyup yazan bir çekirdek | 3230 GB/s | 299 GB/s |
+| 256 MiB arabellekleri okuyup yazan bir çekirdek | 575 GB/s | 130 GB/s |
+| 4 MiB arabelleklerin kopyalanması | 2220 GB/s | 300 GB/s |
+| 256 MiB arabelleklerin kopyalanması | 574 GB/s | 133 GB/s |
+| 1000 çizim çağrısı | 1.11 ms | 0.25 ms |
+| 10000 çizim çağrısı | 11.2 ms | 0.77 ms |
+| 131072 üçgenin hızlandırma yapısının kurulması | 23 ms | 3.9 ms |
+| 131072 üçgenlik tepelere ışınlar, kameradan | 6700 milyon/sn | 3950 milyon/sn |
+| 131072 üçgenlik tepelere ışınlar, rastgele yönlerde | 2080 milyon/sn | 2650 milyon/sn |
+| 131072 dağınık üçgene ışınlar, kameradan | 878 milyon/sn | 1570 milyon/sn |
+| 131072 dağınık üçgene ışınlar, rastgele yönlerde | 514 milyon/sn | 340 milyon/sn |
+| Bir ağın 2000 kopyasına ışınlar, kameradan | 1530 milyon/sn | 1960 milyon/sn |
+| Bir ağın 2000 kopyasına ışınlar, rastgele yönlerde | 721 milyon/sn | 1040 milyon/sn |
 
 Aktarım hızları okunan ve yazılan baytları birlikte sayar. M5, çizim çağrılarında, hızlandırma yapılarının kurulmasında ve altı
 ışın testinin dördünde öndedir.
 
 | Kartta oyunlar | Sonuç |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, Vulkan'da path tracing, 1920x1080, 1280x720'de hesaplanır | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan'da path tracing, 1920x1080, 1280x720'de hesaplanır | 118.0 fps |
 
 | MLX: Matris çarpımı | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 Kartta MLX 0.34.0 çalıştı. M5'te MLX 0.32.1, Homebrew'un derlediği haliyle, M5'in sinirsel hızlandırıcılarına yönelik çekirdekler
 olmadan çalıştı; bunları içeren bir derleme ölçülmedi. Matrislerden biri veya ikisi devrik olduğunda FP32 kartta 14 ile 31 TFLOPS
@@ -678,6 +678,8 @@ Programlar: `test/metal-bench.m`, `test/ray-bench.m` ve `test/mlx-matmul.cpp`.
 - Sequoia 15.8.3 altında bir RX 9070 GRE üzerinde Weather.app açılırken kapanıyor (issue #108).
 - Bir sanal makineye (Proxmox, VFIO) passthrough ile aktarıldığında kart, macOS kapatıldıktan veya yeniden başlatıldıktan sonra
   sanal makine tekrar başlarken host'u dondurabilir (issue #130).
+- Bir RX 9070 XT'de (Tahoe 26.7.5) Resizable BAR açıkken Metal başlamıyor, kapalıyken de 4K ekran titriyor. Nedeni henüz
+  bilinmiyor (issue #201).
 
 ## Lisans
 
