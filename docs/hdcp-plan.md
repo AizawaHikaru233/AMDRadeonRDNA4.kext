@@ -12,7 +12,11 @@ It does not make protected video play on macOS: FairPlay stops at the
 decoder's key exchange, before the link matters (see the README's
 "Known issues"). It is the link half only.
 
-Opt-in: `rdna4-hdcp=1`. Off by default.
+On by default since 2026-12-27: the applications are loaded at every start
+and wake. `rdna4-hdcp=0` leaves them out, `rdna4-hdcp=1` as a boot-arg also
+logs what each monitor supports, `2` adds a `GET_SRM`. A link is encrypted
+only after `debug.rdna4_hdcp` was written for it: no handshake starts by
+itself.
 
 ## Milestones
 
@@ -35,7 +39,7 @@ Opt-in: `rdna4-hdcp=1`. Off by default.
    check every 2 s, and teardown on unplug, mode change and sleep.
 
    **Status (2026-12-22): works on both DP displays, alone and together.**
-   The test path is `sysctl debug.rdna4_hdcp=<aux>` (needs `rdna4-hdcp=1`;
+   The test path is `sysctl debug.rdna4_hdcp=<aux>` (not with `rdna4-hdcp=0`;
    `-1-aux` ends the session; reading gives the protection level, or the
    failed step as a negative number, -9 = first part). Until then the first
    part failed in the TA although the DIG's engine said R0 and R0' match
@@ -130,8 +134,23 @@ firmware consumes it. Alone it changed nothing; whether the working handshake
 needs it was not tried (`rdna4-hdcpihc=0`: not sent).
 
 Not done or not run: HDMI (a lit HDMI pipe is not reported to DTM, so a
-DisplayPort display beside one would probably still fail), a handshake after
-a system sleep or a mode switch.
+DisplayPort display beside one would probably still fail).
+
+## Card run 2026-12-27: on by default
+
+Without the boot-arg, RX 9070 XT, macOS Tahoe 26.6.2, Samsung (AUX0) and
+Lenovo (AUX1), both on DisplayPort:
+
+- The three applications load in 18 ms, at the start and again on the wake.
+- After a system sleep, new handshakes work: 1.4 on both, 2.2 on the Samsung.
+  Sessions do not survive it, as the applications are loaded anew.
+- Across a mode switch of the Samsung (5120x2880 at 144 Hz with DSC to
+  1920x1080 at 60 Hz) both sessions still read level 1, and new handshakes work in
+  the new mode. This is what the application reports; nobody looked at the
+  screen.
+
+Left for a link that encrypts itself: start the handshake when a display is
+lit, check the link every 2 s, end the session on unplug, and HDMI.
 
 ## What is where
 

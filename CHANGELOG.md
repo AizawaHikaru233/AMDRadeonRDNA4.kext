@@ -5,6 +5,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **HDCP is on by default.** The kext loads the PSP's HDCP applications at every start and wake (18 ms); `rdna4-hdcp=0` leaves
+  them out. A DisplayPort link is still encrypted only after `debug.rdna4_hdcp` was written for it: nothing starts the handshake by
+  itself yet. On the RX 9070 XT, macOS Tahoe 26.6.2, without the boot-arg: HDCP 1.4 on both DisplayPort monitors and 2.2 on the one
+  that has it, now also after a system sleep and across a mode switch, where both links reported themselves still encrypted.
+  Protected video does not play with it either, and HDMI has no HDCP.
+
 ## 0.6.0 (2026-12-27)
 
 **In short** (on the RX 9070 XT, macOS Tahoe 26.6.2, unless a line says otherwise)

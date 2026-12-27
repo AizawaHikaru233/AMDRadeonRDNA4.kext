@@ -1294,7 +1294,7 @@ void RDNA4Device::probeEDID() {
 			      t.interlaced ? " interlaced" : "");
 		}
 
-		uint32_t hdcp = 0;
+		uint32_t hdcp = 0;   // the sinks' capabilities, for the log: only with the boot-arg, no default
 		if (PE_parse_boot_argn("rdna4-hdcp", &hdcp, sizeof(hdcp)) && hdcp)
 			probeHdcp(i, viaAux, inst);
 
@@ -2722,9 +2722,9 @@ int underflowSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req
 		(void)gSleepTestDev->underflowFlags(true);
 	return 0;
 }
-// debug.rdna4_hdcp (rdna4-hdcp=1): write an AUX index to authenticate HDCP 1.4 on the display it reaches, 8 + index for
-// HDCP 2, 16 + index for the open session's encryption status, -1 - index to end it; read = the last result (the
-// protection level, or the failed step as a negative number).
+// debug.rdna4_hdcp (not with rdna4-hdcp=0): write an AUX index to authenticate HDCP 1.4 on the display it reaches,
+// 8 + index for HDCP 2, 16 + index for the open session's encryption status, -1 - index to end it; read = the last
+// result (the protection level, or the failed step as a negative number).
 int gHdcpLast;
 int hdcpSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
 	int value = gHdcpLast;

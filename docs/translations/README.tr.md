@@ -419,6 +419,7 @@ herhangi bir varsayılanı kapatır).
 | `rdna4-hdr=0` | HDR modları yok. |
 | `rdna4-audio=0` | DisplayPort üzerinden ses yok (kartın ses işlevi macOS'e bırakılır). |
 | `rdna4-gfxoff=0` | Grafik bloğu boştayken kapatılmaz (GFXOFF, görüntü durağanken yaklaşık 3 W daha az). |
+| `rdna4-hdcp=0` | Kartın HDCP ürün yazılımı yüklenmez; bu yüzden `debug.rdna4_hdcp` bir DisplayPort bağlantısını şifreleyemez. |
 | `rdna4-nosleep=1` | Ekran uykusu hiçbir şey yapmaz (ekran açık kalır). |
 | `rdna4-rot180=1` | Önyükleme ekranının tarama çıkışını (scanout) 180 derece döndürülmüş olarak oku (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) ve donanım imlecini de buna göre aynala; ters monte edilmiş bir panel için (varsayılan olarak kapalı; `sysctl debug.rdna4_rot180=0/1` çalışırken değiştirir). |
 | `rdna4-noedid=1` | EDID okunmaz (DDC'de sorun çıkaran bir monitör için). |
@@ -661,10 +662,10 @@ Programlar: `test/metal-bench.m`, `test/ray-bench.m` ve `test/mlx-matmul.cpp`.
 - Tarayıcılardaki video kare atlayabilir; bu, tek ekranla görüldü (issue #112); `rdna4-headvbl=1` bildiren kişide işe yaradı.
 - Anahtar kareler arasında boyut değiştiren bir VP9 veya AV1 akışının (referans ölçekleme) kodu çözülmez; AV1 super-resolution için
   de aynısı geçerlidir. Bir anahtar karede boyut değişikliği izlenir.
-- HDCP: korumalı içerik (Apple TV uygulamasındaki satın almalar ve kiralamalar, Safari'deki DRM yayınları) oynatılmaz.
-  `rdna4-hdcp=1`, HDCP 1.4 ve 2.2 el sıkışmalarını DisplayPort üzerinden deneme olarak çalıştırır (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)); bu durumda bağlantı şifrelenir. FairPlay'in sürücünün kendi video kod çözmesini kabul
-  etmesi zaten pek olası değil (issue #109).
+- HDCP: korumalı içerik (Apple TV uygulamasındaki satın almalar ve kiralamalar, Safari'deki DRM yayınları) oynatılmaz. Kartın HDCP
+  ürün yazılımı açılışta yüklenir (`rdna4-hdcp=0` bunu kapatır), ancak bağlantı yalnızca `debug.rdna4_hdcp` DisplayPort üzerinden
+  HDCP 1.4 veya 2.2 el sıkışmasını çalıştırdıktan sonra şifrelenir ([docs/hdcp-plan.md](../hdcp-plan.md)). FairPlay'in sürücünün
+  kendi video kod çözmesini kabul etmesi zaten pek olası değil (issue #109).
 
 ### Makineler ve kartlar
 

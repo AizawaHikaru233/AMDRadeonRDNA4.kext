@@ -423,6 +423,7 @@ Alla utan inledande bindestreck (`name=1`). Funktionerna ovan är påslagna som 
 | `rdna4-hdr=0` | Inga HDR-lägen. |
 | `rdna4-audio=0` | Inget ljud över DisplayPort (kortets ljudfunktion lämnas åt macOS). |
 | `rdna4-gfxoff=0` | Grafikblocket stängs inte av vid inaktivitet (GFXOFF, ungefär 3 W mindre när bilden står still). |
+| `rdna4-hdcp=0` | Kortets HDCP-firmware läses inte in, så `debug.rdna4_hdcp` kan inte kryptera en DisplayPort-länk. |
 | `rdna4-nosleep=1` | Skärmviloläge gör ingenting (skärmen förblir påslagen). |
 | `rdna4-rot180=1` | Läs boot-skärmens scanout vriden 180 grader (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) och spegla hårdvarupekaren med den, för en panel som är monterad upp och ner (avstängt som standard; `sysctl debug.rdna4_rot180=0/1` växlar det under drift). |
 | `rdna4-noedid=1` | Ingen EDID-läsning (för en bildskärm som beter sig illa på DDC). |
@@ -665,9 +666,10 @@ Programmen är `test/metal-bench.m`, `test/ray-bench.m` och `test/mlx-matmul.cpp
   det.
 - En VP9- eller AV1-ström som byter storlek mellan nyckelbildrutor (referensskalning) avkodas inte, och inte heller AV1
   super-resolution. En storleksändring vid en nyckelbildruta följs.
-- HDCP: skyddat innehåll (köp och hyrfilmer i Apple TV-appen, DRM-strömmar i Safari) spelas inte upp. `rdna4-hdcp=1` kör HDCP 1.4-
-  och 2.2-handskakningarna som ett test över DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)), och länken är
-  då krypterad. FairPlay lär ändå knappast godta drivrutinens egen videoavkodning (issue #109).
+- HDCP: skyddat innehåll (köp och hyrfilmer i Apple TV-appen, DRM-strömmar i Safari) spelas inte upp. Kortets HDCP-firmware läses
+  in vid start (`rdna4-hdcp=0` stänger av det), men länken krypteras först när `debug.rdna4_hdcp` har kört HDCP 1.4- eller
+  2.2-handskakningen över DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). FairPlay lär ändå knappast godta drivrutinens egen
+  videoavkodning (issue #109).
 
 ### Datorer och kort
 

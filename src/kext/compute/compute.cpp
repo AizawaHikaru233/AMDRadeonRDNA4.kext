@@ -2625,9 +2625,9 @@ void RDNA4Compute::dmubWrite(void *ctx, uint32_t reg, uint32_t value) {
 	static_cast<RDNA4Compute *>(ctx)->wr(IpDiscovery::HwDmu, Reg { 2, reg }, value);
 }
 
-// HDCP's trusted applications (rdna4-hdcp=1), as psp_load_fw starts them once all IP firmware is in: the PSP's driver
-// (ASD), then HDCP and DTM (display topology), each with its shared buffer. With rdna4-hdcp=2 a GET_SRM to HDCP proves it
-// runs commands; it changes nothing. The link handshake is RDNA4Device::hdcp1Start (debug.rdna4_hdcp). docs/hdcp-plan.md.
+// HDCP's trusted applications (on by default, rdna4-hdcp=0: not loaded), as psp_load_fw starts them once all IP firmware
+// is in: the PSP's driver (ASD), then HDCP and DTM (display topology), each with its shared buffer. With rdna4-hdcp=2 a
+// GET_SRM to HDCP proves it runs commands; it changes nothing. The link handshake is RDNA4Device::hdcp1Start (debug.rdna4_hdcp). docs/hdcp-plan.md.
 void RDNA4Compute::stageHdcp() {
 	uint32_t on = 0;
 	if (!Trial::bootArg("rdna4-hdcp", on) || !on)

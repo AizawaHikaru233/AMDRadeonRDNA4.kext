@@ -413,6 +413,7 @@ default).
 | `rdna4-hdr=0` | No HDR modes. |
 | `rdna4-audio=0` | No audio over DisplayPort (the card's audio function left to macOS). |
 | `rdna4-gfxoff=0` | The graphics block is not powered down when idle (GFXOFF, about 3 W less while the screen is still). |
+| `rdna4-hdcp=0` | The card's HDCP firmware is not loaded, so `debug.rdna4_hdcp` cannot encrypt a DisplayPort link. |
 | `rdna4-nosleep=1` | Display sleep does nothing (the screen stays on). |
 | `rdna4-rot180=1` | Read the boot display's scanout turned 180 degrees (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) and mirror the hardware cursor with it, for a panel mounted inverted (off by default; `sysctl debug.rdna4_rot180=0/1` switches it live). |
 | `rdna4-noedid=1` | No EDID read (for a monitor that misbehaves on DDC). |
@@ -654,9 +655,10 @@ The programs are `test/metal-bench.m`, `test/ray-bench.m` and `test/mlx-matmul.c
 - Video in browsers can drop frames, seen with a single display (issue #112); `rdna4-headvbl=1` helped its reporter.
 - A VP9 or AV1 stream that changes size between key frames (reference scaling) is not decoded, nor is AV1
   super-resolution. A size change at a key frame is followed.
-- HDCP: protected content (Apple TV app purchases and rentals, DRM streams in Safari) does not play. `rdna4-hdcp=1` runs the
-  HDCP 1.4 and 2.2 handshakes as a test over DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](docs/hdcp-plan.md)), and
-  the link is then encrypted. FairPlay is unlikely to accept the driver's own video decode anyway (issue #109).
+- HDCP: protected content (Apple TV app purchases and rentals, DRM streams in Safari) does not play. The card's HDCP firmware is
+  loaded at startup (`rdna4-hdcp=0` turns this off), but the link is encrypted only after `debug.rdna4_hdcp` has run the HDCP 1.4
+  or 2.2 handshake over DisplayPort ([docs/hdcp-plan.md](docs/hdcp-plan.md)). FairPlay is unlikely to accept the driver's own
+  video decode anyway (issue #109).
 
 ### Machines and cards
 

@@ -197,6 +197,7 @@ static bool builtIn(const char *key, uint32_t &value)
 		{"rdna4-vrr", 1}, {"rdna4-hdr", 1}, {"rdna4-audio", 1}, {"rdna4-gfxoff", 1},   // (2026-11-28)
 		{"rdna4-mes", 6}, {"rdna4-mesdepth", 1}, {"rdna4-vcn", 1}, {"rdna4-gva", 1},   // (2026-12-03)
 		{"rdna4-n48ndepth", 1},   // (2026-12-10)
+		{"rdna4-hdcp", 1},   // (2026-12-27)
 #endif
 		{nullptr, 0},
 	};

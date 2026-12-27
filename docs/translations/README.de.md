@@ -417,6 +417,7 @@ Standard ab).
 | `rdna4-hdr=0` | Keine HDR-Modi. |
 | `rdna4-audio=0` | Kein Audio über DisplayPort (die Audiofunktion der Karte bleibt macOS überlassen). |
 | `rdna4-gfxoff=0` | Der Grafikblock wird im Leerlauf nicht abgeschaltet (GFXOFF, etwa 3 W weniger bei stehendem Bild). |
+| `rdna4-hdcp=0` | Die HDCP-Firmware der Karte wird nicht geladen; `debug.rdna4_hdcp` kann dann keinen DisplayPort-Link verschlüsseln. |
 | `rdna4-nosleep=1` | Der Display-Ruhezustand tut nichts (der Bildschirm bleibt an). |
 | `rdna4-rot180=1` | Den Scanout des Boot-Displays um 180 Grad gedreht auslesen (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) und den Hardware-Cursor entsprechend spiegeln, für ein kopfüber montiertes Panel (standardmäßig aus; `sysctl debug.rdna4_rot180=0/1` schaltet es im laufenden Betrieb um). |
 | `rdna4-noedid=1` | Kein Auslesen der EDID (für einen Monitor, der sich bei DDC danebenbenimmt). |
@@ -661,10 +662,10 @@ Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul
 - Bei Video in Browsern können Frames ausfallen, beobachtet mit einem einzelnen Display (Issue #112); `rdna4-headvbl=1` half dem Melder.
 - Ein VP9- oder AV1-Stream, der seine Größe zwischen Keyframes ändert (Referenzskalierung), wird nicht dekodiert, ebenso wenig
   Super-Resolution bei AV1. Einem Größenwechsel an einem Keyframe wird gefolgt.
-- HDCP: Geschützte Inhalte (Käufe und Leihen in der Apple TV App, DRM-Streams in Safari) werden nicht abgespielt. `rdna4-hdcp=1`
-  führt die Handshakes für HDCP 1.4 und 2.2 testweise über DisplayPort aus (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)); der Link ist dann verschlüsselt. FairPlay würde die eigene Video-Dekodierung des Treibers
-  ohnehin kaum akzeptieren (Issue #109).
+- HDCP: Geschützte Inhalte (Käufe und Leihen in der Apple TV App, DRM-Streams in Safari) werden nicht abgespielt. Die
+  HDCP-Firmware der Karte wird beim Start geladen (`rdna4-hdcp=0` schaltet das ab), der Link wird aber erst verschlüsselt, wenn
+  `debug.rdna4_hdcp` den Handshake für HDCP 1.4 oder 2.2 über DisplayPort ausgeführt hat ([docs/hdcp-plan.md](../hdcp-plan.md)).
+  FairPlay würde die eigene Video-Dekodierung des Treibers ohnehin kaum akzeptieren (Issue #109).
 
 ### Rechner und Karten
 

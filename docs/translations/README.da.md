@@ -416,6 +416,7 @@ Alle uden indledende bindestreg (`name=1`). Funktionerne ovenfor er slået til s
 | `rdna4-hdr=0` | Ingen HDR-tilstande. |
 | `rdna4-audio=0` | Ingen lyd over DisplayPort (kortets lydfunktion overlades til macOS). |
 | `rdna4-gfxoff=0` | Grafikblokken slukkes ikke i tomgang (GFXOFF, omkring 3 W mindre, mens skærmbilledet står stille). |
+| `rdna4-hdcp=0` | Kortets HDCP-firmware indlæses ikke, så `debug.rdna4_hdcp` kan ikke kryptere et DisplayPort-link. |
 | `rdna4-nosleep=1` | Skærmdvale gør intet (skærmen forbliver tændt). |
 | `rdna4-rot180=1` | Læs boot-skærmens scanout drejet 180 grader (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`), og spejl hardwarecursoren med, til et panel monteret på hovedet (slået fra som standard; `sysctl debug.rdna4_rot180=0/1` skifter det live). |
 | `rdna4-noedid=1` | Ingen EDID-læsning (til en skærm, der opfører sig forkert på DDC). |
@@ -657,9 +658,10 @@ Programmerne er `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp
 - Video i browsere kan tabe frames, set med en enkelt skærm (issue #112); `rdna4-headvbl=1` hjalp den, der rapporterede det.
 - En VP9- eller AV1-stream, der skifter størrelse mellem keyframes (reference scaling), afkodes ikke, og det gør AV1
   super-resolution heller ikke. Et størrelsesskift ved et keyframe følges.
-- HDCP: beskyttet indhold (køb og leje i Apple TV-appen, DRM-streams i Safari) afspilles ikke. `rdna4-hdcp=1` kører HDCP 1.4- og
-  2.2-handshakes som en test over DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)), og linket er så
-  krypteret. FairPlay vil næppe acceptere driverens egen videoafkodning alligevel (issue #109).
+- HDCP: beskyttet indhold (køb og leje i Apple TV-appen, DRM-streams i Safari) afspilles ikke. Kortets HDCP-firmware indlæses ved
+  opstart (`rdna4-hdcp=0` slår det fra), men linket krypteres først, når `debug.rdna4_hdcp` har kørt HDCP 1.4- eller
+  2.2-handshaket over DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). FairPlay vil næppe acceptere driverens egen
+  videoafkodning alligevel (issue #109).
 
 ### Maskiner og kort
 

@@ -420,6 +420,7 @@ Allar án bandstriks í byrjun (`name=1`). Eiginleikarnir hér að ofan eru sjá
 | `rdna4-hdr=0` | Engir HDR-skjáhamir. |
 | `rdna4-audio=0` | Ekkert hljóð yfir DisplayPort (hljóðvirkni kortsins látin macOS eftir). |
 | `rdna4-gfxoff=0` | Ekki er slökkt á grafíkhlutanum í lausagangi (GFXOFF, um 3 W minna meðan myndin er kyrr). |
+| `rdna4-hdcp=0` | HDCP-fastbúnaður kortsins er ekki hlaðinn, svo `debug.rdna4_hdcp` getur ekki dulkóðað DisplayPort-tengingu. |
 | `rdna4-nosleep=1` | Skjásvefn gerir ekkert (skjárinn helst á). |
 | `rdna4-rot180=1` | Lesa skjáúttak (scanout) ræsiskjásins snúið um 180 gráður (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) og spegla vélbúnaðarbendilinn með, fyrir skjá sem er festur á hvolfi (sjálfgefið af; `sysctl debug.rdna4_rot180=0/1` skiptir um meðan kerfið keyrir). |
 | `rdna4-noedid=1` | EDID ekki lesið (fyrir skjá sem hegðar sér illa á DDC). |
@@ -658,9 +659,10 @@ Forritin eru `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
 - Myndskeið í vöfrum geta misst ramma, sem sást með einn skjá (issue #112); `rdna4-headvbl=1` hjálpaði þeim sem tilkynnti það.
 - VP9- eða AV1-straumur sem breytir um stærð milli lykilramma (tilvísunarskölun) er ekki afkóðaður, og AV1 super-resolution ekki
   heldur. Stærðarbreytingu við lykilramma er fylgt.
-- HDCP: varið efni (kaup og leiga í Apple TV-forritinu, DRM-straumar í Safari) spilast ekki. `rdna4-hdcp=1` keyrir HDCP 1.4- og
-  2.2-handaböndin til prófunar yfir DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)), og tengingin er þá
-  dulkóðuð. Ólíklegt er hvort sem er að FairPlay samþykki eigin myndskeiðaafkóðun rekilsins (issue #109).
+- HDCP: varið efni (kaup og leiga í Apple TV-forritinu, DRM-straumar í Safari) spilast ekki. HDCP-fastbúnaður kortsins er hlaðinn
+  við ræsingu (`rdna4-hdcp=0` slekkur á því), en tengingin er ekki dulkóðuð fyrr en `debug.rdna4_hdcp` hefur keyrt HDCP 1.4- eða
+  2.2-handabandið yfir DisplayPort ([docs/hdcp-plan.md](../hdcp-plan.md)). Ólíklegt er hvort sem er að FairPlay samþykki eigin
+  myndskeiðaafkóðun rekilsins (issue #109).
 
 ### Vélar og kort
 
