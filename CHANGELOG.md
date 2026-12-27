@@ -13,6 +13,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   On the RX 9070 XT, macOS Tahoe 26.6.2: both DisplayPort monitors encrypted by themselves after the start, a system sleep, display
   sleep, two mode switches and a simulated unplug, by the security processor's own report, with a normal picture on both after a
   start; muted suite clean.
+- **Metal comes up when the card's memory window was moved after the firmware lit the display** (issue #201: Resizable BAR on, resized by
+  OpenCore or Clover, the console reported at an address outside BAR0). The driver found no place for its own memory then. It now takes
+  the console's place from the display pipe that shows it. The state itself was not reproduced here: tried on the RX 9070 XT, macOS
+  Tahoe 26.6.2, with a wrong console address put in on purpose (Metal, sleep and wake, two mode switches, HDCP on both monitors).
 
 ## 0.6.0 (2026-12-27)
 
