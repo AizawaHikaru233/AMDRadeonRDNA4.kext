@@ -4272,6 +4272,28 @@ void RDNA4Compute::gfxLogWaves(const char *why) {
 	}
 }
 
+GfxWaves RDNA4Compute::gfxWavesFor(const RtClient &c, bool any) {
+	enum : uint32_t { kStatus = 0x102, kHwId2 = 0x118 };   // (as gfxLogWaves)
+	GfxWaves waves { c.pasid, c.vmid };
+	const uint32_t index = rdGc(GrbmGfxIndex);
+	auto sq = [&](uint32_t wave, uint32_t reg) {
+		wr(IpDiscovery::HwGc, SqIndIndex, wave | reg << 16);
+		return rdGc(SqIndData);
+	};
+	for (uint32_t at = 0; at < 4 * 2 * 16 && !(any && waves.otherVmid); at++) {   // shader engine, array, WGP
+		wr(IpDiscovery::HwGc, GrbmGfxIndex, (at & 0xf) | (at >> 4 & 1) << 8 | at >> 5 << 16);
+		for (uint32_t wave = 0; wave < 32 && !(any && waves.otherVmid); wave++) {
+			const uint32_t status = sq(wave, kStatus);
+			if (status == ~0u || !(status >> 16 & 1))
+				continue;
+			const uint32_t hw2 = sq(wave, kHwId2), vmid = hw2 >> 24 & 0xf;
+			waves.note(hw2, vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0);
+		}
+	}
+	wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
+	return waves;
+}
+
 // One stuck wave as a disassembler and a reader need it (issue 23: which load went to a wild address, and where that address came
 // from): its SGPRs, lane 0's first VGPRs (SQ_IND indices 0x200 and 0x400 as amdgpu's gfx_v12_0 wave_read_regs, auto-increment bit 11,
 // lane in bits 10:5 of gc_12_0_0_sh_mask.h), and 64 dwords of code from 0x80 bytes before its PC, read through the client's buffers.
@@ -4393,6 +4415,29 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 	if (back)
 		RLOG("gfx: %s: the client's work is ended; the graphics ring is back and stays in service", why);
 	return back;
+}
+
+void RDNA4Compute::gfxClientLose(RtClient &c, const char *why) {
+	mesQueueRemoveLocked(c, why);
+	gfxClientPending = gfxClientPending >= c.gfxOutstanding ? gfxClientPending - c.gfxOutstanding : 0;
+	c.gfxOutstanding = 0;
+}
+
+/* `c` waited as long as a wait may, and only another client's waves are on the pipe: that one's work is ended, not `c`'s, which has not
+ * begun. A runtime client with an MES queue loses the queue, as when its own wait runs out; everybody else's waves are reset by their
+ * address space. ponytail: a Vulkan session's too when it has an MES queue (debug.rdna4_n48nmes), whose engine finds out by its own timeout. */
+bool RDNA4Compute::gfxEndOther(const RtClient &c, const GfxWaves &waves, uint32_t fence, const char *why) {
+	const int slot = vmClientSlotByPasid(waves.otherPasid);
+	RLOG("gfx: %s: vmid %u only waits behind address space %u = PASID %u, pid %d (%s): that one's work is ended", why, c.vmid, waves.otherVmid,
+	     waves.otherPasid, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
+	if (slot < 0 || clients[slot].mesSlot < 0)
+		return gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why);
+	gfxLogWaves(why);
+	gfxClientRetire(clients[slot]);
+	gfxClientLose(clients[slot], why);
+	for (uint32_t ms = 0; ms < 200 && !fenceReached(*c.gfxFenceCpu, fence); ms++)
+		IOSleep(1);
+	return fenceReached(*c.gfxFenceCpu, fence);
 }
 
 void RDNA4Compute::gfxClientWedge(const char *why) {
@@ -4787,34 +4832,44 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	// host's 50 ms in a batch, and the ring was ended under them (2026-11-07). A Vulkan client's unfinished work counts as moving too: its
 	// one long IB ends with its fence alone, and the CP, already in this client's IB, waits on it without moving. coopprobe's 0.3 s rounds
 	// had address space 2's work taken for hung and reset five times (2026-12-08); a real hang is still ended at kMovingMs.
+	// So does another runtime client's, told by its waves on the pipe: behind a dispatch of 0.7 s the paravirtual host's draws were given up
+	// after 81 ms, their address space reset, which ended nothing, and the ring halted for everybody (2026-12-26).
 	static constexpr uint32_t kMovingMs = 2000, kStillMs = 30;
 	const void *owner = c.owner;
 	volatile uint32_t * const fenceCpu = c.gfxFenceCpu;
 	const uint64_t t0 = mach_absolute_time();
-	uint64_t span = 0, moving = 0, still = 0, movedAt = 0, where = 0;
-	uint32_t seen = *fenceCpu;
+	uint64_t span = 0, moving = 0, still = 0;
 	nanoseconds_to_absolutetime(static_cast<uint64_t>(timeoutMs) * 1000000, &span);
 	nanoseconds_to_absolutetime(static_cast<uint64_t>(kMovingMs) * 1000000, &moving);
 	nanoseconds_to_absolutetime(static_cast<uint64_t>(kStillMs) * 1000000, &still);
-	bool done = false;
+	GfxStall stall { t0, span, moving, still };
+	stall.seen = *fenceCpu;
+	bool done = false, behind = false, late = false, own = false;
 	for (uint32_t polls = firstPoll;; polls++) {
 		gfxPump();   // (debug.rdna4_gfxq0depth: the IB waited for may still be held)
 		done = fenceReached(*fenceCpu, fence);
 		const uint64_t now = mach_absolute_time();
 
-		if (done || now - t0 > moving)
+		if (done)
 			break;
 
-		if (now - t0 > span) {
-			const uint64_t at = static_cast<uint64_t>(rdGc(CpIb1BaseLo)) << 32 | rdGc(CpIb1Bufsz);
+		const bool past = now - t0 > span;
+		const uint64_t at = past ? static_cast<uint64_t>(rdGc(CpIb1BaseLo)) << 32 | rdGc(CpIb1Bufsz) : 0;
+		const GfxStall::Next next = stall.step(now, at, *fenceCpu, past && n48nRingBusy());
 
-			if (at != where || *fenceCpu != seen || !movedAt || n48nRingBusy()) {
-				where = at;
-				seen = *fenceCpu;
-				movedAt = now;
-			} else if (now - movedAt > still) {
+		if (next == GfxStall::Next::End) {
+			late = true;
+			break;
+		}
+		if (next == GfxStall::Next::Look) {
+			const GfxWaves waves = gfxWavesFor(c, true);
+			if (stall.hung(now, waves)) {
+				own = waves.mine;
 				break;
 			}
+			if (waves.otherVmid && !behind)
+				RLOG("vmid %u: gfx fence %u waits behind address space %u = PASID %u (%s)", c.vmid, fence, waves.otherVmid, waves.otherPasid, why);
+			behind |= waves.otherVmid != 0;
 		}
 		if (sleepAbortWanted()) {              // P7: a sleep was requested: end the wait WITHOUT wedging the ring (a timeout would halt PFP/ME)
 			waitAborted = true;
@@ -4860,18 +4915,32 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 		gfxClientRetire(c);
 		return true;
 	}
-	RLOG("vmid %u: gfx fence %u not reached after %u ms, the CP still for %u ms (%s)", c.vmid, fence, static_cast<uint32_t>(ns / 1000000),
-	     kStillMs, why);
+	RLOG("vmid %u: gfx fence %u not reached after %u ms, %s (%s)", c.vmid, fence, static_cast<uint32_t>(ns / 1000000),
+	     late ? "as long as a wait may last" : own ? "its own waves run and nothing moves" : "nothing moves and nobody's waves run", why);
+	if (!c.gfxOutstanding)
+		return false;   // it was given up before, with the client's queue: nothing of its is on the ring to end
+	const uint32_t newest = c.gfxFences[c.gfxOutstanding - 1];
+	for (uint32_t i = 0; late && i < 2; i++) {   // (twice: the one ended may have had more than one behind it)
+		GfxWaves waves = gfxWavesFor(c, false);
+		for (uint32_t ms = 0; ms < 20 && waves.none() && !fenceReached(*fenceCpu, newest); ms++) {   // (between two dispatches)
+			IOSleep(1);
+			waves = gfxWavesFor(c, false);
+		}
+		if (!waves.onlyOthers())
+			break;
+		if (gfxEndOther(c, waves, newest, why)) {
+			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+			gfxClientRetire(c);
+			return true;
+		}
+	}
 	/* The wait is over for the caller either way. Everything of this client's on the ring is ended with it: its newest fence coming
 	 * through is what says the ring runs again. */
 	if (c.mesSlot >= 0) {
 		/* M4b: its own MES queue, not the ring: MES takes the queue off (preempting what runs on it); what was on it is given up */
-		mesQueueRemoveLocked(c, why);
-		gfxClientPending = gfxClientPending >= c.gfxOutstanding ? gfxClientPending - c.gfxOutstanding : 0;
-		c.gfxOutstanding = 0;
+		gfxClientLose(c, why);
 		return false;
 	}
-	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
 	if (gfxRingRelease(c.vmid, c.gfxFenceCpu, newest, why))
 		gfxClientRetire(c);
 	else

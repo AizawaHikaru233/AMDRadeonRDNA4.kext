@@ -71,6 +71,7 @@ namespace N48N { struct Ib; }   // n48n.hpp
 #include "hdcpta.hpp"
 #include "rdna4compute.h"
 #include "clientwork.hpp"
+#include "gfxwait.hpp"
 #include "sdma.hpp"
 
 // rdna4-steptrace=<ms> (runtime.cpp): a log line and a pause of that many milliseconds after each step of opening and
@@ -1575,6 +1576,9 @@ private:
 	                       uint32_t firstPoll = 0);   // firstPoll: the busy polls already made (rtWaitGfxFence's, unlocked)
 	bool     pauseUnlocked(const RtClient &client, const void *owner);
 	void     gfxClientWedge(const char *why);
+	void     gfxClientLose(RtClient &client, const char *why);   // its MES queue off, what was on it given up
+	GfxWaves gfxWavesFor(const RtClient &client, bool any);      // whose waves the graphics pipe runs, seen from `client` (any: another's is enough)
+	bool     gfxEndOther(const RtClient &client, const GfxWaves &waves, uint32_t fence, const char *why);   // end that one's work; true: `fence` came
 	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);   // end one address space's hung work
 	void     gfxLogWaves(const char *why);   // where the shader waves are, at a gfx hang
 	void     dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t vmid);   // one stuck wave's registers and code

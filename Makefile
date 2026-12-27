@@ -385,6 +385,10 @@ $(HOST)/test-clientwork: test/test-clientwork.cpp src/kext/compute/clientwork.hp
 	@mkdir -p $(HOST)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror $(KEXT_INC) test/test-clientwork.cpp -o $@
 
+$(HOST)/test-gfxwait: test/test-gfxwait.cpp src/kext/compute/gfxwait.hpp
+	@mkdir -p $(HOST)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror $(KEXT_INC) test/test-gfxwait.cpp -o $@
+
 $(HOST)/test-gputimeline: test/test-gputimeline.cpp src/kext/compute/gputimeline.cpp src/kext/compute/gputimeline.hpp
 	@mkdir -p $(HOST)
 	$(CXX) -std=c++17 -Wall -Wextra $(KEXT_INC) test/test-gputimeline.cpp src/kext/compute/gputimeline.cpp -o $@
@@ -410,7 +414,7 @@ $(MACHSYM_TEST): test/machsym-test.cpp src/kext/common/machsym.cpp src/kext/comm
 	@mkdir -p $(HOST)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -O2 $(KEXT_INC) -o $@ test/machsym-test.cpp src/kext/common/machsym.cpp
 
-test: $(MACHSYM_TEST) $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) $(DSC_TEST) $(HOST)/test-gfx12tri $(HOST)/test-gfx12tricol $(HOST)/test-w12k-pm4 $(HOST)/test-gputimeline $(HOST)/test-clientwork $(MMIO_GUARD_TEST) $(PCIBAR_TEST) $(H264VA_TEST) $(XR_TEST) $(HOST)/pagewalk-test $(HOST)/mesh-test $(HOST)/test-ray-tree
+test: $(MACHSYM_TEST) $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) $(DSC_TEST) $(HOST)/test-gfx12tri $(HOST)/test-gfx12tricol $(HOST)/test-w12k-pm4 $(HOST)/test-gputimeline $(HOST)/test-clientwork $(MMIO_GUARD_TEST) $(PCIBAR_TEST) $(H264VA_TEST) $(XR_TEST) $(HOST)/pagewalk-test $(HOST)/mesh-test $(HOST)/test-ray-tree $(HOST)/test-gfxwait
 	@if [ -f $(ROM) ]; then echo "$(ATOMDUMP) $(ROM)"; $(ATOMDUMP) $(ROM); else echo "$(ATOMDUMP)   (no $(ROM))"; $(ATOMDUMP); fi
 	$(PVSTREAM_TEST)
 	$(PVDRAW_TEST)
@@ -428,6 +432,7 @@ test: $(MACHSYM_TEST) $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $
 	$(HOST)/test-gputimeline
 	$(HOST)/test-clientwork
 	$(HOST)/test-ray-tree
+	$(HOST)/test-gfxwait
 	python3 -I tools/rig/gpu-timeline.py --selftest
 	$(MMIO_GUARD_TEST)
 	sh test/machsym-test.sh $(MACHSYM_TEST)
