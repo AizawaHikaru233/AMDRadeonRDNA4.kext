@@ -46,10 +46,10 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**پشتیبانی‌شده، کاربران آن را اجرا کرده‌اند.** میزکار روی شتاب‌دهندهٔ خود درایور با Metal و OpenGL: روی Sequoia 15.8.2 با سه نمایشگر 4K ‏(یک مشارکت‌کننده، PRهای 45، 61، 119 و 125)، و روی Tahoe 26.7.3 با دو نمایشگر DisplayPort و یک نمایشگر 5K با 240 Hz ‏(issue #106 و issue #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**پشتیبانی‌شده، کاربران آن را اجرا کرده‌اند.** روی کارتی با بازنگری `0xC2` و Tahoe 26.7.2، از نسخهٔ 0.4.0 میزکار با Metal روی کارت ترکیب می‌شود (issue #10)؛ در Sequoia 15.8.3 میزکار شتاب‌دار روی 0.5.4 اجرا می‌شود، ولی در آن Weather.app هنگام کامپایل یکی از کرنل‌های Metal Performance Shaders با خطا متوقف می‌شود (issue #108، باز). 48 واحد محاسباتی آن گزارش می‌شود.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**پشتیبانی‌شده، یک مشارکت‌کننده آن را اجرا کرده است.** با passthrough در اختیار Sequoia 15.8.1 در یک ماشین مجازی Proxmox: میزکار روی شتاب‌دهندهٔ خود درایور با وضوح 3440x1440، بازی‌های Metal، تغییر حالت، و نمایشگر بوت با نرخ نوسازی خودش (PRهای 46-49، 55 و 56). ثابت نگه داشتن فرکانس حافظهٔ آن برای بازه‌های خالی عمودی (vertical blank) کوتاه و محافظ GFXOFF برای ماشین‌های مجازی در PR 54 است (باز). هنوز روی سخت‌افزار واقعی (bare metal) اجرا نشده است.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**آزمایشی: فقط کاربران آن را اجرا کرده‌اند.** روی یک RX 9060 XT 8 GB ‏(سیستم Tahoe 26.6.2، دو نمایشگر HDMI، issue #34) تمام مراحل راه‌اندازی (bring-up) اجرا می‌شود و WindowServer تصویر را روی کارت ترکیب می‌کند: Liquid Glass، Metal و HDMI با 144 و 240 Hz. روی یک RX 9060 XT 16 GB در دستگاهی با iGPU اینتل (سیستم Tahoe 26.7.2، issue #42) راه‌اندازی به پایان می‌رسد اما WindowServer هنگام تنظیم نمایشگرها با خطا متوقف می‌شود (باز). RX 9060 XT کاربری دیگر یک MSI MP243X را با 75 و 100 Hz از طریق DisplayPort راه می‌برد (سیستم Tahoe 26.7.4، issue #127). kext مجموعهٔ فرم‌ور مخصوص همین کارت را در خود دارد (PSP 14.0.2، SMU 14.0.2، SDMA 7.0.0، GC 12.0.0) و آن را بر اساس نسخهٔ GC که کارت گزارش می‌دهد انتخاب می‌کند. آنچه روی یک RX 9060 XT 16 GB در Linux اندازه‌گیری شد: همان آدرس‌های پایهٔ رجیسترها و همان `GB_ADDR_CONFIG` که در RX 9070 XT هست، 2 موتور شیدر (shader engine) و 32 واحد محاسباتی، مسیرهای نمایش VBIOS آن (دو DisplayPort و یک HDMI) که آزمون‌های میزبان آن‌ها را تجزیه کردند، و جریان‌های مثلث و مثلث رنگی kext که درست ترسیم شدند؛ همچنین kext با VBIOS و فرم‌ور همان کارت همهٔ مراحل راه‌اندازی را در شبیه‌ساز طی می‌کند (PR 17). kext اینجا روی هیچ کارت Navi 44 اجرا نشده است.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**آزمایشی: فقط کاربران آن را اجرا کرده‌اند.** روی یک RX 9060 XT 8 GB ‏(سیستم Tahoe 26.6.2، دو نمایشگر HDMI، issue #34) تمام مراحل راه‌اندازی (bring-up) اجرا می‌شود و WindowServer تصویر را روی کارت ترکیب می‌کند: Liquid Glass، Metal و HDMI با 144 و 240 Hz. روی یک RX 9060 XT 16 GB در دستگاهی با iGPU اینتل (سیستم Tahoe 26.7.2، issue #42) راه‌اندازی به پایان می‌رسد اما WindowServer هنگام تنظیم نمایشگرها با خطا متوقف می‌شود (باز). RX 9060 XT کاربری دیگر یک MSI MP243X را با 75 و 100 Hz از طریق DisplayPort راه می‌برد (سیستم Tahoe 26.7.4، issue #127). یک RX 9060 XT 16 GB دیگر با 0.5.11 با شتاب‌دهی کار می‌کند (issue #162). kext مجموعهٔ فرم‌ور مخصوص همین کارت را در خود دارد (PSP 14.0.2، SMU 14.0.2، SDMA 7.0.0، GC 12.0.0) و آن را بر اساس نسخهٔ GC که کارت گزارش می‌دهد انتخاب می‌کند. آنچه روی یک RX 9060 XT 16 GB در Linux اندازه‌گیری شد: همان آدرس‌های پایهٔ رجیسترها و همان `GB_ADDR_CONFIG` که در RX 9070 XT هست، 2 موتور شیدر (shader engine) و 32 واحد محاسباتی، مسیرهای نمایش VBIOS آن (دو DisplayPort و یک HDMI) که آزمون‌های میزبان آن‌ها را تجزیه کردند، و جریان‌های مثلث و مثلث رنگی kext که درست ترسیم شدند؛ همچنین kext با VBIOS و فرم‌ور همان کارت همهٔ مراحل راه‌اندازی را در شبیه‌ساز طی می‌کند (PR 17). kext اینجا روی هیچ کارت Navi 44 اجرا نشده است.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>مانند RX 9060 XT، آزمایش‌نشده؛ فعلاً با نام RX 9060 XT و با شمار واحدهای آن (32 واحد محاسباتی) شناخته می‌شود.</sub> |
 
-هر آنچه میان کارت‌ها فرق می‌کند (اندازهٔ VRAM، موتورهای شیدر، مسیرهای نمایش، محل استخر محاسبات) از کارت خوانده می‌شود، نه اینکه فرض شود (`src/sku.hpp` فقط نام‌ها و تعداد واحدهای محاسباتی را در خود دارد). اگر هر دو مجموعه در `lib/linux-firmware/amdgpu/` باشند، یک kext فرم‌ور هر دو تراشه را حمل می‌کند (`tools/build/fetch-firmware.sh` هر دو را دریافت می‌کند)؛ کارتی که بیلد مجموعهٔ آن را ندارد، در مرحلهٔ فرم‌ور با پیامی که همین را می‌گوید متوقف می‌شود.
+هر آنچه میان کارت‌ها فرق می‌کند (اندازهٔ VRAM، موتورهای شیدر، مسیرهای نمایش، محل استخر محاسبات) از کارت خوانده می‌شود، نه اینکه فرض شود (`src/kext/amdgpu/sku.hpp` فقط نام‌ها و تعداد واحدهای محاسباتی را در خود دارد). اگر هر دو مجموعه در `lib/linux-firmware/amdgpu/` باشند، یک kext فرم‌ور هر دو تراشه را حمل می‌کند (`tools/build/fetch-firmware.sh` هر دو را دریافت می‌کند)؛ کارتی که بیلد مجموعهٔ آن را ندارد، در مرحلهٔ فرم‌ور با پیامی که همین را می‌گوید متوقف می‌شود.
 
 روی یک RX 9060 XT در Linux، خواندن پشت‌سرهم رجیسترهای موتور نمایش (`tools/linux/linux-capture.sh`) دستگاه را در `ODM_MEM_PWR_CTRL2` قفل کرد؛ kext هرگز آن را نمی‌خواند و جزئیات در `docs/emu-linux.md` آمده است.
 
@@ -57,9 +57,9 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 
 | macOS | وضعیت |
 |---|---|
-| <sub>macOS 27 (هستهٔ x86_64، مثلاً Liberator)</sub> | <sub>**هنوز اجرا نشده** (هدف نسخهٔ 0.6.0). kext سیستم Darwin 26 را می‌پذیرد؛ خود Lilu تا زمانی که نسخه‌ای از آن با پشتیبانی از این سیستم منتشر شود، در آنجا به `-lilubetaall` نیاز دارد.</sub> |
+| <sub>macOS 27 (هستهٔ x86_64، مثلاً Liberator)</sub> | <sub>**هنوز اجرا نشده**. kext سیستم Darwin 26 را می‌پذیرد؛ خود Lilu تا زمانی که نسخه‌ای از آن با پشتیبانی از این سیستم منتشر شود، در آنجا به `-lilubetaall` نیاز دارد.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**آزمایش‌شده**: سیستم اصلی آزمایش. همهٔ موارد بخش *قابلیت‌ها* اینجا اجرا می‌شود، از جمله Metal، OpenGL و Vulkan.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**گزارش کاربران**: میزکار روی شتاب‌دهندهٔ درایور روی چند RX 9070 XT ‏(سیستم 26.7.3، issue #23 و issue #40 و PRهای یک مشارکت‌کننده)، یک RX 9070 ‏(سیستم 26.7.3، issue #106 و issue #124) و یک RX 9070 GRE ‏(سیستم 26.7.2، issue #10)؛ نمایشگرهای یک RX 9060 XT ‏(سیستم 26.7.4، issue #127) و راه‌اندازی آن (سیستم 26.7.2، issue #42). اینجا اجرا نشده است.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**گزارش کاربران**: میزکار روی شتاب‌دهندهٔ درایور روی چند RX 9070 XT ‏(سیستم 26.7.3، issue #23 و issue #40 و PRهای یک مشارکت‌کننده)، یک RX 9070 ‏(سیستم 26.7.3، issue #106 و issue #124) و یک RX 9070 GRE ‏(سیستم 26.7.2، issue #10)؛ نمایشگرهای یک RX 9060 XT ‏(سیستم 26.7.4، issue #127) و راه‌اندازی آن (سیستم 26.7.2، issue #42). اینجا اجرا نشده است.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1، 26.8 و بعد از آن</sub> | <sub>**نیازمند آزمایش.** نمایشگرها و محاسبات باید مانند 26.6.2 کار کنند. OpenGL روی کارت به رندرکنندهٔ Tahoe 26.6.2 نیاز دارد (kext آن را هنگام بارگذاری وصله می‌کند؛ هر نسخهٔ دیگری نرم‌افزاری می‌ماند)، و جست‌وجوی IOSurface در درایور از ساختار داخلی IOSurface در 26.6.2 پیروی می‌کند.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**آزمایش‌شده** توسط یک مشارکت‌کننده (Jan Claußen) روی یک RX 9070: میزکار روی شتاب‌دهندهٔ خود درایور با سه نمایشگر 4K ‏(دو تا پشت آداپتورهای غیرفعال DP++)، اتصال داغ، و پنجره‌های OpenGL ‏(در kitty) روی دستگاه Metal درایور؛ زمان‌بندی فریم‌ها برای برنامه‌های GL ‏(مانند Mixxx)، کاغذدیواری ویدیویی و ویدیوی سخت‌افزاری (PR 45). خواب سیستم روی آن دستگاه قابل استفاده نیست (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**گزارش کاربران**: یک AI PRO R9700 که با passthrough در اختیار 15.8.1 در یک ماشین مجازی Proxmox قرار گرفته (یک مشارکت‌کننده، PRهای 46-49 و 54-56) و یک RX 9070 GRE روی 15.8.3 (issue #108)، هر دو با میزکار روی شتاب‌دهندهٔ درایور. اینجا اجرا نشده است.</sub> |
@@ -74,7 +74,7 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 ### نمایشگرها
 
 - نمایشگری که فرم‌ور (GOP) روشن کرده بدون چشمک زدن یا بازنشانی تحویل گرفته می‌شود: EDID آن از طریق DisplayPort AUX یا HDMI DDC خوانده می‌شود، حالت‌هایش به macOS عرضه می‌شود و نام مانیتور در System Settings دیده می‌شود.
-- **تغییر حالت** روی DisplayPort و HDMI، از میان حالت‌های EDID مانیتور: HDMI تا 600 MHz ‏(استاندارد HDMI 2.0 با درهم‌سازی (scrambling)، برای مانیتوری که SCDC را اعلام کند)، و DisplayPort که برای حالت‌های بالاتر از آنچه فرم‌ور آموزش داده، لینکش را kext دوباره آموزش می‌دهد (2560x1440 با 144 Hz، 3840x2160 با 60 Hz). نرخ‌های نوسازی بالا (1920x1080 با 120 و 144 Hz).
+- **تغییر حالت** روی DisplayPort و HDMI، از میان حالت‌های EDID مانیتور: HDMI تا 600 MHz ‏(استاندارد HDMI 2.0 با درهم‌سازی (scrambling)، برای مانیتوری که SCDC را اعلام کند)، و DisplayPort که برای حالت‌های بالاتر از آنچه فرم‌ور آموزش داده، لینکش را kext دوباره آموزش می‌دهد (2560x1440 با 144 Hz، 3840x2160 با 60 Hz). نرخ‌های نوسازی بالا (1920x1080 با 120 و 144 Hz). برای نمایشگر بوتی که به نخستین درگاه DisplayPort کارت وصل است، kext خودش زمان‌بندی‌های موتور نمایش را حساب می‌کند، برای هر حالتی تا 3840x2160 و کلاک پیکسل 1080 MHz.
 - **چند نمایشگر**: تا سه نمایشگر در کنار نمایشگر بوت (`rdna4-heads`)، که دو تای آن هم‌زمان آزمایش شده است. kext پایپ‌های اضافی را خودش روشن می‌کند، با توالی‌های رجیستری که از کد DCN 4.01 خود Linux تولید شده‌اند: HDMI روی هر یک از دو کانکتور HDMI، DisplayPort با آموزش لینک خود kext ‏(`rdna4-head2dp=1`)، و مانیتورهای HDMI پشت آداپتورهای غیرفعال DP++.
 - **اتصال داغ** نمایشگر دوم: با جدا کردن کابل، نمایشگر در macOS آفلاین می‌شود و با وصل کردن دوباره روشن می‌شود، حتی وقتی به کانکتور HDMI دیگر منتقل شود. در Tahoe نمایشگر باید هنگام بوت وصل باشد ([مشکلات شناخته‌شده](#مشکلات-شناختهشده)).
 - **حالت‌های HiDPI و مقیاس‌شده**، بزرگ‌تر از مانیتور («looks like 2560x1440» روی مانیتور 4K)، که روی کارت مقیاس می‌شوند.
@@ -87,16 +87,17 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 
 ### Metal
 
-این درایور، درایور Metal مخصوص خود را برای کارت دارد: یک افزونهٔ Metal ‏(`AMDRadeonRDNA4MTLDriver.bundle`) که Metal.framework اپل آن را بارگذاری می‌کند و روی شتاب‌دهنده و سازوکار ارسال فرمان خود درایور اجرا می‌شود — Metal به‌صورت بومی، بدون GPU مجازی. WindowServer و برنامه‌ها به‌طور پیش‌فرض از آن استفاده می‌کنند (`src/trial.cpp`؛ `rdna4-accel`، `rdna4-nativews`). شیدرها به‌صورت AIR اپل می‌رسند و یک ابزار کمکی آن‌ها را به gfx1201 ترجمه می‌کند (`tools/metal/m3/air2amdgpu.cpp`، LLVM).
+این درایور، درایور Metal مخصوص خود را برای کارت دارد: یک افزونهٔ Metal ‏(`AMDRadeonRDNA4MTLDriver.bundle`) که Metal.framework اپل آن را بارگذاری می‌کند و روی شتاب‌دهنده و سازوکار ارسال فرمان خود درایور اجرا می‌شود — Metal به‌صورت بومی، بدون GPU مجازی. WindowServer و برنامه‌ها به‌طور پیش‌فرض از آن استفاده می‌کنند (`src/kext/common/trial.cpp`؛ `rdna4-accel`، `rdna4-nativews`). شیدرها به‌صورت AIR اپل می‌رسند و یک ابزار کمکی آن‌ها را به gfx1201 ترجمه می‌کند (`src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp`، LLVM).
 
 - میزکار: WindowServer تصویر را روی کارت ترکیب می‌کند و موتور نمایش کارت آن را به نمایشگر می‌فرستد. پنجرهٔ ورود، Dock، Liquid Glass با شیشهٔ محوشده‌اش، پنجره‌های برنامه‌ها، کاغذدیواری‌های متحرک.
-- محاسبات (از جمله dispatchهای غیرمستقیم) و عملیات blit؛ ترسیم به همهٔ شکل‌ها (indexed، instanced، indirect، primitive restart)، توصیفگرهای رأس (با strideهای پویا نیز)، تا هشت پیوست رنگ، آمیختن رنگ (blending، از جمله dual-source)، آزمون‌های عمق و استنسیل، چندنمونه‌گیری 2x و 4x، فضای sRGB، بافت‌ها با سطوح mip، نماها و آرایه‌های بافت، بافت‌های سه‌بعدی، IOSurfaceها.
-- **رهگیری پرتو (ray tracing)**: ساختارهای شتاب‌دهی (primitive و instance) و ray query در شیدرها — سایه‌های رهگیری‌شدهٔ MetalQuake.
-- بازی‌های سه‌بعدی: MetalQuake با 3840x1878 در HDR با 60 فریم در ثانیه.
+- محاسبات (از جمله dispatchهای غیرمستقیم) و عملیات blit؛ ترسیم به همهٔ شکل‌ها (indexed، instanced، indirect، primitive restart)، توصیفگرهای رأس (با strideهای پویا نیز)، تا هشت پیوست رنگ، آمیختن رنگ (blending، از جمله dual-source)، آزمون‌های عمق و استنسیل، چندنمونه‌گیری 2x، 4x و 8x، فضای sRGB، بافت‌ها با سطوح mip، نماها و آرایه‌های بافت، بافت‌های سه‌بعدی، IOSurfaceها.
+- **رهگیری پرتو (ray tracing)**: ساختارهای شتاب‌دهی (مثلث‌ها، جعبه‌های محصورکننده و instance)، ray query و توابع تقاطع در شیدرها، روی شتاب‌دهنده‌های پرتو کارت — سایه‌های رهگیری‌شدهٔ MetalQuake.
+- بازی‌های سه‌بعدی: MetalQuake در HDR روی نمایشگر 4K با حدود 160 فریم در ثانیه.
+- شیدرهای mesh و object، تسلیشن (tessellation)، اشاره‌گرهای تابع، کتابخانه‌های پویا، binary archive، بافرهای فرمان غیرمستقیم (کدگذاری‌شده با CPU یا شیدر)، occlusion query، ‏raster order group، ‏placement heap، ‏MSAA 8x، بافت‌های فشردهٔ BC و مُهرهای زمانی GPU.
 - اجرای WebGL در Safari و Chrome ‏(گزینهٔ `rdna4-webkitgpu`، که به‌طور پیش‌فرض روشن است، به فرایند GPU سندباکس‌شدهٔ Safari اجازه می‌دهد باندل را بارگذاری کند).
 - ابزار `tools/metal/m1/mtlprobe.m` آن را بررسی می‌کند (`mtlprobe all`).
 
-**درایور GPU نیمه‌مجازی Apple** ‏(پیش‌فرض تا قبل از 0.4.0؛ اکنون `rdna4-accel=0 rdna4-pvgpu=1`) به‌عنوان جایگزین حفظ شده است: macOS یک درایور Metal برای GPU نیمه‌مجازی ماشین‌های مجازی خود دارد (`AppleParavirtGPU`) و با `make PVGPU=1`، kext نقش میزبان آن را روی کارت بازی می‌کند (`src/pvgpu.cpp`) و جریان فرمان Apple را روی RX 9070 اجرا می‌کند. این حالت رهگیری پرتو، Metal heap، آرگومان‌بافر (argument buffer) و بافر فرمان غیرمستقیم (indirect command buffer) ندارد و به شیدرها حداکثر 16 بافت در هر مرحله می‌دهد، بنابراین بعضی برنامه‌ها (WebGL در Chrome از طریق Dawn) روی آن اجرا نمی‌شوند.
+**درایور GPU نیمه‌مجازی Apple** ‏(پیش‌فرض تا قبل از 0.4.0؛ اکنون `rdna4-accel=0 rdna4-pvgpu=1`) به‌عنوان جایگزین حفظ شده است: macOS یک درایور Metal برای GPU نیمه‌مجازی ماشین‌های مجازی خود دارد (`AppleParavirtGPU`) و با `make PVGPU=1`، kext نقش میزبان آن را روی کارت بازی می‌کند (`src/kext/pvgpu/pvgpu.cpp`) و جریان فرمان Apple را روی RX 9070 اجرا می‌کند. این حالت رهگیری پرتو، Metal heap، آرگومان‌بافر (argument buffer) و بافر فرمان غیرمستقیم (indirect command buffer) ندارد و به شیدرها حداکثر 16 بافت در هر مرحله می‌دهد، بنابراین بعضی برنامه‌ها (WebGL در Chrome از طریق Dawn) روی آن اجرا نمی‌شوند.
 
 ### OpenGL
 
@@ -104,8 +105,8 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 
 ### Vulkan
 
-- **از طریق MoltenVK** روی Metal: برنامه‌ها و بازی‌های Vulkan مانند هر Mac دیگری اجرا می‌شوند (vkQuake با 3840x2160، حدود 44 فریم در ثانیه). دستگاه Metal خود درایور آرگومان‌بافرهای Metal را دارد، بنابراین MoltenVK بدون تغییر روی آن اجرا می‌شود؛ روی درایور نیمه‌مجازی Apple ‏(که آن‌ها را ندارد) `userspace/moltenvk/install.sh` ‏(یک بار برای هر کاربر) آن‌ها را خاموش می‌کند.
-- **درایور RADV**، یعنی درایور Vulkan پروژهٔ Mesa که برای macOS ساخته شده است (`make mesa`، `userspace/vulkan/`): Vulkan روی کارت بدون Metal، در پنجره‌ها (`VK_EXT_metal_surface`)، تا سه برنامه هم‌زمان. برنامه‌هایی که از loader گروه Khronos استفاده می‌کنند آن را از طریق مانیفست داخل باندل درایور پیدا می‌کنند (پایین‌تر)؛ `userspace/vulkan/radv-app.sh` از برنامه‌ای که بر پایهٔ MoltenVK ساخته شده یک کپی می‌سازد که روی RADV اجرا می‌شود (vkQuake با 3840x2160، حدود 84 فریم در ثانیه).
+- **از طریق MoltenVK** روی Metal: برنامه‌ها و بازی‌های Vulkan مانند هر Mac دیگری اجرا می‌شوند. دستگاه Metal خود درایور آرگومان‌بافرهای Metal را دارد، بنابراین MoltenVK بدون تغییر روی آن اجرا می‌شود؛ روی درایور نیمه‌مجازی Apple ‏(که آن‌ها را ندارد) `src/gpubundle/vulkan/moltenvk/install.sh` ‏(یک بار برای هر کاربر) آن‌ها را خاموش می‌کند.
+- **درایور RADV**، یعنی درایور Vulkan پروژهٔ Mesa که برای macOS ساخته شده است (`make mesa`، `src/gpubundle/vulkan/`): Vulkan روی کارت بدون Metal، در پنجره‌ها (`VK_EXT_metal_surface`)، تا شش برنامه هم‌زمان. برنامه‌هایی که از loader گروه Khronos استفاده می‌کنند آن را از طریق مانیفست داخل باندل درایور پیدا می‌کنند (پایین‌تر)؛ `src/gpubundle/vulkan/radv-app.sh` از برنامه‌ای که بر پایهٔ MoltenVK ساخته شده یک کپی می‌سازد که روی RADV اجرا می‌شود.
 
 ### ویدیو
 
@@ -128,11 +129,13 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 
 ### محاسبات
 
-ابزار `rdna4-run` و کتابخانهٔ `librdna4` کرنل‌های gfx1201 را (به همان شکلی که clang می‌سازد) از برنامه‌هایی که با دسترسی root اجرا می‌شوند روی کارت اجرا می‌کنند: بافرها در VRAM، انتقال‌های DMA، یک dispatch سه‌بعدی، و هر کلاینت در فضای آدرس خودش. SGEMM با 10-12 TFLOPS و واحدهای ماتریس (WMMA) با 53 TFLOPS در FP16. بخش *محیط اجرای محاسبات* را در پایین ببینید.
+ابزار `rdna4-run` و کتابخانهٔ `librdna4` کرنل‌های gfx1201 را (به همان شکلی که clang می‌سازد) از برنامه‌هایی که با دسترسی root اجرا می‌شوند روی کارت اجرا می‌کنند: بافرها در VRAM، انتقال‌های DMA، یک dispatch سه‌بعدی، و هر کلاینت در فضای آدرس خودش. SGEMM با 10-12 TFLOPS و واحدهای ماتریس (WMMA) با 99 TFLOPS در FP16. بخش *محیط اجرای محاسبات* را در پایین ببینید.
 
 ### یادگیری ماشین (MLX)
 
-**آزمایشی، از نسخهٔ 0.5.10.** کتابخانهٔ [MLX](https://github.com/ml-explore/mlx) از Apple، وقتی برای x86_64 با بک‌اند Metal فعال ساخته شود (یک خط از `CMakeLists.txt` آن)، روی دستگاه Metal درایور اجرا می‌شود: ریاضیات عنصربه‌عنصر، کاهش‌ها (reduction)، softmax، مرتب‌سازی، RMS norm، RoPE، ضرب ماتریس و scaled dot-product attention همگی با نتایج MLX روی CPU یکسان‌اند (`test/mlx-ops.cpp`). ضرب ماتریس‌ها فعلاً از SIMD-group shuffle استفاده می‌کند، نه از واحدهای ماتریس کارت، بنابراین کند است (حدود 0.6 TFLOPS در FP32)، و ضرب‌های پی‌درپی 4096x4096 ممکن است کارت را تا راه‌اندازی مجدد قفل کند (در دست بررسی). اعداد تصادفی MLX ‏(`mx.random`) هنوز ترجمه نمی‌شوند.
+**آزمایشی، از 0.5.10.** [MLX](https://github.com/ml-explore/mlx) اپل که برای x86_64 با backend روشن Metal ساخته شود (یک خط از `CMakeLists.txt` آن)، روی دستگاه Metal درایور اجرا می‌شود. هر 72 عملیاتی که `test/mlx-ops.cpp` بررسی می‌کند نتیجهٔ درست می‌دهد و اعداد تصادفی (`mx.random`) کار می‌کنند. ضرب ماتریسی 4096x4096 با حدود 28 TFLOPS در FP32 و روی واحدهای ماتریسی کارت با 124 TFLOPS در FP16 اجرا می‌شود.
+
+BF16 هم از واحدهای ماتریسی استفاده می‌کند و ضرب ماتریس‌های کوانتیزه‌شده نیز میان عملیات بررسی‌شده است. تاکنون فقط عملیات تکی آزمایش شده‌اند، نه یک مدل کامل مانند مدل زبانی.
 
 ### توان
 
@@ -150,16 +153,25 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 
 </div>
 
-برنامه‌ای در نوار منو برای کارت و درایور. نصب‌کننده `RDNA4Gadget.app` را در /Applications قرار می‌دهد؛ `make gadget` آن را از `userspace/gadget` می‌سازد. به macOS 13 یا جدیدتر نیاز دارد.
+برنامه‌ای در نوار منو برای کارت و درایور. نصب‌کننده `RDNA4Gadget.app` را در /Applications قرار می‌دهد؛ `make gadget` آن را از `src/gadget` می‌سازد. به macOS 13 یا جدیدتر نیاز دارد.
 
 - **داده‌های حسگرها**: دمای کارت، و اگر بخواهید توان آن، در نوار منو. با یک کلیک، دمای داغ‌ترین نقطه (hotspot)، فرکانس‌های GPU و حافظه، بار، فن و حافظهٔ ویدیویی در حال استفاده نمایش داده می‌شود، همراه با نمودارهای دما و توان در دو دقیقهٔ گذشته.
 - زبانهٔ **Driver**: نسخهٔ نصب‌شده در کنار آخرین نسخهٔ منتشرشده، با یک اعلان هنگام انتشار نسخهٔ جدید. درایور را نصب، به‌روزرسانی و حذف می‌کند: kext در پارتیشن EFI که OpenCore از آن بوت شده قرار می‌گیرد و `config.plist` قدیمی به‌عنوان راه بازگشت نگه داشته می‌شود. بیلدهای آزمایشی فقط در صورت درخواست شما عرضه می‌شوند.
 - زبانهٔ **Tweaks**: قابلیت Super Resolution ‏(AMD FSR 1) با مقیاس رندر و میزان وضوح (sharpness)، MetalFX از طریق AMD FSR، ‏FSR 4 برای بازی‌های Windows زیر Wine، و Anti-Lag و Anti-Lag 2.
 - زبانهٔ **Fans**: منحنی فن خود کارت یا یک منحنی سفارشی پنج‌نقطه‌ای، و اینکه فن هنگام خنک بودن کارت بایستد یا نه (zero RPM).
 - **افزونه‌های دیگر GPU**: کلیدهای SMC یک افزونهٔ GPU برای VirtualSMC ‏(`TGDD`، `TG0P`، ...) در صورت وجود نمایش داده می‌شوند.
-- **زبان‌ها** (از نسخهٔ بعدی): برنامه از زبان macOS پیروی می‌کند، به همان 18 زبانی که این README دارد.
+- **زبان‌ها**: برنامه از زبان macOS پیروی می‌کند، به همان 18 زبانی که این README دارد.
 
 ## نصب
+
+از نسخهٔ 0.6.0 به بعد، نصب‌کننده همهٔ کارها را انجام می‌دهد، از جمله پارتیشن EFI:
+
+1. **Lilu نسخهٔ 1.7.1 یا جدیدتر** را در `Kernel → Add` فعال کنید و `csr-active-config`، `SecureBootModel` و BIOS را مطابق [تنظیمات OpenCore](#تنظیمات-opencore) تنظیم کنید: نصب‌کننده دربارهٔ دو مورد اول هشدار می‌دهد و هیچ‌کدام را تغییر نمی‌دهد. یک نسخهٔ سالم و امتحان‌شده از EFI خود را روی یک حافظهٔ USB نگه دارید.
+2. فایل `AMDRadeonRDNA4-<version>.dmg` و سپس بستهٔ درون آن را باز کنید. بسته امضا نشده است، بنابراین macOS بار اول آن را رد می‌کند: به **System Settings → Privacy & Security** بروید و روی **Open Anyway** کلیک کنید. یا در Terminal: `sudo installer -pkg AMDRadeonRDNA4-<version>.pkg -target /`.
+3. نصب‌کننده پارتیشن EFI را که OpenCore از آن بوت شده پیدا و متصل (mount) می‌کند، kext را در آن کپی می‌کند، آن را بعد از Lilu به `config.plist` می‌افزاید، kextهای گرافیکی دیگر را خاموش می‌کند و `boot-args`، `NVRAM → Delete` و `ResizeAppleGpuBars` را تنظیم می‌کند. `config.plist` و kext قبلی در `EFI/rdna4-backups` می‌مانند. اگر نتواند این کار را با اطمینان انجام دهد (نبود Lilu، وجود vault، یا OpenCore روی دو پارتیشن)، دلیل را می‌گوید و چیزی را تغییر نمی‌دهد.
+4. سیستم را راه‌اندازی مجدد کنید.
+
+### به‌صورت دستی
 
 1. از **Lilu نسخهٔ 1.7.1 یا جدیدتر** استفاده کنید.
 2. فایل `AMDRadeonRDNA4.kext` را (از یک نسخهٔ منتشرشده یا از `Build/AMDRadeonRDNA4-<version>-RELEASE/`) در `EFI/OC/Kexts/` کپی کنید و یک مدخل `Kernel → Add` **بعد از Lilu** اضافه کنید:
@@ -180,13 +192,7 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
    - **کاهش محدودیت AMFI** تا امضاهای ad hoc پذیرفته شوند، با یکی از این دو:
      - افزودن `amfi_get_out_of_my_way=0x1` به `boot-args` ‏(ساده‌ترین راه، و آنچه سیستم اصلی آزمایش استفاده می‌کند)، یا
      - افزودن [`AMFIPass.kext`](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/main/payloads/Kexts/Acidanthera/AMFIPass-v1.4.1-RELEASE.zip) در `Kernel → Add` بعد از Lilu — این کار library validation در AMFI را برای بقیهٔ سیستم روشن نگه می‌دارد. در macOS جدیدتر از آنچه بیلد این kext می‌شناسد (Tahoe با v1.4.1 به این نیاز دارد)، `-amfipassbeta` را به `boot-args` اضافه کنید.
-6. درایور فضای کاربر (Metal، OpenGL، Vulkan) را از `AMDRadeonRDNA4-<version>.pkg` متعلق به **همان نسخهٔ منتشرشدهٔ** kext نصب کنید و سپس سیستم را راه‌اندازی مجدد کنید:
-
-   ```bash
-   sudo installer -pkg AMDRadeonRDNA4-0.5.11.pkg -target /
-   ```
-
-   یا روی آن دوبار کلیک کنید؛ بسته امضا نشده است، بنابراین بار اول Finder آن را رد می‌کند: روی آن Control-کلیک کنید و **Open** را انتخاب کنید. آنچه نصب می‌کند: [درایور Metal، OpenGL و Vulkan](#درایور-metal-opengl-و-vulkan).
+6. درایور فضای کاربر (Metal، OpenGL، Vulkan) را از `AMDRadeonRDNA4-<version>.pkg` متعلق به **همان نسخهٔ منتشرشدهٔ** kext نصب کنید، در حالی که تیک **Kernel extension** در بخش **Customize** برداشته شده است، و سپس سیستم را راه‌اندازی مجدد کنید. آنچه نصب می‌کند: [درایور Metal، OpenGL و Vulkan](#درایور-metal-opengl-و-vulkan).
 
 هنگام آزمایش، یک نسخهٔ سالم و امتحان‌شده از EFI خود را روی یک حافظهٔ USB نگه دارید. `rdna4-off=1` این افزونه را خاموش می‌کند و `-liluoff` همهٔ افزونه‌های Lilu را؛ در این صورت macOS فریم‌بافر معمول خود را اجرا می‌کند.
 
@@ -207,22 +213,22 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 | USB | یک نقشهٔ پورت (در Tahoe، USBToolBox نسخهٔ 1.2.0 یا جدیدتر) | بدون آن ممکن است صفحه‌کلید و ماوس اصلاً کار نکنند |
 | خواب سیستم | اگر USB دستگاه را بیدار نمی‌کند: USBWakeFixup و یک `SSDT-USBW` برای GPE برد شما | بعضی بردها USB را از طریق GPE‌ای بیدار می‌کنند که هیچ چیز آن را در اختیار نمی‌گیرد (GPE 8 در سیستم اصلی آزمایش) |
 
-اسکریپت `tools/package/efi.sh` ‏(که در `Contents/Resources` باندل درایور هم هست) بخش‌های kext، آرگومان‌های بوت، `NVRAM → Delete` و `ResizeAppleGpuBars` این جدول را روی یک EFI متصل‌شده (mount) اعمال می‌کند و یک پشتیبان نگه می‌دارد. وضعیت SIP و Secure Boot را بدون تغییر دادنشان گزارش می‌کند. این اسکریپت با پیکربندی‌های نمونه آزمایش شده و هنوز روی یک EFI واقعی آزمایش نشده است، پس نسخهٔ USB خود را نگه دارید. ابتدا آن را با `--dry-run` امتحان کنید:
+اسکریپت `tools/package/efi.sh` ‏(که در `Contents/Resources` باندل درایور هم هست) همان چیزی است که نصب‌کننده اجرا می‌کند. پارتیشن EFI را که OpenCore از آن بوت شده پیدا و متصل (mount) می‌کند، بخش‌های kext، آرگومان‌های بوت، `NVRAM → Delete` و `ResizeAppleGpuBars` این جدول را روی آن اعمال می‌کند و یک پشتیبان نگه می‌دارد؛ `--efi /Volumes/EFI` به‌جای آن یک EFI متصل‌شده را مشخص می‌کند. وضعیت SIP و Secure Boot را بدون تغییر دادنشان گزارش می‌کند. با این حال نسخهٔ USB خود را نگه دارید و ابتدا آن را با `--dry-run` امتحان کنید:
 
 ```bash
-sh tools/package/efi.sh install --efi /Volumes/EFI --kext AMDRadeonRDNA4.kext --dry-run
+sudo sh tools/package/efi.sh install --kext AMDRadeonRDNA4.kext --dry-run
 ```
 
 بررسی یک پیکربندی بدون تغییر دادن آن:
 
 ```bash
-sh tools/package/efi.sh check --efi /Volumes/EFI
+sudo sh tools/package/efi.sh check
 ```
 
 بازگشت به `config.plist` و kext پیش از آخرین نصب:
 
 ```bash
-sh tools/package/efi.sh remove --efi /Volumes/EFI
+sudo sh tools/package/efi.sh remove
 ```
 
 ### به‌روزرسانی از 0.3.3
@@ -242,11 +248,12 @@ sh tools/package/efi.sh remove --efi /Volumes/EFI
 
 | انتخاب | چه چیزی |
 |--------|------|
+| Kernel extension ‏(خود kext) | kext و تنظیماتش روی پارتیشن EFI؛ برای انجام دستی کار EFI تیک آن را بردارید |
 | درایور Metal ‏(الزامی) | باندل درایور که در پایین آمده؛ LaunchDaemonهای `org.rdna4.air2amdgpu` ‏(مترجم شیدر برای WindowServer، لاگ در `/var/log/rdna4-air2amdgpu.log`) و `org.rdna4.iop` ‏(CoreDisplay را برای هر بوت تنظیم می‌کند، لاگ در `/var/log/rdna4-iop.log`)؛ `/usr/local/bin/rdna4-run` |
 | لاگ‌های بوت | یک LaunchDaemon به نام `org.rdna4.logd`: لاگ هستهٔ هر بوت در `/var/log/rdna4` |
 | Vulkan (RADV) | مانیفست RADV در `/usr/local/share/vulkan/icd.d`، جایی که loader Vulkan گروه Khronos جست‌وجو می‌کند |
 
-این بسته جایگزین چیزهایی است که اسکریپت‌های جداگانهٔ هر جزء در 0.3 نصب می‌کردند. برای حذف آن: `sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` ‏(kext روی EFI باقی می‌ماند).
+این بسته جایگزین چیزهایی است که اسکریپت‌های جداگانهٔ هر جزء در 0.3 نصب می‌کردند. برای حذف آن: `sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` ‏(ابتدا kext را روی EFI خاموش می‌کند).
 
 درایور فضای کاربر یک باندل واحد به نام `AMDRadeonRDNA4MTLDriver.bundle` است که در `/Library/GPUBundles` نصب می‌شود، تنها جایی که Metal درایور شخص ثالث را از آن بارگذاری می‌کند:
 
@@ -255,13 +262,14 @@ sh tools/package/efi.sh remove --efi /Volumes/EFI
 | `MacOS/AMDRadeonRDNA4MTLDriver` | درایور Metal؛ kext نام آن را به Metal می‌دهد (`MetalPluginName`) |
 | `Frameworks/AMDRadeonRDNA4.framework` | کتابخانهٔ `librdna4`، کلاینت محیط اجرای kext، همراه با هدرهای آن و نسخهٔ ABI مربوط به kext که برای آن ساخته شده است |
 | `Frameworks/libvulkan_radeon.dylib` | درایور RADV؛ `Resources/radeon_icd.json` مانیفست آن برای loader Vulkan گروه Khronos است |
-| `Helpers/` | مترجم شیدر `air2amdgpu`، `rdna4-run`، `rdna4-iop`، `rdna4-logd` |
+| `Helpers/` | مترجم شیدر `air2amdgpu`، `rdna4-run`، `rdna4-iop`، `rdna4-logd`، `rdna4-fan-apply` |
+| `PlugIns/RDNA4VideoDecoders.bundle` | رمزگشاهای ویدیویی که VideoToolbox بار می‌کند |
 
 همه چیز درون باندل می‌ماند: سندباکس WindowServer اجازه نمی‌دهد کتابخانه‌ها را از `/Library/Frameworks` نگاشت کند. Metal فقط وقتی باندلی را از `/Library/GPUBundles` بارگذاری می‌کند که محافظت سیستم فایل SIP خاموش باشد (بیت 1 در `csr-active-config`). kext و باندل باید از یک نسخهٔ منتشرشدهٔ واحد باشند (در 0.4.0 نام باندل از `AMDRadeonRDNA4Metal.bundle` تغییر کرد).
 
-برای توسعه، `sudo tools/metal/native/install.sh <bundle>` فقط باندل درایور را با باندلی از یک بیلد جایگزین می‌کند.
+برای توسعه، `sudo src/gpubundle/install.sh <bundle>` فقط باندل درایور را با باندلی از یک بیلد جایگزین می‌کند.
 
-به هیچ آرگومان بوتی نیاز نیست: پیش‌فرض‌های درایور (`src/trial.cpp`) همان میزکار شتاب‌دار است، یعنی WindowServer و Metal روی شتاب‌دهندهٔ خود درایور. برای استفاده از GPU نیمه‌مجازی Apple روی کارت به‌جای آن (میزکار پیش از 0.4.0)، `rdna4-accel=0 rdna4-pvgpu=1` را تنظیم کنید.
+به هیچ آرگومان بوتی نیاز نیست: پیش‌فرض‌های درایور (`src/kext/common/trial.cpp`) همان میزکار شتاب‌دار است، یعنی WindowServer و Metal روی شتاب‌دهندهٔ خود درایور. برای استفاده از GPU نیمه‌مجازی Apple روی کارت به‌جای آن (میزکار پیش از 0.4.0)، `rdna4-accel=0 rdna4-pvgpu=1` را تنظیم کنید.
 
 ## آرگومان‌های بوت
 
@@ -324,12 +332,12 @@ sh tools/package/efi.sh remove --efi /Volumes/EFI
 
 روی کارتی که درایور macOS ندارد، macOS فریم‌بافر فرم‌ور را با `IONDRVFramebuffer` عمومی Apple و boot NDRV آن راه می‌برد، که فقط یک حالت را می‌شناسد و از مانیتور هیچ نمی‌داند. هر درخواستی که آن درایور از NDRV خود می‌کند از `IONDRVFramebuffer::doDriverIO` می‌گذرد.
 
-1. **قلاب (hook)** ‏(`src/plugin.cpp`): Lilu مسیر `doDriverIO` را تغییر می‌دهد؛ به فریم‌بافرهای روی کارت Navi 48 خود kext پاسخ می‌دهد و به بقیه کد Apple. ‏(یک kext مستقل `IOFramebuffer` نمی‌تواند بارگذاری شود: چارچوب آن در system kernel collection قرار دارد، OpenCore به boot collection تزریق می‌کند، و Tahoe مسیر `/Library/Extensions` را به روی kextهای با امضای ad hoc می‌بندد.)
-2. **دستگاه** (`src/device.cpp`): رجیسترهای BAR5، VBIOS، IP discovery، پایپی که فرم‌ور روشن کرده، EDID مانیتورها، جدول حالت‌ها.
-3. **پاسخ‌ها** (`src/ndrv.cpp`): حالت‌ها، زمان‌بندی‌ها، وضعیت اتصال، EDID و توان نمایشگر از وضعیت kext پاسخ داده می‌شوند؛ کد Apple سمت IOFramebuffer را نگه می‌دارد (ذخیرهٔ موقت حالت‌ها، کنسول، مدیریت توان).
-4. **نمایشگرها**: تغییر حالت‌ها، پایپ‌های اضافی، آموزش لینک و خواب به موتور نمایش می‌روند، بیشتر از طریق فرمان‌های میکروکنترلر نمایش (DMUB)، همان‌طور که `amdgpu` انجام می‌دهد (`src/modeset.cpp`، `src/pipe2.cpp`، `src/dptrain.cpp`).
-5. **محاسبات** (`src/compute.cpp`، `src/runtime.cpp`): PSP فرم‌ورها را بارگذاری می‌کند، سپس SMU، موتورهای گرافیک و محاسبات، موتورهای کپی و جدول‌های صفحهٔ GPU بالا می‌آیند.
-6. **مسیر Metal** ‏(`make PVGPU=1`): به‌طور پیش‌فرض kext شتاب‌دهندهٔ خود را منتشر می‌کند (`src/rdna4accel.cpp`، `src/ioaccel_thunks.cpp`) و نام باندل درایور Metal خود را به Metal می‌دهد، و WindowServer و برنامه‌ها روی آن اجرا می‌شوند؛ جریان فرمان از طریق محیط اجرای kext ارسال می‌شود (`src/n48nkext.cpp`) و شیدرها را `air2amdgpu` از AIR ترجمه می‌کند. با `rdna4-accel=0 rdna4-pvgpu=1`، kext به‌جای آن میزبان `AppleParavirtGPU` اپل می‌شود (`src/pvgpu.cpp`) و جریان فرمان آن را روی کارت اجرا می‌کند. در هر دو حالت، تصویر نمایشگرها را موتور نمایش کارت می‌فرستد (`src/pvscanout.hpp`).
+1. **قلاب (hook)** ‏(`src/kext/common/plugin.cpp`): Lilu مسیر `doDriverIO` را تغییر می‌دهد؛ به فریم‌بافرهای روی کارت Navi 48 خود kext پاسخ می‌دهد و به بقیه کد Apple. ‏(یک kext مستقل `IOFramebuffer` نمی‌تواند بارگذاری شود: چارچوب آن در system kernel collection قرار دارد، OpenCore به boot collection تزریق می‌کند، و Tahoe مسیر `/Library/Extensions` را به روی kextهای با امضای ad hoc می‌بندد.)
+2. **دستگاه** (`src/kext/display/device.cpp`): رجیسترهای BAR5، VBIOS، IP discovery، پایپی که فرم‌ور روشن کرده، EDID مانیتورها، جدول حالت‌ها.
+3. **پاسخ‌ها** (`src/kext/display/ndrv.cpp`): حالت‌ها، زمان‌بندی‌ها، وضعیت اتصال، EDID و توان نمایشگر از وضعیت kext پاسخ داده می‌شوند؛ کد Apple سمت IOFramebuffer را نگه می‌دارد (ذخیرهٔ موقت حالت‌ها، کنسول، مدیریت توان).
+4. **نمایشگرها**: تغییر حالت‌ها، پایپ‌های اضافی، آموزش لینک و خواب به موتور نمایش می‌روند، بیشتر از طریق فرمان‌های میکروکنترلر نمایش (DMUB)، همان‌طور که `amdgpu` انجام می‌دهد (`src/kext/display/modeset.cpp`، `src/kext/display/pipe2/pipe2.cpp`، `src/kext/io/dp/dptrain.cpp`).
+5. **محاسبات** (`src/kext/compute/compute.cpp`، `src/kext/compute/runtime.cpp`): PSP فرم‌ورها را بارگذاری می‌کند، سپس SMU، موتورهای گرافیک و محاسبات، موتورهای کپی و جدول‌های صفحهٔ GPU بالا می‌آیند.
+6. **مسیر Metal** ‏(`make PVGPU=1`): به‌طور پیش‌فرض kext شتاب‌دهندهٔ خود را منتشر می‌کند (`src/kext/accel/rdna4accel.cpp`، `src/kext/accel/ioaccel_thunks.S`) و نام باندل درایور Metal خود را به Metal می‌دهد، و WindowServer و برنامه‌ها روی آن اجرا می‌شوند؛ جریان فرمان از طریق محیط اجرای kext ارسال می‌شود (`src/kext/compute/n48nkext.cpp`) و شیدرها را `air2amdgpu` از AIR ترجمه می‌کند. با `rdna4-accel=0 rdna4-pvgpu=1`، kext به‌جای آن میزبان `AppleParavirtGPU` اپل می‌شود (`src/kext/pvgpu/pvgpu.cpp`) و جریان فرمان آن را روی کارت اجرا می‌کند. در هر دو حالت، تصویر نمایشگرها را موتور نمایش کارت می‌فرستد (`src/kext/pvgpu/pvscanout.hpp`).
 
 آنچه هر لایه پیدا کرده در رجیستری منتشر می‌شود (`AtomBIOS,*`، `Discovery,*`، `Pipe,*`، `Modes,Count`، `VRAM,TotalMB`، ...) و با `ioreg` قابل مشاهده است.
 
@@ -345,7 +353,7 @@ sudo rdna4-run sensors                # temperature, power, clocks
 sudo rdna4-run load k.hsaco my_kernel # load a code object, describe a kernel
 ```
 
-از زبان C، با `userspace/rdna4-run/librdna4.h`:
+از زبان C، با `src/gpubundle/include/librdna4.h`:
 
 ```c
 rdna4_t gpu;              rdna4_open(&gpu);
@@ -359,7 +367,7 @@ rdna4_read(&gpu, &c, 0, host, n * 4);
 rdna4_close(&gpu);
 ```
 
-کرنل‌ها kernargهای خود و تا 64 KiB LDS برای هر work-group را دریافت می‌کنند؛ کرنل‌هایی که به حافظهٔ scratch یا اشاره‌گرهای dispatch و صف نیاز دارند هنگام بارگذاری رد می‌شوند و دلیل آن در لاگ هسته نوشته می‌شود.
+کرنل‌ها kernargهای خود، تا 64 KiB LDS برای هر work-group و تا 16 KiB حافظهٔ scratch برای هر lane دریافت می‌کنند؛ کرنل‌هایی که اشاره‌گر dispatch یا صف بخواهند هنگام بارگذاری رد می‌شوند و دلیل آن در لاگ هسته نوشته می‌شود.
 
 ## ساخت
 
@@ -373,7 +381,8 @@ make PVGPU=1                    # the Metal path: the driver's own Metal driver 
 make PVGPU=1 metal-helper       # the shader translator for it
 make mesa && make vkcube        # RADV and Khronos's vkcube
 make metal-driver               # AMDRadeonRDNA4MTLDriver.bundle: the Metal driver with librdna4, RADV and the helpers
-make package                    # AMDRadeonRDNA4-<version>.pkg: the bundle and its daemons in one installer
+make package                    # AMDRadeonRDNA4-<version>.pkg and .dmg: the kext, the bundle and its daemons in one installer
+make package GADGET=0           # the same without the menu bar app, which needs Xcode
 make CONFIG=DEBUG               # unoptimised, with DEBUG defined
 make test                       # host-side tests: parsers, EDID fixtures, the display engines' plans against Linux's
 make clean                      # what make built (make distclean: all of Build/)
@@ -381,6 +390,8 @@ tools/build/amdxc64.sh          # optional: Proton's amdxc64.dll from lib/wine (
 ```
 
 نتایج در `Build/AMDRadeonRDNA4-<version>-<RELEASE|DEBUG>/` قرار می‌گیرند (kext، باندل درایور، و `bin/` با برنامه‌ها)؛ `make product-dir` نام آن پوشه را چاپ می‌کند. این `Makefile` با GNU make 3.81 که همراه macOS می‌آید و با BSD make کار می‌کند؛ `AMDRadeonRDNA4.xcodeproj` رابطی برای آن است.
+
+بدون Xcode، ابزارهای خط فرمان آن (Command Line Tools) برای `make metal-driver` و `make package GADGET=0` کافی‌اند: در این حالت کامپایلری که macOS برای برنامه‌ها دارد کتابخانه‌های Metal باندل را می‌سازد (`tools/metal/metalc.m`). کتابخانه‌هایی که این‌گونه ساخته شوند به همان macOS که روی آن ساخته شده‌اند یا نسخه‌ای جدیدتر نیاز دارند: آنچه را دیگران نصب خواهند کرد با Xcode بسازید.
 
 روی **Linux / WSL**، با یک زنجیره‌ابزار [osxcross](https://github.com/tpoechtrager/osxcross) که از یک SDK macOS ساخته شده است (ld64 اپل برای باندل‌های kext لازم است): `tools/build/build-osxcross.sh`. `make test` فقط به clang نیاز دارد.
 
@@ -399,40 +410,82 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 اینکه هر پوشه و هر فایل منبع چیست: [docs/index.md](../index.md). یادداشت‌های طراحی و اندازه‌گیری‌های GPU نیمه‌مجازی در `docs/m0-pvgpu.md` و `docs/m1-stream.md`، و یادداشت‌های درایور Metal بومی در `docs/native-metal-spike.md` آمده است.
 
+## کارایی
+
+در 2026-12-27 با 0.6.0 روی یک RX 9070 XT با Resizable BAR روشن، یک Ryzen 7 9700X و macOS Tahoe 26.6.2 اندازه‌گیری شد. هر عدد میانهٔ سه اجراست.
+
+**مرجع آزمایش‌های پروژه یک مک با Apple M5 است** (GPU هشت‌هسته‌ای، 16 GB، macOS 26.5.2): آزمون‌های Metal در `test/` روی آن هم اجرا می‌شوند و نتایج کارت با نتایج درایور خود اپل مقایسه می‌شود. جدول‌ها سرعت آن را برای مقایسه می‌آورند. یکی کارت گرافیک رومیزی است و دیگری GPU درون پردازنده، پس این‌ها دو دستگاه را مقایسه می‌کنند، نه دو درایور را.
+
+| آزمون | RX 9070 XT | Apple M5 |
+|---|---|---|
+| ضرب و جمع در FP32 | 40 TFLOPS | 3.0 TFLOPS |
+| کرنلی که بافرهای 4 MiB را می‌خواند و می‌نویسد | 3230 GB/s | 299 GB/s |
+| کرنلی که بافرهای 256 MiB را می‌خواند و می‌نویسد | 575 GB/s | 130 GB/s |
+| کپی بافرهای 4 MiB | 2220 GB/s | 300 GB/s |
+| کپی بافرهای 256 MiB | 574 GB/s | 133 GB/s |
+| 1000 فراخوانی رسم | 1.11 ms | 0.25 ms |
+| 10000 فراخوانی رسم | 11.2 ms | 0.77 ms |
+| ساخت ساختار شتاب‌دهی برای 131072 مثلث | 23 ms | 3.9 ms |
+| پرتو به تپه‌هایی از 131072 مثلث, از دوربین | 6700 میلیون/s | 3950 میلیون/s |
+| پرتو به تپه‌هایی از 131072 مثلث, در جهت‌های تصادفی | 2080 میلیون/s | 2650 میلیون/s |
+| پرتو به 131072 مثلث پراکنده, از دوربین | 878 میلیون/s | 1570 میلیون/s |
+| پرتو به 131072 مثلث پراکنده, در جهت‌های تصادفی | 514 میلیون/s | 340 میلیون/s |
+| پرتو به 2000 نسخه از یک مش, از دوربین | 1530 میلیون/s | 1960 میلیون/s |
+| پرتو به 2000 نسخه از یک مش, در جهت‌های تصادفی | 721 میلیون/s | 1040 میلیون/s |
+
+سرعت انتقال، بایت‌های خوانده‌شده و نوشته‌شده را با هم می‌شمارد. M5 در فراخوانی‌های رسم، در ساخت ساختارهای شتاب‌دهی و در چهار آزمون از شش آزمون پرتو جلوتر است.
+
+| بازی‌ها روی کارت | نتیجه |
+|---|---|
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, path tracing در Vulkan، ‏1920x1080، محاسبه در 1280x720 | 118.0 fps |
+
+| MLX: ضرب ماتریسی | RX 9070 XT | Apple M5 |
+|---|---|---|
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
+
+کارت MLX 0.34.0 را اجرا کرد. M5 نسخهٔ MLX 0.32.1 را همان‌گونه که Homebrew می‌سازد اجرا کرد، بدون کرنل‌های شتاب‌دهنده‌های عصبی M5؛ نسخه‌ای که آن‌ها را داشته باشد اندازه‌گیری نشده است. وقتی یکی از ماتریس‌ها یا هر دو ترانهاده باشند، FP32 روی کارت با 14 تا 31 TFLOPS اجرا می‌شود.
+
+برنامه‌ها `test/metal-bench.m`، `test/ray-bench.m` و `test/mlx-matmul.cpp` هستند.
+
 ## مشکلات شناخته‌شده
 
 ### مانیتورها و حالت‌ها
 
 - در Tahoe، نمایشگری که هنگام بوت وصل نبوده، اگر بعداً وصل شود روشن نمی‌شود: سیستم را در حالی که نمایشگر وصل است راه‌اندازی مجدد کنید. (`rdna4-accelbare=0` مانند پیش از Tahoe، که در آن کار می‌کند، پورت‌های بی‌استفاده را به WindowServer نشان می‌دهد؛ در Tahoe امتحان نشده است.)
-- بعضی حالت‌های سریع DisplayPort رد می‌شوند و نمایشگر روی حالتی کندتر می‌ماند: بدون DSC، نمایشگر بوت به زمان‌بندی‌ای از جدول خود kext نیاز دارد. با ثبت یک issue که نام مانیتور و خط‌های `modes:` لاگ را داشته باشد، آن حالت اضافه می‌شود (مانند issue #107، issue #127 و issue #132).
+- حالت‌های سریع DisplayPort بدون DSC فقط برای نمایشگر بوتی که به نخستین درگاه DisplayPort کارت وصل است حساب می‌شوند، تا 3840x2160. روی درگاه‌های دیگر و در حالت‌های عریض‌تر، اگر زمان‌بندی در جدول خود kext نباشد نمایشگر در حالتی کندتر می‌ماند. یک issue با نام مانیتور و خط‌های `modes:` لاگ برای افزودن آن کافی است.
 - فشرده‌سازی Display Stream Compression ‏(DSC، برای حالت‌هایی مانند 3840x2160 با 120، 144 و 240 Hz) فقط روی نمایشگر بوت DisplayPort، روی نخستین کانکتور DisplayPort کارت، و با کنسول OpenCore در اندازهٔ خود آن حالت کار می‌کند. حالت 4K با 240 Hz ممکن است در کنار یک نمایشگر دوم در دسترس نباشد. DSC روی نمایشگر دوم کار نمی‌کند.
-- تا نسخهٔ 0.5.11، نمایشگر بوت DisplayPort اگر برقش قطع شود، نه اینکه فقط کابلش جدا شود، سیاه می‌ماند تا حالت نمایش آن تغییر کند (برای نسخهٔ بعدی رفع شده است). پس از آن، روی مانیتور Samsung Odyssey G70D رنگ‌های HDR در 144 Hz رنگ‌پریده دیده می‌شوند تا نمایشگر یک بار به خواب برود و بیدار شود.
 - حالت‌های بزرگ‌تر از کنسول OpenCore روی نمایشگر بوت DisplayPort فقط وقتی کار می‌کنند که تنها نمایشگر متصل باشد. نمایشگر بوت HDMI در اندازهٔ کنسول می‌ماند، مگر یک مانیتور 4K پشت آداپتور غیرفعال DP++. تنظیم `Resolution` در OpenCore روی `Max` از هر دو مشکل جلوگیری می‌کند.
 - از DisplayPort MST پشتیبانی نمی‌شود (مانیتورهای زنجیره‌ای (daisy chain)، هاب‌ها و داک‌های MST).
 - از HDMI 2.1 ‏(FRL) پشتیبانی نمی‌شود: HDMI حداکثر به 600 MHz می‌رسد، یعنی 3840x2160 با 60 Hz.
 - پخش HDR فقط روی نمایشگر بوت DisplayPort که EDID آن HDR10 را بپذیرد کار می‌کند، و داده‌های مسترینگ به مانیتور واگذار می‌شود.
 - صدا از طریق HDMI وجود ندارد.
-- روی نمایشگر HDR، نرخ نوسازی ثابتی که در Displays انتخاب شده ممکن است پس از راه‌اندازی مجدد به Variable برگردد (issue #52).
 
 ### گرافیک، محاسبات و ویدیو
 
-- درایور Metal تسلیشن (tessellation)، بافر فرمان غیرمستقیم و placement heap ندارد. پرس‌وجوهای انسداد (occlusion query) همیشه «قابل مشاهده» جواب می‌دهند، بنابراین حذف اجسام پوشیده (occlusion culling) همه چیز را ترسیم می‌کند.
-- در حالت نیمه‌مجازی (`rdna4-accel=0 rdna4-pvgpu=1`) رهگیری پرتو، Metal heap، آرگومان‌بافر و بافر فرمان غیرمستقیم وجود ندارد و حداکثر 16 بافت در هر مرحله ممکن است، بنابراین WebGL در Chrome اجرا نمی‌شود. درایور بومی (پیش‌فرض) همهٔ این‌ها را دارد، به‌جز بافر فرمان غیرمستقیم.
+- اجرای فرمان‌هایی که شیدر کدگذاری کرده باعث می‌شود CPU منتظر کارت بماند، در هر اجرا یک بار. ترسیم با تسلیشن هم تا وقتی کارت هنوز ضریب‌های آن را می‌نویسد همین‌طور است.
+- در حالت نیمه‌مجازی (`rdna4-accel=0 rdna4-pvgpu=1`) رهگیری پرتو، Metal heap، آرگومان‌بافر و بافر فرمان غیرمستقیم وجود ندارد و حداکثر 16 بافت در هر مرحله ممکن است، بنابراین WebGL در Chrome اجرا نمی‌شود. درایور بومی (پیش‌فرض) همهٔ این‌ها را دارد.
 - اجرای OpenGL روی کارت به رندرکنندهٔ Tahoe 26.6.2 نیاز دارد؛ در نسخه‌های دیگر Tahoe، ‏OpenGL نرم‌افزاری اجرا می‌شود.
 - فریمی را که در حال اجراست نمی‌توان قطع کرد: کارت فقط در فاصلهٔ میان کارها از کار گرافیکی یک برنامه به برنامهٔ دیگر می‌رود، بنابراین یک بازی سنگین ممکن است میزکار را دچار لکنت کند. ترسیمی که قفل کند به راه‌اندازی مجدد نیاز دارد.
 - پنجره‌های Chromium و Electron گاهی بلوک‌های 64 پیکسلی از تصویری قدیمی‌تر را نشان می‌دهند (issue #114).
 - ویدیو در مرورگرها ممکن است فریم از دست بدهد؛ این مورد با یک نمایشگر تنها دیده شده است (issue #112)؛ `rdna4-headvbl=1` به گزارش‌دهندهٔ آن کمک کرد.
 - جریان VP9 یا AV1 که اندازه‌اش میان فریم‌های کلیدی تغییر کند (reference scaling) رمزگشایی نمی‌شود، و super-resolution در AV1 نیز همین‌طور. تغییر اندازه در فریم کلیدی دنبال می‌شود.
-- کتابخانهٔ MLX: ضرب‌های پی‌درپی ماتریس‌های 4096x4096 ممکن است کارت را تا راه‌اندازی مجدد قفل کند، و `mx.random` ترجمه نمی‌شود.
-- محافظت HDCP: محتوای محافظت‌شده (خریدها و اجاره‌های برنامهٔ Apple TV، پخش‌های DRM در Safari) پخش نمی‌شود. `rdna4-hdcp=1` به‌عنوان آزمایش handshakeهای HDCP 1.4 و 2.2 را از طریق DisplayPort اجرا می‌کند (`debug.rdna4_hdcp`، [docs/hdcp-plan.md](../hdcp-plan.md))؛ تا نسخهٔ 0.5.11 لینک رمزگذاری را گزارش نکرده است. به هر حال بعید است FairPlay رمزگشایی ویدیوی خود درایور را بپذیرد (issue #109).
+- محافظت HDCP: محتوای محافظت‌شده (خریدها و اجاره‌های برنامهٔ Apple TV، پخش‌های DRM در Safari) پخش نمی‌شود. `rdna4-hdcp=1` به‌عنوان آزمایش handshakeهای HDCP 1.4 و 2.2 را از طریق DisplayPort اجرا می‌کند (`debug.rdna4_hdcp`، [docs/hdcp-plan.md](../hdcp-plan.md))؛ در این حالت لینک رمزگذاری می‌شود. به هر حال بعید است FairPlay رمزگشایی ویدیوی خود درایور را بپذیرد (issue #109).
 
 ### دستگاه‌ها و کارت‌ها
 
 - کارت باید نمایشگر اصلی فرم‌ور باشد. اگر GPU دیگری اصلی باشد (مثلاً یک iGPU اینتل)، محاسبات و Metal درایور شروع به کار نمی‌کنند.
-- فرکانس حافظه در بالاترین سطح خود می‌ماند، که مصرف توان در بیکاری را بالا می‌برد، تا وقتی نمایشگری غیر از نمایشگر بوت با 4K کار می‌کند، تا وقتی حالت نمایشگر بوت بالاتر از 600 MHz است (4K با 144 Hz)، و در حالت‌هایی که بازهٔ خالی عمودی آن‌ها کوتاه‌تر از 600 us است (بیشتر نرخ‌های نوسازی بالا، و بسیاری از حالت‌های 60 Hz با reduced blanking).
+- فرکانس حافظه در بالاترین سطح خود می‌ماند، که مصرف توان در بیکاری را بالا می‌برد، تا وقتی نمایشگری غیر از نمایشگر بوت با 4K کار می‌کند، تا وقتی حالت نمایشگر بوت بالاتر از 600 MHz است (4K با 144 Hz)، و در حالت‌هایی که بازهٔ خالی عمودی آن‌ها کوتاه‌تر از 600 us است (بیشتر نرخ‌های نوسازی بالا، و بسیاری از حالت‌های 60 Hz با reduced blanking). هنگام خواب نمایشگرها آزاد می‌شود.
 - کارت‌های Navi 44 ‏(RX 9060 XT و RX 9060) فقط روی دستگاه‌های کاربران اجرا شده‌اند. روی یکی از آن‌ها WindowServer هنگام تنظیم نمایشگرها متوقف می‌شود (issue #42).
 - روی یک RX 9070 GRE در Sequoia 15.8.3، برنامهٔ Weather.app هنگام باز شدن بسته می‌شود (issue #108).
 - وقتی کارت با passthrough در اختیار یک ماشین مجازی باشد (Proxmox، VFIO)، ممکن است میزبان را قفل کند، اگر macOS خاموش یا راه‌اندازی مجدد شده باشد و ماشین مجازی دوباره شروع به کار کند (issue #130).
+- روی یک RX 9070 XT ‏(Tahoe 26.7.5)، با Resizable BAR روشن Metal راه نمی‌افتد و با خاموش بودن آن نمایشگر 4K سوسو می‌زند. علت هنوز معلوم نیست (issue #201).
 
 ## مجوز
 

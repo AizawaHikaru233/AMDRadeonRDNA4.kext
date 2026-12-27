@@ -57,11 +57,11 @@ navn.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Understøttet, kørt af brugere.** Skrivebordet på driverens egen accelerator med Metal og OpenGL: Sequoia 15.8.2 med tre 4K-skærme (en bidragyder, PRs 45, 61, 119, 125), Tahoe 26.7.3 med to DisplayPort-skærme og en 5K-skærm ved 240 Hz (issues #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Understøttet, kørt af brugere.** På et kort med revision `0xC2` under Tahoe 26.7.2 laver skrivebordet compositing på kortet med Metal fra 0.4.0 (issue #10); under Sequoia 15.8.3 kører det accelererede skrivebord på 0.5.4, hvor Weather.app afbryder under kompileringen af en Metal Performance Shaders-kernel (issue #108, åben). Kortets 48 compute units rapporteres.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Understøttet, kørt af en bidragyder.** Videregivet via passthrough til Sequoia 15.8.1 i en Proxmox-VM: skrivebordet på driverens egen accelerator ved 3440x1440, Metal-spil, skift af skærmtilstand og boot-skærmen ved dens egen opdateringsfrekvens (PRs 46-49, 55, 56). Fastholdelsen af hukommelsesclocken ved korte vertikale blankingintervaller og GFXOFF-beskyttelsen til VM'er ligger i PR 54 (åben). Endnu ikke kørt direkte på hardwaren uden VM.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Eksperimentel: kun kørt af brugere.** På et RX 9060 XT 8 GB (Tahoe 26.6.2, to HDMI-skærme, issue #34) kører hele initialiseringen, og WindowServer laver compositing på kortet: Liquid Glass, Metal, HDMI ved 144 og 240 Hz. På et RX 9060 XT 16 GB i en maskine med en Intel-iGPU (Tahoe 26.7.2, issue #42) gennemføres initialiseringen, men WindowServer afbryder, mens den sætter skærmene op (åben). En anden brugers RX 9060 XT driver en MSI MP243X ved 75 og 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). Kexten har kortets eget firmwaresæt med (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valgt ud fra den GC-version, kortet rapporterer. Målt på et RX 9060 XT 16 GB under Linux: de samme registerbaser og samme `GB_ADDR_CONFIG` som på RX 9070 XT, 2 shader engines og 32 compute units, skærmstierne i kortets VBIOS (to DisplayPort, én HDMI) parset af host-testene, og kextens trekant- og farvetrekant-streams tegner korrekt; kexten kører også gennem alle initialiseringstrin i emulatoren med det korts VBIOS og firmware (PR 17). Her er den ikke blevet kørt på et Navi 44-kort.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Eksperimentel: kun kørt af brugere.** På et RX 9060 XT 8 GB (Tahoe 26.6.2, to HDMI-skærme, issue #34) kører hele initialiseringen, og WindowServer laver compositing på kortet: Liquid Glass, Metal, HDMI ved 144 og 240 Hz. På et RX 9060 XT 16 GB i en maskine med en Intel-iGPU (Tahoe 26.7.2, issue #42) gennemføres initialiseringen, men WindowServer afbryder, mens den sætter skærmene op (åben). En anden brugers RX 9060 XT driver en MSI MP243X ved 75 og 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). Et andet RX 9060 XT 16 GB kører accelereret med 0.5.11 (issue #162). Kexten har kortets eget firmwaresæt med (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), valgt ud fra den GC-version, kortet rapporterer. Målt på et RX 9060 XT 16 GB under Linux: de samme registerbaser og samme `GB_ADDR_CONFIG` som på RX 9070 XT, 2 shader engines og 32 compute units, skærmstierne i kortets VBIOS (to DisplayPort, én HDMI) parset af host-testene, og kextens trekant- og farvetrekant-streams tegner korrekt; kexten kører også gennem alle initialiseringstrin i emulatoren med det korts VBIOS og firmware (PR 17). Her er den ikke blevet kørt på et Navi 44-kort.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>Som RX 9060 XT, utestet; det navngives og tælles indtil videre som et RX 9060 XT (32 compute units).</sub> |
 
 Alt, hvad der adskiller kortene (VRAM-størrelse, shader engines, skærmstier, compute-puljens placering), læses fra
-kortet og antages ikke (`src/sku.hpp` indeholder kun navnene og antallet af compute units). Én kext indeholder firmwaren til
+kortet og antages ikke (`src/kext/amdgpu/sku.hpp` indeholder kun navnene og antallet af compute units). Én kext indeholder firmwaren til
 begge chips, når begge sæt ligger i `lib/linux-firmware/amdgpu/` (`tools/build/fetch-firmware.sh` henter begge); et kort, hvis sæt
 buildet mangler, stopper på firmwaretrinnet med en meddelelse, der siger det.
 
@@ -72,9 +72,9 @@ På et RX 9060 XT under Linux frøs maskinen ved `ODM_MEM_PWR_CTRL2`, da display
 
 | macOS | Status |
 |---|---|
-| <sub>macOS 27 (x86_64-kerne, f.eks. Liberator)</sub> | <sub>**Endnu ikke kørt** (målet for 0.6.0). Kexten accepterer Darwin 26; Lilu selv har brug for `-lilubetaall` der, indtil en Lilu-release understøtter det.</sub> |
+| <sub>macOS 27 (x86_64-kerne, f.eks. Liberator)</sub> | <sub>**Endnu ikke kørt**. Kexten accepterer Darwin 26; Lilu selv har brug for `-lilubetaall` der, indtil en Lilu-release understøtter det.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Testet**: det primære testsystem. Alt under *Funktioner* kører her, også Metal, OpenGL og Vulkan.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Rapporteret af brugere**: skrivebordet på driverens accelerator på RX 9070 XT-kort (26.7.3, issues #23 og #40 og en bidragyders PRs), et RX 9070 (26.7.3, issues #106 og #124), et RX 9070 GRE (26.7.2, issue #10); et RX 9060 XT's skærme (26.7.4, issue #127) og initialisering (26.7.2, issue #42). Ikke kørt her.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Rapporteret af brugere**: skrivebordet på driverens accelerator på RX 9070 XT-kort (26.7.3, issues #23 og #40 og en bidragyders PRs), et RX 9070 (26.7.3, issues #106 og #124), et RX 9070 GRE (26.7.2, issue #10); et RX 9060 XT's skærme (26.7.4, issue #127) og initialisering (26.7.2, issue #42). Ikke kørt her.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 og senere</sub> | <sub>**Skal testes.** Skærmene og compute bør køre som på 26.6.2. OpenGL på kortet kræver rendereren fra Tahoe 26.6.2 (kexten patcher den, når den indlæses; alle andre versioner forbliver i software), og driverens IOSurface-opslag følger IOSurface-internals i 26.6.2.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**Testet** af en bidragyder (Jan Claußen) på et RX 9070: skrivebordet på driverens egen accelerator med tre 4K-skærme (to bag passive DP++-adaptere), hot-plug og OpenGL-vinduer (kitty) på driverens Metal-device; frame pacing for GL-apps (Mixxx), video-baggrundsbilledet og hardwarevideo (PR 45). Systemdvale kan ikke bruges på den maskine (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Rapporteret af brugere**: et AI PRO R9700 videregivet via passthrough til 15.8.1 i en Proxmox-VM (en bidragyder, PRs 46-49, 54-56) og et RX 9070 GRE på 15.8.3 (issue #108), begge med skrivebordet på driverens accelerator. Ikke kørt her.</sub> |
@@ -90,9 +90,11 @@ Lilu **1.7.1 eller nyere** kræves på macOS 26 (ældre Lilu slår sig selv fra 
 
 - Den skærm, som firmwaren (GOP) tændte, overtages uden blink eller reset: dens EDID læses over DisplayPort AUX eller
   HDMI DDC, dens tilstande tilbydes macOS, og skærmen vises med navn i Systemindstillinger.
-- **Skift af skærmtilstand** på DisplayPort og HDMI, ud fra skærmens EDID-tilstande: HDMI op til 600 MHz (HDMI 2.0, scramblet,
-  til en skærm, der annoncerer SCDC), DisplayPort med linket gentrænet af kexten til tilstande over det, firmwaren
-  trænede (2560x1440 ved 144 Hz, 3840x2160 ved 60 Hz). Høje opdateringsfrekvenser (1920x1080 ved 120 og 144 Hz).
+- **Skift af skærmtilstand** på DisplayPort og HDMI, ud fra skærmens EDID-tilstande: HDMI op til 600 MHz (HDMI 2.0, scramblet, til
+  en skærm, der annoncerer SCDC), DisplayPort med linket gentrænet af kexten til tilstande over det, firmwaren trænede (2560x1440
+  ved 144 Hz, 3840x2160 ved 60 Hz). Høje opdateringsfrekvenser (1920x1080 ved 120 og 144 Hz). For en boot-skærm på kortets første
+  DisplayPort-stik beregner kext'en selv skærmmotorens timinger, for enhver tilstand op til 3840x2160 og en pixelclock på 1080
+  MHz.
 - **Flere skærme**: op til tre ved siden af boot-skærmen (`rdna4-heads`), to testet samtidig. Kexten tænder selv de
   ekstra pipes med registersekvenser genereret fra Linux' egen DCN 4.01-kode: HDMI på begge HDMI-stik,
   DisplayPort med kextens egen link training (`rdna4-head2dp=1`), HDMI-skærme bag passive DP++-adaptere.
@@ -117,25 +119,28 @@ Lilu **1.7.1 eller nyere** kræves på macOS 26 (ældre Lilu slår sig selv fra 
 
 Driveren har sin egen Metal-driver til kortet: et Metal-plug-in (`AMDRadeonRDNA4MTLDriver.bundle`), som Apples
 Metal.framework indlæser, og som kører på driverens egen accelerator og command submission — Metal nativt, uden virtuel GPU.
-WindowServer og apps bruger det som standard (`src/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shadere ankommer som Apples
-AIR og oversættes til gfx1201 af et hjælpeprogram (`tools/metal/m3/air2amdgpu.cpp`, LLVM).
+WindowServer og apps bruger det som standard (`src/kext/common/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shadere ankommer som Apples
+AIR og oversættes til gfx1201 af et hjælpeprogram (`src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp`, LLVM).
 
 - Skrivebordet: WindowServer laver compositing på kortet, og billedet sendes ud af kortets display engine. Login-vinduet,
   Dock, Liquid Glass med dets slørede glas, apps' vinduer, de animerede baggrundsbilleder.
-- Compute (også indirekte dispatches) og blits; draws i alle former (indekseret, instanseret, indirekte, primitive restart),
-  vertex descriptors (også med dynamiske strides), op til
-  otte farve-attachments, blending (også dual-source blending), dybde- og stenciltest, 2x og 4x multisampling,
-  sRGB, teksturer med mip-niveauer, teksturvisninger og -arrays, 3D-teksturer, IOSurfaces.
-- **Ray tracing**: accelerationsstrukturer (primitive og instance) og ray queries i shadere — MetalQuakes
-  ray-tracede skygger.
-- 3D-spil: MetalQuake ved 3840x1878 i HDR med 60 billeder i sekundet.
+- Compute (også indirekte dispatches) og blits; draws i alle former (indekseret, instanseret, indirekte, primitive
+  restart), vertex descriptors (også med dynamiske strides), op til otte farve-attachments, blending (også dual-source
+  blending), dybde- og stenciltest, 2x, 4x og 8x multisampling, sRGB, teksturer med mip-niveauer, teksturvisninger og
+  -arrays, 3D-teksturer, IOSurfaces.
+- **Ray tracing**: accelerationsstrukturer (trekanter, bounding boxes og instanser), ray queries og intersection
+  functions i shadere, på kortets ray accelerators — MetalQuakes ray-tracede skygger.
+- 3D-spil: MetalQuake i HDR på en 4K-skærm med omkring 160 billeder i sekundet.
+- Mesh- og object-shadere, tessellation, funktionspointere, dynamiske biblioteker, binary archives, indirect command
+  buffers (kodet af CPU'en eller en shader), occlusion queries, raster order groups, placement heaps, 8x MSAA,
+  BC-komprimerede teksturer og GPU-tidsstempler.
 - WebGL i Safari og Chrome (Safaris sandboxede GPU-proces får lov at indlæse bundlet via `rdna4-webkitgpu`, slået til som
   standard).
 - `tools/metal/m1/mtlprobe.m` tjekker det (`mtlprobe all`).
 
 **Apples paravirtuelle GPU** (standarden før 0.4.0; nu `rdna4-accel=0 rdna4-pvgpu=1`) er bevaret som alternativ:
 macOS leveres med en Metal-driver til den paravirtuelle GPU i sine virtuelle maskiner (`AppleParavirtGPU`), og med `make PVGPU=1`
-optræder kexten som dens host på kortet (`src/pvgpu.cpp`) og kører Apples command stream på RX 9070. Den har ingen ray
+optræder kexten som dens host på kortet (`src/kext/pvgpu/pvgpu.cpp`) og kører Apples command stream på RX 9070. Den har ingen ray
 tracing, Metal-heaps, argument buffers eller indirect command buffers og giver shadere højst 16 teksturer pr. trin, så
 nogle apps (Chromes WebGL via Dawn) kører ikke på den.
 
@@ -147,13 +152,13 @@ med rendereren fra Tahoe 26.6.2 (kexten patcher den, når den indlæses).
 
 ### Vulkan
 
-- **Via MoltenVK** på Metal: Vulkan-apps og -spil kører som på enhver Mac (vkQuake ved 3840x2160, omkring 44 billeder i
-  sekundet). Driverens egen Metal-device har Metal argument buffers, så MoltenVK kører uændret på den; på Apples
-  paravirtuelle driver (som mangler dem) slår `userspace/moltenvk/install.sh` (én gang pr. bruger) dem fra.
-- **RADV**, Mesas Vulkan-driver, bygget til macOS (`make mesa`, `userspace/vulkan/`): Vulkan på kortet uden
-  Metal, i vinduer (`VK_EXT_metal_surface`), op til tre programmer ad gangen. Programmer, der bruger Khronos' loader, finder
-  den via manifestet i driver-bundlet (se nedenfor); `userspace/vulkan/radv-app.sh` laver en kopi af en app bygget
-  mod MoltenVK, som kører på RADV (vkQuake ved 3840x2160, omkring 84 billeder i sekundet).
+- **Via MoltenVK** på Metal: Vulkan-apps og -spil kører som på enhver Mac. Driverens egen Metal-device har Metal
+  argument buffers, så MoltenVK kører uændret på den; på Apples paravirtuelle driver (som mangler dem) slår
+  `src/gpubundle/vulkan/moltenvk/install.sh` (én gang pr. bruger) dem fra.
+- **RADV**, Mesas Vulkan-driver, bygget til macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan på kortet uden Metal, i
+  vinduer (`VK_EXT_metal_surface`), op til seks programmer ad gangen. Programmer, der bruger Khronos' loader, finder den
+  via manifestet i driver-bundlet (se nedenfor); `src/gpubundle/vulkan/radv-app.sh` laver en kopi af en app bygget mod
+  MoltenVK, som kører på RADV.
 
 ### Video
 
@@ -187,18 +192,19 @@ sysctl debug.rdna4_n48nmes=1` (eller `rdna4-n48nmes`) giver i stedet Vulkan-apps
 
 ### Compute
 
-`rdna4-run` og `librdna4` kører gfx1201-kernels (som clang bygger dem) på kortet fra programmer, der kører som root: buffere
-i VRAM, DMA-overførsler, en 3D-dispatch, hver klient i sit eget adresserum. SGEMM med 10-12 TFLOPS, matrixenhederne
-(WMMA) med 53 TFLOPS i FP16. Se *Compute-runtime* nedenfor.
+`rdna4-run` og `librdna4` kører gfx1201-kernels (som clang bygger dem) på kortet fra programmer, der kører som root: buffere i
+VRAM, DMA-overførsler, en 3D-dispatch, hver klient i sit eget adresserum. SGEMM med 10-12 TFLOPS, matrixenhederne (WMMA) med 99
+TFLOPS i FP16. Se *Compute-runtime* nedenfor.
 
 ### Maskinlæring (MLX)
 
-**Eksperimentel, siden 0.5.10.** Apples [MLX](https://github.com/ml-explore/mlx), bygget til x86_64 med sin
-Metal-backend slået til (én linje i dens `CMakeLists.txt`), kører på driverens Metal-device: elementvis matematik, reduktioner,
-softmax, sortering, RMS norm, RoPE, matrixmultiplikation og scaled dot-product attention stemmer alle overens med MLX på CPU'en
-(`test/mlx-ops.cpp`). Matrixmultiplikationer bruger indtil videre SIMD-group shuffles, ikke kortets matrixenheder, så de er
-langsomme (omkring 0,6 TFLOPS i FP32), og gentagne 4096x4096-multiplikationer kan få kortet til at hænge indtil en genstart
-(undersøges). MLX' tilfældige tal (`mx.random`) oversættes endnu ikke.
+**Eksperimentelt, siden 0.5.10.** Apples [MLX](https://github.com/ml-explore/mlx), bygget til x86_64 med Metal-backenden slået til
+(én linje i dens `CMakeLists.txt`), kører på driverens Metal-enhed. Alle 72 operationer, som `test/mlx-ops.cpp` kontrollerer,
+giver de rigtige resultater, og tilfældige tal (`mx.random`) virker. En matrixmultiplikation på 4096x4096 kører med omkring 28
+TFLOPS i FP32 og, på kortets matrixenheder, med 124 TFLOPS i FP16.
+
+BF16 bruger også matrixenhederne, og kvantiserede matrixmultiplikationer er blandt de kontrollerede operationer. Indtil nu er
+kun enkelte operationer testet, ikke en hel model som f.eks. en sprogmodel.
 
 ### Strømstyring
 
@@ -225,7 +231,7 @@ langsomme (omkring 0,6 TFLOPS i FP32), og gentagne 4096x4096-multiplikationer ka
 </div>
 
 En menulinje-app til kortet og driveren. Installeren lægger `RDNA4Gadget.app` i /Applications; `make gadget` bygger den
-fra `userspace/gadget`. Den kræver macOS 13 eller nyere.
+fra `src/gadget`. Den kræver macOS 13 eller nyere.
 
 - **Målinger**: kortets temperatur, og dets strømforbrug, hvis du vil have det, i menulinjen. Et klik viser hotspot-temperaturen, GPU- og
   hukommelsesclocken, belastningen, blæseren og den videohukommelse, der er i brug, med grafer over de seneste to minutters
@@ -237,9 +243,25 @@ fra `userspace/gadget`. Den kræver macOS 13 eller nyere.
   under Wine, Anti-Lag og Anti-Lag 2.
 - **Fans**: kortets egen blæserkurve eller en brugerdefineret med fem punkter, og om blæseren stopper, når kortet er køligt (zero RPM).
 - **Andre GPU-plug-ins**: SMC-nøglerne fra et VirtualSMC-GPU-plug-in (`TGDD`, `TG0P`, ...) vises, hvor der er et.
-- **Sprog** (fra den næste release): appen følger sproget i macOS, på de samme 18 sprog som denne README.
+- **Sprog**: appen følger sproget i macOS, på de samme 18 sprog som denne README.
 
 ## Installation
+
+Fra 0.6.0 klarer installeren det hele, også EFI-partitionen:
+
+1. Hav **Lilu 1.7.1 eller nyere** slået til i `Kernel → Add`, og sæt `csr-active-config`, `SecureBootModel` og BIOS
+   som under [OpenCore-indstillinger](#opencore-indstillinger): installeren advarer om de to første og ændrer ingen af
+   dem. Hav en kendt fungerende kopi af din EFI på en USB-nøgle.
+2. Åbn `AMDRadeonRDNA4-<version>.dmg` og pakken i den. Den er ikke signeret, så første gang afviser macOS den: gå til
+   **Systemindstillinger → Anonymitet & sikkerhed**, og klik på **Åbn alligevel**. Eller i Terminal: `sudo installer
+   -pkg AMDRadeonRDNA4-<version>.pkg -target /`.
+3. Den finder den EFI-partition, OpenCore startede fra, monterer den, kopierer kexten dertil, tilføjer den i
+   `config.plist` efter Lilu, slår andre grafik-kexts fra og sætter `boot-args`, `NVRAM → Delete` og
+   `ResizeAppleGpuBars`. Den gamle `config.plist` og kext bliver i `EFI/rdna4-backups`. Kan det ikke gøres sikkert
+   (ingen Lilu, en vault, OpenCore på to partitioner), siger den hvorfor og ændrer intet.
+4. Genstart.
+
+### Manuelt
 
 1. Brug **Lilu 1.7.1 eller nyere**.
 2. Kopiér `AMDRadeonRDNA4.kext` (fra en release eller fra `Build/AMDRadeonRDNA4-<version>-RELEASE/`) til `EFI/OC/Kexts/` og
@@ -273,14 +295,8 @@ fra `userspace/gadget`. Den kræver macOS 13 eller nyere.
        i `Kernel → Add` efter Lilu — den lader AMFI's library validation være slået til for resten af systemet. På en
        macOS-version, der er nyere end den, kext-buildet kender (Tahoe kræver det med v1.4.1), tilføjes `-amfipassbeta` til `boot-args`.
 6. Installér user space-driveren (Metal, OpenGL, Vulkan) fra `AMDRadeonRDNA4-<version>.pkg` fra **samme release** som
-   kexten, og genstart derefter:
-
-   ```bash
-   sudo installer -pkg AMDRadeonRDNA4-0.5.11.pkg -target /
-   ```
-
-   Eller dobbeltklik på den; pakken er ikke signeret, så første gang afviser Finder den: Ctrl-klik på den og vælg
-   **Åbn**. Hvad den installerer: [Metal, OpenGL og Vulkan](#metal-opengl-og-vulkan).
+   kexten, med **Kernel extension** fravalgt under **Tilpas**, og genstart derefter. Hvad den installerer: [Metal,
+   OpenGL og Vulkan](#metal-opengl-og-vulkan).
 
 Hav en kendt fungerende kopi af din EFI på en USB-nøgle, mens du tester. `rdna4-off=1` slår plugin'et fra og `-liluoff` alle
 Lilu-plugins; macOS kører så sin standard-framebuffer.
@@ -303,24 +319,25 @@ Metal-driveren fra pakken. Slå derefter kexten til, og installér pakken.
 | USB | Et port map (på Tahoe USBToolBox 1.2.0 eller nyere) | Uden et virker tastatur og mus måske slet ikke |
 | Systemdvale | Hvis USB ikke vækker maskinen: USBWakeFixup og en `SSDT-USBW` til dit bundkorts GPE | Nogle bundkort vækker USB via en GPE, som intet gør krav på (GPE 8 på det primære testsystem) |
 
-`tools/package/efi.sh` (også i driver-bundlets `Contents/Resources`) anvender de dele af tabellen, der handler om kext, boot-args,
-`NVRAM → Delete` og `ResizeAppleGpuBars`, på en monteret EFI og gemmer en backup. Den rapporterer SIP og Secure Boot uden at ændre
-dem. Den er testet mod eksempel-configs, endnu ikke på en rigtig EFI, så behold din USB-kopi. Prøv den først med `--dry-run`:
+`tools/package/efi.sh` (også i driver-bundlets `Contents/Resources`) er det, installeren kører. Det finder og monterer
+den EFI-partition, OpenCore startede fra, anvender de dele af tabellen, der handler om kext, boot-args, `NVRAM →
+Delete` og `ResizeAppleGpuBars`, på den og gemmer en backup; `--efi /Volumes/EFI` angiver i stedet en monteret. Det
+rapporterer SIP og Secure Boot uden at ændre dem. Behold alligevel din USB-kopi, og prøv det først med `--dry-run`:
 
 ```bash
-sh tools/package/efi.sh install --efi /Volumes/EFI --kext AMDRadeonRDNA4.kext --dry-run
+sudo sh tools/package/efi.sh install --kext AMDRadeonRDNA4.kext --dry-run
 ```
 
 Tjek en config uden at ændre den:
 
 ```bash
-sh tools/package/efi.sh check --efi /Volumes/EFI
+sudo sh tools/package/efi.sh check
 ```
 
 Gå tilbage til `config.plist` og kexten fra før den seneste installation:
 
 ```bash
-sh tools/package/efi.sh remove --efi /Volumes/EFI
+sudo sh tools/package/efi.sh remove
 ```
 
 ### Opdatering fra 0.3.3
@@ -352,12 +369,13 @@ panel **Tilpas** kan boot-logs og Vulkan fravælges. Den installerer:
 
 | Valg | Hvad |
 |--------|------|
+| Kernel extension (kexten) | kexten og dens indstillinger på EFI-partitionen; fravælg den for at klare EFI'en manuelt |
 | Metal-driver (påkrævet) | driver-bundlet nedenfor; LaunchDaemons `org.rdna4.air2amdgpu` (shader-oversætteren til WindowServer, log `/var/log/rdna4-air2amdgpu.log`) og `org.rdna4.iop` (sætter CoreDisplay op ved hver opstart, log `/var/log/rdna4-iop.log`); `/usr/local/bin/rdna4-run` |
 | Boot-logs | LaunchDaemon `org.rdna4.logd`: kerneloggen fra hver opstart i `/var/log/rdna4` |
 | Vulkan (RADV) | RADV's manifest i `/usr/local/share/vulkan/icd.d`, hvor Khronos' Vulkan-loader leder |
 
 Den erstatter det, 0.3's scripts pr. komponent installerede. Sådan fjernes den:
-`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (kexten bliver på EFI'en).
+`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (den slår først kexten fra på EFI'en).
 
 User space-driveren er ét bundle, `AMDRadeonRDNA4MTLDriver.bundle`, installeret i `/Library/GPUBundles`, det eneste sted,
 Metal indlæser en tredjepartsdriver fra:
@@ -367,15 +385,16 @@ Metal indlæser en tredjepartsdriver fra:
 | `MacOS/AMDRadeonRDNA4MTLDriver` | Metal-driveren; kexten oplyser den til Metal (`MetalPluginName`) |
 | `Frameworks/AMDRadeonRDNA4.framework` | `librdna4`, kextens runtime-klient, med dens headers og den kext-ABI, den er bygget til |
 | `Frameworks/libvulkan_radeon.dylib` | RADV; `Resources/radeon_icd.json` er dens manifest til Khronos' Vulkan-loader |
-| `Helpers/` | shader-oversætteren `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd` |
+| `Helpers/` | shader-oversætteren `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd`, `rdna4-fan-apply` |
+| `PlugIns/RDNA4VideoDecoders.bundle` | videodekoderne, som VideoToolbox indlæser |
 
 Alt bliver inde i bundlet: WindowServers sandbox lader den ikke mappe biblioteker fra `/Library/Frameworks`. Metal indlæser
 kun et bundle fra `/Library/GPUBundles`, når SIP's filsystembeskyttelse er slået fra (`csr-active-config` bit 1). Kexten
 og bundlet skal komme fra samme release (0.4.0 omdøbte bundlet fra `AMDRadeonRDNA4Metal.bundle`).
 
-Til udvikling erstatter `sudo tools/metal/native/install.sh <bundle>` kun driver-bundlet med et fra et build.
+Til udvikling erstatter `sudo src/gpubundle/install.sh <bundle>` kun driver-bundlet med et fra et build.
 
-Der kræves ingen boot-args: driverens standardværdier (`src/trial.cpp`) er det accelererede skrivebord, WindowServer og Metal på
+Der kræves ingen boot-args: driverens standardværdier (`src/kext/common/trial.cpp`) er det accelererede skrivebord, WindowServer og Metal på
 driverens egen accelerator. Vil du i stedet bruge Apples paravirtuelle GPU på kortet (skrivebordet før 0.4.0), så sæt
 `rdna4-accel=0 rdna4-pvgpu=1`.
 
@@ -449,25 +468,25 @@ På et kort uden macOS-driver styrer macOS firmwarens framebuffer med Apples gen
 boot-NDRV, som kender én tilstand og intet ved om skærmen. Hver forespørgsel, den driver sender til sin NDRV, går
 gennem `IONDRVFramebuffer::doDriverIO`.
 
-1. **Hook** (`src/plugin.cpp`): Lilu omdirigerer `doDriverIO`; framebuffere på et Navi 48-kort besvares af kexten,
+1. **Hook** (`src/kext/common/plugin.cpp`): Lilu omdirigerer `doDriverIO`; framebuffere på et Navi 48-kort besvares af kexten,
    alt andet af Apples kode. (En selvstændig `IOFramebuffer`-kext kan ikke indlæses: dens framework ligger i system
    kernel collection, OpenCore injicerer i boot collection, og Tahoe lukker `/Library/Extensions` for ad hoc-signerede
    kexts.)
-2. **Device** (`src/device.cpp`): BAR5-registre, VBIOS'et, IP discovery, den pipe, firmwaren tændte, skærmenes
+2. **Device** (`src/kext/display/device.cpp`): BAR5-registre, VBIOS'et, IP discovery, den pipe, firmwaren tændte, skærmenes
    EDID'er, tilstandstabellen.
-3. **Svar** (`src/ndrv.cpp`): tilstande, timings, forbindelsesstatus, EDID og skærmens strømtilstand besvares ud fra kextens
+3. **Svar** (`src/kext/display/ndrv.cpp`): tilstande, timings, forbindelsesstatus, EDID og skærmens strømtilstand besvares ud fra kextens
    egne data; Apples kode beholder IOFramebuffer-siden (caching af tilstande, konsol, strømstyring).
 4. **Skærme**: skift af skærmtilstand, ekstra pipes, link training og dvale går til display-enginen, mest via
-   display-mikrocontrollerens (DMUB) kommandoer, sådan som `amdgpu` gør det (`src/modeset.cpp`, `src/pipe2.cpp`,
-   `src/dptrain.cpp`).
-5. **Compute** (`src/compute.cpp`, `src/runtime.cpp`): PSP'en indlæser firmwaren, derefter kommer SMU'en, grafik- og
+   display-mikrocontrollerens (DMUB) kommandoer, sådan som `amdgpu` gør det (`src/kext/display/modeset.cpp`, `src/kext/display/pipe2/pipe2.cpp`,
+   `src/kext/io/dp/dptrain.cpp`).
+5. **Compute** (`src/kext/compute/compute.cpp`, `src/kext/compute/runtime.cpp`): PSP'en indlæser firmwaren, derefter kommer SMU'en, grafik- og
    compute-enginerne, kopi-enginerne og GPU'ens sidetabeller op.
-6. **Metal** (`make PVGPU=1`): som standard publicerer kexten sin egen accelerator (`src/rdna4accel.cpp`,
-   `src/ioaccel_thunks.cpp`) og oplyser sit Metal-driver-bundle til Metal, og WindowServer og apps kører på den, mens
-   command streamen sendes gennem kextens runtime (`src/n48nkext.cpp`), og shadere oversættes fra AIR af
+6. **Metal** (`make PVGPU=1`): som standard publicerer kexten sin egen accelerator (`src/kext/accel/rdna4accel.cpp`,
+   `src/kext/accel/ioaccel_thunks.S`) og oplyser sit Metal-driver-bundle til Metal, og WindowServer og apps kører på den, mens
+   command streamen sendes gennem kextens runtime (`src/kext/compute/n48nkext.cpp`), og shadere oversættes fra AIR af
    `air2amdgpu`. Med `rdna4-accel=0 rdna4-pvgpu=1` optræder kexten i stedet som host for Apples `AppleParavirtGPU`
-   (`src/pvgpu.cpp`) og kører dens command stream på kortet. I begge tilfælde sendes skærmbilledet ud af kortets
-   display engine (`src/pvscanout.hpp`).
+   (`src/kext/pvgpu/pvgpu.cpp`) og kører dens command stream på kortet. I begge tilfælde sendes skærmbilledet ud af kortets
+   display engine (`src/kext/pvgpu/pvscanout.hpp`).
 
 Det, hvert lag fandt, publiceres i registryet (`AtomBIOS,*`, `Discovery,*`, `Pipe,*`, `Modes,Count`,
 `VRAM,TotalMB`, ...), synligt med `ioreg`.
@@ -485,7 +504,7 @@ sudo rdna4-run sensors                # temperatur, strømforbrug, clocks
 sudo rdna4-run load k.hsaco my_kernel # indlæs et code object, beskriv en kernel
 ```
 
-Fra C, `userspace/rdna4-run/librdna4.h`:
+Fra C, `src/gpubundle/include/librdna4.h`:
 
 ```c
 rdna4_t gpu;              rdna4_open(&gpu);
@@ -499,8 +518,8 @@ rdna4_read(&gpu, &c, 0, host, n * 4);
 rdna4_close(&gpu);
 ```
 
-Kernels får deres kernargs og op til 64 KiB LDS pr. work-group; kernels, der har brug for scratch-hukommelse eller dispatch- og
-queue-pointere, afvises ved indlæsning med årsagen i kerneloggen.
+Kernels får deres kernargs, op til 64 KiB LDS pr. work-group og op til 16 KiB scratch-hukommelse pr. lane; dem, der beder om
+dispatch- eller queue-pointere, afvises ved indlæsning med årsagen i kerneloggen.
 
 ## Kompilering
 
@@ -514,7 +533,8 @@ make PVGPU=1                    # Metal-stien: driverens egen Metal-driver som s
 make PVGPU=1 metal-helper       # shader-oversætteren til den
 make mesa && make vkcube        # RADV og Khronos' vkcube
 make metal-driver               # AMDRadeonRDNA4MTLDriver.bundle: Metal-driveren med librdna4, RADV og hjælpeprogrammerne
-make package                    # AMDRadeonRDNA4-<version>.pkg: bundlet og dets daemons i én installer
+make package                    # AMDRadeonRDNA4-<version>.pkg og .dmg: kexten, bundlet og dets daemons i én installer
+make package GADGET=0           # det samme uden menulinje-appen, som kræver Xcode
 make CONFIG=DEBUG               # uoptimeret, med DEBUG defineret
 make test                       # host-tests: parsere, EDID-fixtures, display-enginernes planer mod Linux'
 make clean                      # det, make byggede (make distclean: hele Build/)
@@ -524,6 +544,10 @@ tools/build/amdxc64.sh          # valgfrit: Protons amdxc64.dll fra lib/wine (sp
 Resultaterne havner i `Build/AMDRadeonRDNA4-<version>-<RELEASE|DEBUG>/` (kexten, driver-bundlet og `bin/` med programmerne);
 `make product-dir` udskriver den mappe. `Makefile` virker med den GNU make 3.81, som macOS leveres med, og med BSD make;
 `AMDRadeonRDNA4.xcodeproj` er en front-end til den.
+
+Uden Xcode er dets Command Line Tools nok til `make metal-driver` og `make package GADGET=0`: den compiler, som macOS har til
+apps, laver så bundlets Metal-biblioteker (`tools/metal/metalc.m`). Biblioteker lavet på den måde kræver den macOS, de blev
+lavet på, eller en nyere: byg med Xcode det, som andre skal installere.
 
 På **Linux / WSL**, med en [osxcross](https://github.com/tpoechtrager/osxcross)-toolchain lavet ud fra et macOS SDK
 (Apples ld64 kræves til kext-bundles): `tools/build/build-osxcross.sh`. `make test` kræver kun clang.
@@ -548,6 +572,56 @@ BSD-2-Clause-Patent; resten af repositoriet er BSD-3-Clause.
 Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og målingerne for den paravirtuelle GPU står i
 `docs/m0-pvgpu.md` og `docs/m1-stream.md`, dem for den native Metal-driver i `docs/native-metal-spike.md`.
 
+## Ydelse
+
+Målt 2026-12-27 med 0.6.0 på et RX 9070 XT med Resizable BAR slået til, en Ryzen 7 9700X og macOS Tahoe 26.6.2. Hvert tal er
+medianen af tre kørsler.
+
+**En Mac med Apple M5 er referencen i projektets test** (GPU med 8 kerner, 16 GB, macOS 26.5.2): Metal-testene i `test/` køres
+også på den, og kortets resultater sammenlignes med dem fra Apples egen driver. Tabellerne viser dens hastighed til sammenligning.
+Det ene er et grafikkort til stationære computere og det andet en GPU indbygget i processoren, så de sammenligner de to maskiner,
+ikke de to drivere.
+
+| Test | RX 9070 XT | Apple M5 |
+|---|---|---|
+| Multiplikation med addition i FP32 | 40 TFLOPS | 3.0 TFLOPS |
+| En kerne, der læser og skriver buffere på 4 MiB | 3230 GB/s | 299 GB/s |
+| En kerne, der læser og skriver buffere på 256 MiB | 575 GB/s | 130 GB/s |
+| Kopiering af buffere på 4 MiB | 2220 GB/s | 300 GB/s |
+| Kopiering af buffere på 256 MiB | 574 GB/s | 133 GB/s |
+| 1000 tegnekald | 1.11 ms | 0.25 ms |
+| 10000 tegnekald | 11.2 ms | 0.77 ms |
+| Bygning af accelerationsstrukturen for 131072 trekanter | 23 ms | 3.9 ms |
+| Stråler mod bakker af 131072 trekanter, fra et kamera | 6700 millioner/s | 3950 millioner/s |
+| Stråler mod bakker af 131072 trekanter, i tilfældige retninger | 2080 millioner/s | 2650 millioner/s |
+| Stråler mod 131072 spredte trekanter, fra et kamera | 878 millioner/s | 1570 millioner/s |
+| Stråler mod 131072 spredte trekanter, i tilfældige retninger | 514 millioner/s | 340 millioner/s |
+| Stråler mod 2000 kopier af et net, fra et kamera | 1530 millioner/s | 1960 millioner/s |
+| Stråler mod 2000 kopier af et net, i tilfældige retninger | 721 millioner/s | 1040 millioner/s |
+
+Overførselshastighederne tæller både læste og skrevne byte. M5 er hurtigere til tegnekald, til at bygge accelerationsstrukturer og
+i fire af de seks stråletest.
+
+| Spil på kortet | Resultat |
+|---|---|
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, path tracing i Vulkan, 1920x1080, beregnet i 1280x720 | 118.0 fps |
+
+| MLX: Matrixprodukt | RX 9070 XT | Apple M5 |
+|---|---|---|
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
+
+Kortet kørte MLX 0.34.0. M5 kørte MLX 0.32.1, som Homebrew bygger det, uden kernerne til M5's neurale acceleratorer; et build, der
+har dem, er ikke målt. Når en eller begge matricer er transponeret, kører FP32 med 14 til 31 TFLOPS på kortet.
+
+Programmerne er `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
+
 ## Kendte problemer
 
 ### Skærme og tilstande
@@ -555,15 +629,12 @@ Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og m
 - På Tahoe tænder en skærm, der ikke var tilsluttet ved opstart, ikke, når den tilsluttes senere: genstart med den
   tilsluttet. (`rdna4-accelbare=0` viser WindowServer de ubrugte porte som før Tahoe, hvor det virker; ikke prøvet på
   Tahoe.)
-- Nogle hurtige DisplayPort-tilstande afvises, og skærmen bliver på en langsommere: uden DSC skal boot-skærmen have en
-  timing fra kextens egen tabel. Et issue med skærmens navn og logfilens `modes:`-linjer fører til, at tilstanden tilføjes
-  (som i issues #107, #127 og #132).
+- Hurtige DisplayPort-tilstande uden DSC beregnes kun for en boot-skærm på kortets første DisplayPort-stik, op til 3840x2160. På
+  andre stik, og ved bredere tilstande, bliver skærmen på en langsommere tilstand, medmindre kext'ens egen tabel har timingen. Et
+  issue med skærmens navn og loggens `modes:`-linjer får den tilføjet.
 - Display Stream Compression (DSC, til tilstande som 3840x2160 ved 120, 144 og 240 Hz) virker kun på DisplayPort-boot-skærmen,
   på kortets første DisplayPort-stik, med OpenCore-konsollen i tilstandens egen størrelse. 4K ved 240 Hz kan mangle
   ved siden af en anden skærm. DSC virker ikke på en anden skærm.
-- En DisplayPort-boot-skærm, der mister strømmen og ikke kun sit kabel, forbliver sort til og med 0.5.11, indtil
-  skærmtilstanden ændres (rettet til næste udgivelse). På en Samsung Odyssey G70D ser HDR ved 144 Hz derefter udvasket
-  ud, indtil skærmen har sovet og er vågnet igen.
 - Tilstande større end OpenCore-konsollen virker på en DisplayPort-boot-skærm kun, når den er den eneste tilsluttede skærm.
   En HDMI-boot-skærm forbliver ved konsollens størrelse, undtagen en 4K-skærm bag en passiv DP++-adapter. Med OpenCores
   `Resolution` sat til `Max` undgås begge dele.
@@ -571,15 +642,14 @@ Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og m
 - Ingen HDMI 2.1 (FRL): HDMI stopper ved 600 MHz, 3840x2160 ved 60 Hz.
 - HDR kører kun på en DisplayPort-boot-skærm, hvis EDID understøtter HDR10, og mastering-dataene overlades til skærmen.
 - Ingen lyd over HDMI.
-- På en HDR-skærm kan en fast opdateringsfrekvens, der er valgt under Skærme, komme tilbage som Variabel efter en genstart (issue #52).
 
 ### Grafik, compute og video
 
-- Metal har ingen tessellation, indirect command buffers eller placement heaps. Occlusion queries svarer altid "synlig", så
-  occlusion culling tegner alt.
-- I den paravirtuelle tilstand (`rdna4-accel=0 rdna4-pvgpu=1`) er der ingen ray tracing, Metal-heaps, argument
-  buffers eller indirect command buffers, og højst 16 teksturer pr. trin, så Chromes WebGL kører ikke. Den native
-  driver (standarden) har alle disse undtagen indirect command buffers.
+- Udførelsen af kommandoer, som en shader har kodet, får CPU'en til at vente på kortet, én gang pr. udførelse. Det gør en
+  tesselleret tegning også, mens kortet stadig skriver dens faktorer.
+- I den paravirtuelle tilstand (`rdna4-accel=0 rdna4-pvgpu=1`) er der ingen ray tracing, Metal-heaps, argument buffers eller
+  indirect command buffers, og højst 16 teksturer pr. trin, så Chromes WebGL kører ikke. Den native driver (standarden) har alle
+  disse.
 - OpenGL på kortet kræver rendereren fra Tahoe 26.6.2; på andre Tahoe-versioner kører OpenGL i software.
 - En frame, der allerede kører, kan ikke afbrydes: kortet skifter kun fra én apps grafikarbejde til en
   andens mellem to jobs, så et tungt spil kan få skrivebordet til at hakke. Et draw, der hænger, kræver en genstart.
@@ -587,11 +657,9 @@ Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og m
 - Video i browsere kan tabe frames, set med en enkelt skærm (issue #112); `rdna4-headvbl=1` hjalp den, der rapporterede det.
 - En VP9- eller AV1-stream, der skifter størrelse mellem keyframes (reference scaling), afkodes ikke, og det gør AV1
   super-resolution heller ikke. Et størrelsesskift ved et keyframe følges.
-- MLX: gentagne 4096x4096-matrixmultiplikationer kan få kortet til at hænge indtil en genstart, og `mx.random` oversættes ikke.
-- HDCP: beskyttet indhold (køb og leje i Apple TV-appen, DRM-streams i Safari) afspilles ikke. `rdna4-hdcp=1` kører
-  HDCP 1.4- og 2.2-handshakes som en test over DisplayPort (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)); til og med 0.5.11 rapporterede linket ikke kryptering. FairPlay vil næppe
-  acceptere driverens egen videoafkodning alligevel (issue #109).
+- HDCP: beskyttet indhold (køb og leje i Apple TV-appen, DRM-streams i Safari) afspilles ikke. `rdna4-hdcp=1` kører HDCP 1.4- og
+  2.2-handshakes som en test over DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)), og linket er så
+  krypteret. FairPlay vil næppe acceptere driverens egen videoafkodning alligevel (issue #109).
 
 ### Maskiner og kort
 
@@ -599,12 +667,14 @@ Hvad hver mappe og kildefil er: [docs/index.md](../index.md). Designnoterne og m
   driverens compute og Metal ikke.
 - Hukommelsesclocken bliver på sit øverste niveau, hvilket koster strøm i tomgang, mens en anden skærm end boot-skærmen kører i
   4K, mens boot-skærmens tilstand er over 600 MHz (4K ved 144 Hz), og i tilstande, hvis vertikale blankinginterval er kortere end
-  600 µs (de fleste høje opdateringsfrekvenser og mange 60 Hz-tilstande med reduced blanking).
+  600 µs (de fleste høje opdateringsfrekvenser og mange 60 Hz-tilstande med reduced blanking). Den slippes, mens skærmene sover.
 - Navi 44-kortene (RX 9060 XT, RX 9060) har kun kørt på brugeres maskiner. På én af dem stopper WindowServer, mens den
   sætter skærmene op (issue #42).
 - På et RX 9070 GRE under Sequoia 15.8.3 lukker Weather.app ned, når den åbnes (issue #108).
 - Når kortet er videregivet til en VM via passthrough (Proxmox, VFIO), kan det få værten til at fryse, når macOS har lukket ned eller
   genstartet, og VM'en starter igen (issue #130).
+- På ét RX 9070 XT (Tahoe 26.7.5) starter Metal ikke med Resizable BAR slået til, og en 4K-skærm flimrer, når det er
+  slået fra. Årsagen er endnu ikke kendt (issue #201).
 
 ## Licens
 

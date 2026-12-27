@@ -38,16 +38,21 @@ of it has run on the card.
 `make` (GNU make or BSD make), or the targets of `AMDRadeonRDNA4.xcodeproj`, which run it. The `README` has the
 commands and where the results go. Two rules keep it working for both makes and for Xcode:
 
-- The `Makefile` and `src/kext.mk` use no conditionals, functions or pattern rules (their headers say what is used
+- The `Makefile` and `src/kext/kext.mk` use no conditionals, functions or pattern rules (their headers say what is used
   instead). `bmake` and `make` should both build after a change to either.
-- A new source file of the kext is one more name in `USER_OBJS` in `src/kext.mk`. The Xcode project lists
-  directories, not files, and needs no change.
+- A new source file of the kext goes into the directory of `src/kext/` it belongs to and is one more name in `USER_OBJS` in
+  `src/kext/kext.mk`; a new directory is one more entry in both lists of `src/kext/dirs.mk`. A new file of the Metal driver
+  is one more name in `src/gpubundle/build.sh`. The Xcode project lists directories, not files, and needs no change.
+  `docs/index.md` says what each file is: add a line there.
 
 - CI (`.github/workflows/ci.yml`) builds the kext three ways, the tools and the Metal bundle, and runs `make test`
   with Homebrew's LLVM (23), on every push and pull request; a second job does the same with the linux-firmware blobs. It has no
   card: a change that touches the GPU still needs a run on one.
 
 ## Releasing
+
+Before a release the build runs on a card: the desktop, the games, and one system sleep (`pmset sleepnow`, wake it, then
+`bash tools/rig/sleep-check.sh`). 0.5.10 went out without the last and did not come back from one.
 
 On `next`, with `VERSION` and `CHANGELOG.md` saying what is being released:
 
@@ -59,10 +64,11 @@ git push origin main v0.1.0
 ```
 
 Build the release zips from the tag, with `tools/package/efi.sh` beside the kext, and go through
-[docs/licenses.md](docs/licenses.md). Upload the checksums with the zips:
+[docs/licenses.md](docs/licenses.md). `make PVGPU=1 package` makes the `.dmg`: upload it beside the zips, which installed copies of
+RDNA4Gadget update from. Upload the checksums with them:
 
 ```bash
-shasum -a 256 AMDRadeonRDNA4-*.zip > SHA256SUMS
+shasum -a 256 AMDRadeonRDNA4-*.zip AMDRadeonRDNA4-*.dmg > SHA256SUMS
 ```
 
 Then, on `next`, raise `VERSION` to the following one and open its section in `CHANGELOG.md`. After a `PATCH`

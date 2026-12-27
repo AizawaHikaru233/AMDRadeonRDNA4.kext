@@ -1,6 +1,9 @@
 # Display Stream Compression (DSC), plan
 
-Status, 2026-11-26: steps 1-3 done on the host; on the card DSC WORKS at 3840x2160@60 (forced on), 3840x2160@144 shows noise (below). The rig's Samsung reports DPCD 1.2 / HBR2 (17.3 Gbit/s) over
+Status, 2026-12-27: done, and on by default on a DisplayPort boot display: 3840x2160 at 120, 144 and 240 Hz (the README's *Known
+issues* has the limits). What follows is the plan and its first runs.
+
+Earlier status, 2026-11-26: steps 1-3 done on the host; on the card DSC WORKS at 3840x2160@60 (forced on), 3840x2160@144 shows noise (below). The rig's Samsung reports DPCD 1.2 / HBR2 (17.3 Gbit/s) over
 DisplayPort and has no DP 1.4 setting, though its EDID lists 3840x2160@120 (1188 MHz): it cannot take DSC, so nothing here
 can run on the card until someone with a DP 1.4 DSC monitor tries it.
 
@@ -17,9 +20,9 @@ compresses the stream (to 8-12 bits per pixel) so both fit. The README lists it 
 2. **Configuration and PPS:** the slice count, bits per pixel (the most the link fits, at most the sink's), RC parameters and
    the 128-byte picture parameter set. Linux: `dc_dsc_compute_config` (dc/dsc/dc_dsc.c), `drm_dsc_compute_rc_parameters` and
    `drm_dsc_pps_payload_pack` (drivers/gpu/drm/display/drm_dsc_helper.c, MIT: add to lib/linux's sparse set). Port the
-   arithmetic into a freestanding `src/dsc.cpp` and hold it against the Linux functions on the host for a table of modes,
+   arithmetic into a freestanding `src/kext/display/dsc.cpp` and hold it against the Linux functions on the host for a table of modes,
    sinks and links (byte-for-byte PPS).
-   **Done:** `src/dsc.cpp` (`Dsc::choose`, `Dsc::pps`; integer only, the QP tables from `tools/gen/pipegen/mkqp.py`).
+   **Done:** `src/kext/display/dsc.cpp` (`Dsc::choose`, `Dsc::pps`; integer only, the QP tables from `tools/gen/pipegen/mkqp.py`).
    `tools/gen/pipegen/dscgen.sh` runs Linux's own code (dc_dsc.c, dcn20/dcn401_dsc.c, rc_calc*.c, drm_dsc_helper.c) over
    3 sinks x 12 timings (4K 60-240 Hz, 1440p240, 5K, 8K, 1080p) x 8/10/12 bpc x 4 links x 2 clock sets into
    test/ref/dsc_linux.inc; `make test` (test/dsc-test.cpp) requires the same decision, configuration, 128-byte PPS, OPTC
@@ -37,7 +40,7 @@ compresses the stream (to 8-12 bits per pixel) so both fit. The README lists it 
    (`dsc_write_to_registers`) and `dsc401_enable` (forward to the pipe's OPP), the OPTC's DSC mode, bytes per pixel and
    slice width, the PPS as four VPG secondary-data packets after DSC_ENABLE (DPCD 0x160) = 1, and the same again on
    wake; the engine set up a second time in the plane programming. `run.sh` writes test/ref/dsc_regs_linux.inc for 11
-   streams (4K 60-144 Hz, 1440p at 645 MHz; HBR3/HBR2, x1 to x4: 9.125 to 16 bpp, 2 or 4 slices) and `src/dsc.cpp`'s
+   streams (4K 60-144 Hz, 1440p at 645 MHz; HBR3/HBR2, x1 to x4: 9.125 to 16 bpp, 2 or 4 slices) and `src/kext/display/dsc.cpp`'s
    `engineRegs` and `ppsPackets` give the same values (`make test`). Linux's choice needs DISPCLK 1.29 GHz at 4K120 and
    1.38 GHz at 4K144 on one pipe (no ODM in DML at 2 GHz), well above the 650 MHz the kext holds: step 4 raises it.
    Left for step 3: the kext's plan (the static part of the trace as a table, the computed values put in) and its host
@@ -135,6 +138,35 @@ before the switch and never lowered until reboot, up to 1400 MHz. No `rdna4-disp
 2560x1440@144, 1400 for the DSC stream (144.010 Hz beside the Lenovo, card, 2026-11-26).
 
 Card tests: `rdna4-dscboot=1` (8 bpc) or `=4` (10 bpc) with `rdna4-dispclk=1400` boots into the DSC stream.
+
+## The monitor unplugged while DSC runs (card, 2026-12-22)
+
+Samsung at 3840x2160@144 with HDR, boot display, the Lenovo beside it.
+
+- **Cable pulled and put back:** the firmware trains four lanes at HBR3 again and the sink kept its DSC settings. The picture is
+  back without the kext.
+- **Power cord pulled and put back:** the sink is back with one lane at rate 0x0a and DSC_ENABLE 0, and stays so (still at 3 s):
+  a black screen. The same at 3840x2160@60 without DSC. `bootLinkCheck` (src/kext/common/plugin.cpp) compares the sink's link with the one
+  the stream is made for, 3, 7, 15 and 30 s after the pin returns, and lights the pipe again through `Translator::relit`.
+- **Washed-out HDR on this Samsung (Odyssey G70D).** Lit again at 144 Hz after a power loss with HDR on, it shows HDR frames as SDR:
+  nearly every pull (once it did not), but not the 1 at 60 Hz. The frame is right (grabbed at 60 Hz: PQ, black at 0) and the packets' registers read as
+  after a normal switch, where the picture is right. HDR off and on, a mode switch and the monitor's power button do not cure it.
+  Its input off and on again (sink to D3 and back) does, once the monitor has been on for a while:
+
+  | | |
+  |---|---|
+  | lit 7 s after the pin's return instead of 3 | right once, washed out once |
+  | input off for 1.5 s, 4 s after the return | washed out |
+  | input off for 1.5 s, about 16 s after the return | right, 2 of 2 |
+  | the same about 10 s after the return | right once |
+  | the same about 7 s after the return | right once |
+  | input off for 0.5 s, 6 to 7 s after the return | right, 2 of 2 |
+  | display sleep of 1.2 to 10 s, 32 s or more after the return | right, 3 of 3 |
+
+  So `bootInputRestart` does that 6 s after the return, for half a second, when a DSC stream was lit again with HDR on.
+
+Not run: another monitor plugged in while DSC runs (the kext keeps the first one's capabilities), a power loss during a display
+sleep (checked after the wake).
 
 ## Notes
 

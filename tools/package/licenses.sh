@@ -23,17 +23,17 @@ bundle)
 	d=$b/Contents/Resources/Licenses
 	mkdir -p "$d"
 	put LICENSE "$d/LICENSE"
-	# Mesa's BC7 decoder, in the Metal driver of every build: its notice, the header's first comment (MIT)
-	[ -f tools/metal/native/RDNA4BC7.h ] || die "no tools/metal/native/RDNA4BC7.h"
-	sed -n '1,/\*\//p' tools/metal/native/RDNA4BC7.h > "$d/Mesa-BC7"
-	grep -q "Permission is hereby granted" "$d/Mesa-BC7" || die "no licence in RDNA4BC7.h"
+	t=lib/Mesa/src/gallium/auxiliary/tessellator/tessellator.cpp   # compiled into the driver
+	sed '/\*\//q' $t | sed -e '1d;$d' -e 's/^    //' > "$d/Microsoft-tessellator"
+	grep -q "Copyright (c) Microsoft" "$d/Microsoft-tessellator" || die "no MIT notice in $t"
+	put lib/FidelityFX-FSR/license.txt "$d/FidelityFX-FSR"   # FSR 1 (MIT): fsr1_codeobj.h is compiled into the driver
 	if [ -e "$b/Contents/Frameworks/libvulkan_radeon.dylib" ]; then
 		m=Build/radv-build/mesa
 		put "$m/docs/license.rst" "$d/Mesa-license.rst"
 		put "$m/licenses/MIT" "$d/Mesa-MIT"
 		put "$m/licenses/BSL-1.0" "$d/Mesa-BSL-1.0"
-		put userspace/vulkan/LICENSE-Navi48-MacOS "$d/Navi48-MacOS"
-		put userspace/vulkan/LICENSE-Navi48-bringup "$d/Navi48-bringup"
+		put src/gpubundle/vulkan/LICENSE-Navi48-MacOS "$d/Navi48-MacOS"
+		put src/gpubundle/vulkan/LICENSE-Navi48-bringup "$d/Navi48-bringup"
 	fi
 	if [ -e "$b/Contents/Resources/fsr3.metallib" ]; then
 		put lib/FidelityFX-SDK/LICENSE.txt "$d/FidelityFX-SDK"   # FSR 3.1's upscaler passes (MIT)

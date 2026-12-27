@@ -56,11 +56,11 @@ taşır.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Destekleniyor, kullanıcılar çalıştırıyor.** Masaüstü sürücünün kendi hızlandırıcısında, Metal ve OpenGL ile: Sequoia 15.8.2'de üç 4K ekranla (bir katkıda bulunan, PR 45, 61, 119, 125), Tahoe 26.7.3'te iki DisplayPort ekranı ve 240 Hz'de bir 5K ekranla (issue #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Destekleniyor, kullanıcılar çalıştırıyor.** Tahoe 26.7.2 altında `0xC2` revizyonlu bir kartta masaüstü 0.4.0'dan itibaren Metal ile kartta birleştiriliyor (issue #10); Sequoia 15.8.3 altında hızlandırılmış masaüstü 0.5.4 ile çalışıyor, burada Weather.app bir Metal Performance Shaders kernel'ini derlerken sonlanıyor (abort) (issue #108, açık). 48 hesaplama birimi bildirilir.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Destekleniyor, bir katkıda bulunan çalıştırıyor.** Bir Proxmox sanal makinesinde Sequoia 15.8.1'e passthrough ile aktarıldı: sürücünün kendi hızlandırıcısında 3440x1440'ta masaüstü, Metal oyunları, mod değişimleri ve kendi yenileme hızında önyükleme ekranı (PR 46-49, 55, 56). Kısa dikey boşluklar (vertical blank) için bellek saat hızının sabit tutulması ve sanal makineler için GFXOFF koruması PR 54'te (açık). Henüz doğrudan donanım üzerinde (bare metal) çalıştırılmadı.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Deneysel: yalnızca kullanıcılar çalıştırdı.** Bir RX 9060 XT 8 GB üzerinde (Tahoe 26.6.2, iki HDMI ekran, issue #34) başlatma (bring-up) baştan sona çalışıyor ve WindowServer kartta birleştirme yapıyor: Liquid Glass, Metal, 144 ve 240 Hz'de HDMI. Intel iGPU'lu bir makinedeki bir RX 9060 XT 16 GB üzerinde (Tahoe 26.7.2, issue #42) başlatma tamamlanıyor, ancak WindowServer ekranları kurarken sonlanıyor (açık). Başka bir kullanıcının RX 9060 XT'si bir MSI MP243X'i DisplayPort üzerinden 75 ve 100 Hz'de sürüyor (Tahoe 26.7.4, issue #127). Kext kartın kendi bellenim setini taşır (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0); set, kartın bildirdiği GC sürümüne göre seçilir. Linux altında bir RX 9060 XT 16 GB üzerinde ölçüldü: RX 9070 XT ile aynı register tabanları ve `GB_ADDR_CONFIG`, 2 shader motoru ve 32 hesaplama birimi; VBIOS'undaki ekran yolları (iki DisplayPort, bir HDMI) host testlerince ayrıştırıldı ve kext'in üçgen ve renkli üçgen akışları doğru çiziyor; kext ayrıca o kartın VBIOS'u ve bellenimiyle emülatörde her başlatma aşamasından geçiyor (PR 17). Kext, projenin kendi içinde bir Navi 44 kartında çalıştırılmadı.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Deneysel: yalnızca kullanıcılar çalıştırdı.** Bir RX 9060 XT 8 GB üzerinde (Tahoe 26.6.2, iki HDMI ekran, issue #34) başlatma (bring-up) baştan sona çalışıyor ve WindowServer kartta birleştirme yapıyor: Liquid Glass, Metal, 144 ve 240 Hz'de HDMI. Intel iGPU'lu bir makinedeki bir RX 9060 XT 16 GB üzerinde (Tahoe 26.7.2, issue #42) başlatma tamamlanıyor, ancak WindowServer ekranları kurarken sonlanıyor (açık). Başka bir kullanıcının RX 9060 XT'si bir MSI MP243X'i DisplayPort üzerinden 75 ve 100 Hz'de sürüyor (Tahoe 26.7.4, issue #127). Başka bir RX 9060 XT 16 GB, 0.5.11 ile hızlandırmalı çalışıyor (issue #162). Kext kartın kendi bellenim setini taşır (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0); set, kartın bildirdiği GC sürümüne göre seçilir. Linux altında bir RX 9060 XT 16 GB üzerinde ölçüldü: RX 9070 XT ile aynı register tabanları ve `GB_ADDR_CONFIG`, 2 shader motoru ve 32 hesaplama birimi; VBIOS'undaki ekran yolları (iki DisplayPort, bir HDMI) host testlerince ayrıştırıldı ve kext'in üçgen ve renkli üçgen akışları doğru çiziyor; kext ayrıca o kartın VBIOS'u ve bellenimiyle emülatörde her başlatma aşamasından geçiyor (PR 17). Kext, projenin kendi içinde bir Navi 44 kartında çalıştırılmadı.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>RX 9060 XT gibi, test edilmedi; şimdilik RX 9060 XT olarak adlandırılır ve sayılır (32 hesaplama birimi).</sub> |
 
 Kartlar arasında farklı olan her şey (VRAM boyutu, shader motorları, ekran yolları, hesaplama havuzunun yeri) varsayılmaz, karttan
-okunur (`src/sku.hpp` yalnızca adları ve hesaplama birimi sayılarını tutar). Her iki set de `lib/linux-firmware/amdgpu/` içindeyse tek
+okunur (`src/kext/amdgpu/sku.hpp` yalnızca adları ve hesaplama birimi sayılarını tutar). Her iki set de `lib/linux-firmware/amdgpu/` içindeyse tek
 bir kext iki çipin bellenimini de taşır (`tools/build/fetch-firmware.sh` ikisini de indirir); setini derlemenin içermediği bir kart,
 bunu belirten bir mesajla bellenim aşamasında durur.
 
@@ -71,9 +71,9 @@ Linux altında bir RX 9060 XT'de ekran motorunun register'larını art arda okum
 
 | macOS | Durum |
 |---|---|
-| <sub>macOS 27 (x86_64 çekirdeği, ör. Liberator)</sub> | <sub>**Henüz çalıştırılmadı** (0.6.0'ın hedefi). Kext Darwin 26'yı kabul eder; Lilu'nun kendisi, onu destekleyen bir Lilu sürümü çıkana kadar orada `-lilubetaall` gerektirir.</sub> |
+| <sub>macOS 27 (x86_64 çekirdeği, ör. Liberator)</sub> | <sub>**Henüz çalıştırılmadı**. Kext Darwin 26'yı kabul eder; Lilu'nun kendisi, onu destekleyen bir Lilu sürümü çıkana kadar orada `-lilubetaall` gerektirir.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Test edildi**: ana test sistemi. *Özellikler* altındaki her şey, Metal, OpenGL ve Vulkan dahil, burada çalışır.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Kullanıcılar bildirdi**: sürücünün hızlandırıcısında masaüstü; RX 9070 XT'lerde (26.7.3, issue #23 ve #40 ve bir katkıda bulunanın PR'ları), bir RX 9070'te (26.7.3, issue #106 ve #124), bir RX 9070 GRE'de (26.7.2, issue #10); bir RX 9060 XT'nin ekranları (26.7.4, issue #127) ve başlatması (26.7.2, issue #42). Burada çalıştırılmadı.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Kullanıcılar bildirdi**: sürücünün hızlandırıcısında masaüstü; RX 9070 XT'lerde (26.7.3, issue #23 ve #40 ve bir katkıda bulunanın PR'ları), bir RX 9070'te (26.7.3, issue #106 ve #124), bir RX 9070 GRE'de (26.7.2, issue #10); bir RX 9060 XT'nin ekranları (26.7.4, issue #127) ve başlatması (26.7.2, issue #42). Burada çalıştırılmadı.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 ve sonrası</sub> | <sub>**Test edilmesi gerekiyor.** Ekranlar ve hesaplama 26.6.2'deki gibi çalışmalı. Kartta OpenGL, Tahoe 26.6.2'nin renderer'ını gerektirir (kext onu yüklenirken yamalar; diğer her sürüm yazılımda kalır) ve sürücünün IOSurface araması 26.6.2'nin IOSurface iç yapısını izler.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>Bir katkıda bulunan (Jan Claußen) tarafından bir RX 9070'te **test edildi**: sürücünün kendi hızlandırıcısında üç 4K ekranla masaüstü (ikisi pasif DP++ adaptörlerinin arkasında), hot-plug ve sürücünün Metal aygıtında OpenGL pencereleri (kitty); GL uygulamaları için kare zamanlaması (frame pacing) (Mixxx), video duvar kâğıdı ve donanım video (PR 45). Sistem uykusu o makinede kullanılamıyor (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Kullanıcılar bildirdi**: bir Proxmox sanal makinesinde 15.8.1'e passthrough ile aktarılan bir AI PRO R9700 (bir katkıda bulunan, PR 46-49, 54-56) ve 15.8.3'te bir RX 9070 GRE (issue #108), ikisinde de masaüstü sürücünün hızlandırıcısında. Burada çalıştırılmadı.</sub> |
@@ -89,9 +89,11 @@ macOS 26'da Lilu **1.7.1 veya daha yenisi** gerekir (daha eski Lilu orada kendin
 
 - Bellenimin (GOP) açtığı ekran, titreme ya da sıfırlama olmadan devralınır: EDID'si DisplayPort AUX veya HDMI DDC üzerinden
   okunur, modları macOS'e sunulur, monitör Sistem Ayarları'nda adıyla görünür.
-- DisplayPort ve HDMI üzerinde, monitörün EDID modlarından **mod değiştirme**: HDMI 600 MHz'e kadar (HDMI 2.0, scrambling ile, SCDC
-  bildiren monitörler için), DisplayPort'ta bellenimin eğittiğinin üzerindeki modlar için bağlantıyı kext yeniden eğitir (144 Hz'de
-  2560x1440, 60 Hz'de 3840x2160). Yüksek yenileme hızları (120 ve 144 Hz'de 1920x1080).
+- DisplayPort ve HDMI üzerinde, monitörün EDID modlarından **mod değiştirme**: HDMI 600 MHz'e kadar (HDMI 2.0, scrambling ile,
+  SCDC bildiren monitörler için), DisplayPort'ta bellenimin eğittiğinin üzerindeki modlar için bağlantıyı kext yeniden eğitir (144
+  Hz'de 2560x1440, 60 Hz'de 3840x2160). Yüksek yenileme hızları (120 ve 144 Hz'de 1920x1080). Kartın ilk DisplayPort
+  konektöründeki açılış ekranı için kext, 3840x2160'a ve 1080 MHz piksel saatine kadar her modda ekran motorunun zamanlamalarını
+  kendisi hesaplar.
 - **Birden çok ekran**: önyükleme ekranının yanında üçe kadar (`rdna4-heads`), ikisi aynı anda test edildi. Kext ek pipe'ları
   kendisi açar; register dizileri Linux'un kendi DCN 4.01 kodundan üretilir: iki HDMI konnektöründen herhangi birinde HDMI, kext'in
   kendi bağlantı eğitimiyle (link training) DisplayPort (`rdna4-head2dp=1`), pasif DP++ adaptörlerinin arkasında HDMI monitörler.
@@ -116,25 +118,28 @@ macOS 26'da Lilu **1.7.1 veya daha yenisi** gerekir (daha eski Lilu orada kendin
 
 Sürücünün kart için kendi Metal sürücüsü vardır: Apple'ın Metal.framework'ünün yüklediği, sürücünün kendi hızlandırıcısı ve komut
 gönderimi üzerinde çalışan bir Metal eklentisi (`AMDRadeonRDNA4MTLDriver.bundle`) — yerel Metal, sanal GPU yok. WindowServer ve
-uygulamalar varsayılan olarak onu kullanır (`src/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shader'lar Apple'ın AIR biçiminde
-gelir ve bir yardımcı program tarafından gfx1201'e çevrilir (`tools/metal/m3/air2amdgpu.cpp`, LLVM).
+uygulamalar varsayılan olarak onu kullanır (`src/kext/common/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shader'lar Apple'ın AIR biçiminde
+gelir ve bir yardımcı program tarafından gfx1201'e çevrilir (`src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp`, LLVM).
 
 - Masaüstü: WindowServer kartta birleştirme yapar, görüntüyü kartın ekran motoru tarar (scanout). Giriş penceresi, Dock, bulanık
   camıyla Liquid Glass, uygulama pencereleri, hareketli duvar kâğıtları.
-- Hesaplama (dolaylı dispatch'ler de) ve blit'ler; her biçimde çizimler (indeksli, instanced, dolaylı, primitive restart),
-  vertex tanımlayıcıları (dinamik stride'lar da), sekize kadar
-  renk eki (color attachment), harmanlama (dual-source blending de), derinlik ve stencil testleri, 2x ve 4x çoklu örnekleme,
-  sRGB, mip seviyeli dokular, doku görünümleri ve dizileri, 3D dokular, IOSurface'ler.
-- **Işın izleme**: hızlandırma yapıları (primitive ve instance) ve shader'larda ışın sorguları (ray query) — MetalQuake'in ışın
-  izlemeli gölgeleri.
-- 3D oyunlar: 3840x1878'de HDR ile saniyede 60 karede MetalQuake.
+- Hesaplama (dolaylı dispatch'ler de) ve blit'ler; her biçimde çizimler (indeksli, instanced, dolaylı, primitive
+  restart), vertex tanımlayıcıları (dinamik stride'lar da), sekize kadar renk eki (color attachment), harmanlama
+  (dual-source blending de), derinlik ve stencil testleri, 2x, 4x ve 8x çoklu örnekleme, sRGB, mip seviyeli dokular,
+  doku görünümleri ve dizileri, 3D dokular, IOSurface'ler.
+- **Işın izleme**: hızlandırma yapıları (üçgenler, sınırlayıcı kutular ve instance'lar), shader'larda ışın sorguları
+  (ray query) ve kesişim fonksiyonları, kartın ışın hızlandırıcılarında — MetalQuake'in ışın izlemeli gölgeleri.
+- 3D oyunlar: 4K ekranda HDR ile saniyede yaklaşık 160 karede MetalQuake.
+- Mesh ve object shader'ları, tessellation, fonksiyon işaretçileri, dinamik kitaplıklar, binary archive'lar, dolaylı
+  komut arabellekleri (CPU'nun veya bir shader'ın kodladığı), occlusion query'ler, raster order group'lar, placement
+  heap'ler, 8x MSAA, BC sıkıştırmalı dokular ve GPU zaman damgaları.
 - Safari ve Chrome'da WebGL (Safari'nin sandbox'lı GPU işleminin bundle'ı yüklemesine `rdna4-webkitgpu` izin verir, varsayılan
   olarak açık).
 - `tools/metal/m1/mtlprobe.m` bunu denetler (`mtlprobe all`).
 
 **Apple'ın paravirtual GPU'su** (0.4.0'dan önceki varsayılan; artık `rdna4-accel=0 rdna4-pvgpu=1`) alternatif olarak korunur:
 macOS, sanal makinelerinin paravirtual GPU'su için bir Metal sürücüsüyle gelir (`AppleParavirtGPU`) ve `make PVGPU=1` ile kext
-kartta onun host'u rolünü oynar (`src/pvgpu.cpp`), Apple'ın komut akışını RX 9070 üzerinde çalıştırır. Bu modda ışın izleme, Metal
+kartta onun host'u rolünü oynar (`src/kext/pvgpu/pvgpu.cpp`), Apple'ın komut akışını RX 9070 üzerinde çalıştırır. Bu modda ışın izleme, Metal
 heap'leri, argument buffer'lar ve dolaylı komut arabellekleri (indirect command buffer) yoktur ve shader'lara aşama başına en fazla
 16 doku verilir; bu yüzden bazı uygulamalar (Chrome'un Dawn üzerinden WebGL'i) onda çalışmaz.
 
@@ -146,14 +151,14 @@ Yalnızca Tahoe 26.6.2'nin renderer'ı ile (kext onu yüklenirken yamalar).
 
 ### Vulkan
 
-- Metal üzerinde **MoltenVK aracılığıyla**: Vulkan uygulamaları ve oyunları her Mac'te olduğu gibi çalışır (3840x2160'ta vkQuake,
-  saniyede yaklaşık 44 kare). Sürücünün kendi Metal aygıtında Metal argument buffer'ları vardır, bu yüzden MoltenVK onda
-  değiştirilmeden çalışır; Apple'ın paravirtual sürücüsünde (bunlar onda yoktur) `userspace/moltenvk/install.sh` (kullanıcı başına bir
-  kez) onları kapatır.
-- **RADV**, Mesa'nın Vulkan sürücüsü, macOS için derlenmiş (`make mesa`, `userspace/vulkan/`): Metal olmadan kartta Vulkan,
-  pencerelerde (`VK_EXT_metal_surface`), aynı anda üç programa kadar. Khronos'un loader'ını kullanan programlar onu sürücü
-  bundle'ındaki manifest aracılığıyla bulur (aşağıda); `userspace/vulkan/radv-app.sh`, MoltenVK'ya karşı derlenmiş bir uygulamanın
-  RADV üzerinde çalışan bir kopyasını oluşturur (3840x2160'ta vkQuake, saniyede yaklaşık 84 kare).
+- Metal üzerinde **MoltenVK aracılığıyla**: Vulkan uygulamaları ve oyunları her Mac'te olduğu gibi çalışır. Sürücünün
+  kendi Metal aygıtında Metal argument buffer'ları vardır, bu yüzden MoltenVK onda değiştirilmeden çalışır; Apple'ın
+  paravirtual sürücüsünde (bunlar onda yoktur) `src/gpubundle/vulkan/moltenvk/install.sh` (kullanıcı başına bir kez)
+  onları kapatır.
+- **RADV**, Mesa'nın Vulkan sürücüsü, macOS için derlenmiş (`make mesa`, `src/gpubundle/vulkan/`): Metal olmadan kartta
+  Vulkan, pencerelerde (`VK_EXT_metal_surface`), aynı anda altı programa kadar. Khronos'un loader'ını kullanan
+  programlar onu sürücü bundle'ındaki manifest aracılığıyla bulur (aşağıda); `src/gpubundle/vulkan/radv-app.sh`,
+  MoltenVK'ya karşı derlenmiş bir uygulamanın RADV üzerinde çalışan bir kopyasını oluşturur.
 
 ### Video
 
@@ -188,17 +193,18 @@ amacıyla kendi MES kuyruklarını verir. `tools/rig/gpu-timeline.py` kartta ney
 ### Hesaplama
 
 `rdna4-run` ve `librdna4`, root olarak çalışan programlardan kartta gfx1201 kernel'lerini (clang'ın derlediği biçimde) çalıştırır:
-VRAM'de arabellekler, DMA aktarımları, 3 boyutlu bir dispatch, her istemci kendi adres alanında. SGEMM 10-12 TFLOPS, matris birimleri
-(WMMA) FP16'da 53 TFLOPS. Aşağıdaki *Hesaplama çalışma zamanı* bölümüne bakın.
+VRAM'de arabellekler, DMA aktarımları, 3 boyutlu bir dispatch, her istemci kendi adres alanında. SGEMM 10-12 TFLOPS, matris
+birimleri (WMMA) FP16'da 99 TFLOPS. Aşağıdaki *Hesaplama çalışma zamanı* bölümüne bakın.
 
 ### Makine öğrenimi (MLX)
 
-**Deneysel, 0.5.10'dan beri.** Apple'ın [MLX](https://github.com/ml-explore/mlx) kütüphanesi, Metal arka ucu açık olarak x86_64
-için derlendiğinde (`CMakeLists.txt` dosyasında bir satır) sürücünün Metal aygıtında çalışır: eleman bazlı matematik, indirgemeler,
-softmax, sıralama, RMS norm, RoPE, matris çarpımı ve scaled dot-product attention, CPU'daki MLX ile aynı sonuçları verir
-(`test/mlx-ops.cpp`). Matris çarpımları şimdilik kartın matris birimlerini değil SIMD-group shuffle'larını kullanır, bu yüzden
-yavaştır (FP32'de yaklaşık 0,6 TFLOPS) ve tekrarlanan 4096x4096 çarpımlar kartı yeniden başlatmaya kadar kilitleyebilir
-(inceleniyor). MLX'in rastgele sayıları (`mx.random`) henüz çevrilmiyor.
+**Deneysel, 0.5.10'dan beri.** Apple'ın [MLX](https://github.com/ml-explore/mlx) kitaplığı, Metal arka ucu açık olarak x86_64 için
+derlendiğinde (`CMakeLists.txt` dosyasında tek satır), sürücünün Metal aygıtında çalışır. `test/mlx-ops.cpp` ile denetlenen 72
+işlemin hepsi doğru sonuç verir ve rastgele sayılar (`mx.random`) çalışır. 4096x4096 matris çarpımı FP32'de yaklaşık 28 TFLOPS,
+kartın matris birimlerinde FP16'da 124 TFLOPS hızında çalışır.
+
+BF16 da matris birimlerini kullanır; denetlenen işlemler arasında nicemlenmiş (quantized) matris çarpımları da vardır. Şimdiye
+kadar yalnızca tek tek işlemler denendi, dil modeli gibi eksiksiz bir model denenmedi.
 
 ### Güç yönetimi
 
@@ -226,7 +232,7 @@ yavaştır (FP32'de yaklaşık 0,6 TFLOPS) ve tekrarlanan 4096x4096 çarpımlar 
 </div>
 
 Kart ve sürücü için bir menü çubuğu uygulaması. Yükleyici `RDNA4Gadget.app` uygulamasını /Applications içine koyar; `make gadget`
-onu `userspace/gadget` içinden derler. macOS 13 veya daha yenisi gerekir.
+onu `src/gadget` içinden derler. macOS 13 veya daha yenisi gerekir.
 
 - **Ölçümler**: menü çubuğunda kartın sıcaklığı ve isterseniz gücü. Tıklandığında en sıcak noktanın sıcaklığını (hotspot), GPU ve
   bellek saat hızlarını, yükü, fanı ve kullanılan video belleğini, son iki dakikanın sıcaklık ve güç grafikleriyle birlikte
@@ -238,9 +244,25 @@ onu `userspace/gadget` içinden derler. macOS 13 veya daha yenisi gerekir.
   oyunları için FSR 4, Anti-Lag ve Anti-Lag 2.
 - **Fans**: kartın kendi fan eğrisi veya beş noktalı özel bir eğri ve kart serinken fanın durup durmayacağı (sıfır RPM).
 - **Diğer GPU eklentileri**: bir VirtualSMC GPU eklentisi varsa onun SMC anahtarları (`TGDD`, `TG0P`, ...) gösterilir.
-- **Diller** (bir sonraki sürümden itibaren): uygulama macOS'in dilini izler; bu README ile aynı 18 dilde.
+- **Diller**: uygulama macOS'in dilini izler; bu README ile aynı 18 dilde.
 
 ## Kurulum
+
+0.6.0'dan itibaren yükleyici, EFI bölümü dahil her şeyi yapar:
+
+1. `Kernel → Add` içinde **Lilu 1.7.1 veya daha yenisi** açık olsun; `csr-active-config`, `SecureBootModel` ve BIOS'u
+   [OpenCore ayarları](#opencore-ayarları) bölümündeki gibi ayarlayın: yükleyici ilk ikisi için yalnızca uyarır,
+   ikisini de değiştirmez. EFI'nizin çalıştığını bildiğiniz bir kopyasını USB bellekte tutun.
+2. `AMDRadeonRDNA4-<version>.dmg` dosyasını ve içindeki paketi açın. İmzalı olmadığından macOS ilk seferde onu
+   reddeder: **Sistem Ayarları → Gizlilik ve Güvenlik** bölümüne gidip **Yine de Aç**'ı tıklayın. Ya da Terminal'de:
+   `sudo installer -pkg AMDRadeonRDNA4-<version>.pkg -target /`.
+3. Yükleyici, OpenCore'un başladığı EFI bölümünü bulur, bağlar, kext'i oraya kopyalar, `config.plist` içinde Lilu'dan
+   sonra ekler, diğer grafik kext'lerini kapatır ve `boot-args`, `NVRAM → Delete` ile `ResizeAppleGpuBars` değerlerini
+   ayarlar. Eski `config.plist` ve kext `EFI/rdna4-backups` içinde kalır. Bunu güvenle yapamazsa (Lilu yoksa, vault
+   varsa, OpenCore iki bölümdeyse) nedenini söyler ve hiçbir şeyi değiştirmez.
+4. Yeniden başlatın.
+
+### Elle
 
 1. **Lilu 1.7.1 veya daha yenisini** kullanın.
 2. `AMDRadeonRDNA4.kext` dosyasını (bir sürümden veya `Build/AMDRadeonRDNA4-<version>-RELEASE/` içinden) `EFI/OC/Kexts/` içine
@@ -274,15 +296,9 @@ onu `userspace/gadget` içinden derler. macOS 13 veya daha yenisi gerekir.
        `Kernel → Add` içinde Lilu'dan sonra — AMFI'nin kütüphane doğrulamasını (library validation) sistemin geri kalanı için açık
        bırakır. Kext derlemesinin tanıdığından daha yeni bir macOS'te (Tahoe, v1.4.1 ile bunu gerektirir) `boot-args`'a
        `-amfipassbeta` ekleyin.
-6. Kullanıcı alanı sürücüsünü (Metal, OpenGL, Vulkan) kext ile **aynı sürüme** ait `AMDRadeonRDNA4-<version>.pkg` paketinden kurun,
-   ardından yeniden başlatın:
-
-   ```bash
-   sudo installer -pkg AMDRadeonRDNA4-0.5.11.pkg -target /
-   ```
-
-   Ya da üzerine çift tıklayın; paket imzalı olmadığından Finder ilk seferde onu reddeder: Control tuşuna basarak tıklayın ve
-   **Aç**'ı seçin. Neleri kurduğu: [Metal, OpenGL ve Vulkan](#metal-opengl-ve-vulkan).
+6. Kullanıcı alanı sürücüsünü (Metal, OpenGL, Vulkan) kext ile **aynı sürümün** `AMDRadeonRDNA4-<version>.pkg`
+   paketinden, **Özelleştir** altında **Kernel extension** işaretini kaldırarak kurun ve yeniden başlatın. Neleri
+   kurduğu: [Metal, OpenGL ve Vulkan](#metal-opengl-ve-vulkan).
 
 Test ederken EFI'nizin çalıştığı bilinen bir kopyasını bir USB bellekte tutun. `rdna4-off=1` eklentiyi, `-liluoff` ise tüm Lilu
 eklentilerini kapatır; macOS bu durumda kendi standart framebuffer'ı ile çalışır.
@@ -305,25 +321,26 @@ sürücüsü yoktur. Ardından kext'i etkinleştirin ve paketi kurun.
 | USB | Bir port haritası (Tahoe'da USBToolBox 1.2.0 veya daha yenisi) | Port haritası olmadan klavye ve fare hiç çalışmayabilir |
 | Sistem uykusu | USB makineyi uyandırmıyorsa: USBWakeFixup ve anakartınızın GPE'si için bir `SSDT-USBW` | Bazı anakartlar USB'yi kimsenin sahiplenmediği bir GPE üzerinden uyandırır (ana test sisteminde GPE 8) |
 
-`tools/package/efi.sh` (sürücü bundle'ının `Contents/Resources` klasöründe de bulunur) bu tablonun kext, boot-args,
-`NVRAM → Delete` ve `ResizeAppleGpuBars` kısımlarını bağlanmış bir EFI'ye uygular ve bir yedek tutar. SIP ve Secure Boot durumunu
-değiştirmeden bildirir. Örnek yapılandırmalar üzerinde test edildi, henüz gerçek bir EFI üzerinde değil; bu yüzden USB kopyanızı
-saklayın. Önce `--dry-run` ile deneyin:
+`tools/package/efi.sh` (sürücü bundle'ının `Contents/Resources` klasöründe de bulunur) yükleyicinin çalıştırdığı
+betiktir. OpenCore'un başladığı EFI bölümünü bulup bağlar, bu tablonun kext, boot-args, `NVRAM → Delete` ve
+`ResizeAppleGpuBars` kısımlarını ona uygular ve bir yedek tutar; `--efi /Volumes/EFI` bunun yerine bağlanmış bir
+EFI'yi belirtir. SIP ve Secure Boot durumunu değiştirmeden bildirir. Yine de USB kopyanızı saklayın ve önce
+`--dry-run` ile deneyin:
 
 ```bash
-sh tools/package/efi.sh install --efi /Volumes/EFI --kext AMDRadeonRDNA4.kext --dry-run
+sudo sh tools/package/efi.sh install --kext AMDRadeonRDNA4.kext --dry-run
 ```
 
 Bir yapılandırmayı değiştirmeden denetleyin:
 
 ```bash
-sh tools/package/efi.sh check --efi /Volumes/EFI
+sudo sh tools/package/efi.sh check
 ```
 
 Son kurulumdan önceki `config.plist` ve kext'e geri dönün:
 
 ```bash
-sh tools/package/efi.sh remove --efi /Volumes/EFI
+sudo sh tools/package/efi.sh remove
 ```
 
 ### 0.3.3'ten güncelleme
@@ -355,12 +372,13 @@ alır). Yükleyicinin **Özelleştir** bölmesinde önyükleme logları ve Vulka
 
 | Seçenek | Ne |
 |--------|------|
+| Kernel extension (kext) | EFI bölümündeki kext ve ayarları; EFI'yi elle yapmak için işaretini kaldırın |
 | Metal sürücüsü (zorunlu) | aşağıdaki sürücü bundle'ı; LaunchDaemon'lar `org.rdna4.air2amdgpu` (WindowServer için shader çevirici, log `/var/log/rdna4-air2amdgpu.log`) ve `org.rdna4.iop` (CoreDisplay'i her önyükleme için ayarlar, log `/var/log/rdna4-iop.log`); `/usr/local/bin/rdna4-run` |
 | Önyükleme logları | LaunchDaemon `org.rdna4.logd`: her önyüklemenin çekirdek logu `/var/log/rdna4` içinde |
 | Vulkan (RADV) | RADV'nin manifest'i, Khronos'un Vulkan loader'ının baktığı `/usr/local/share/vulkan/icd.d` içinde |
 
 0.3'ün bileşen başına betiklerinin kurduklarının yerini alır. Kaldırmak için:
-`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (kext EFI'de kalır).
+`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (önce EFI'deki kext'i kapatır).
 
 Kullanıcı alanı sürücüsü tek bir bundle'dır: `AMDRadeonRDNA4MTLDriver.bundle`; Metal'in üçüncü taraf bir sürücüyü yüklediği tek yer
 olan `/Library/GPUBundles` içine kurulur:
@@ -370,15 +388,16 @@ olan `/Library/GPUBundles` içine kurulur:
 | `MacOS/AMDRadeonRDNA4MTLDriver` | Metal sürücüsü; kext onu Metal'e bildirir (`MetalPluginName`) |
 | `Frameworks/AMDRadeonRDNA4.framework` | `librdna4`, kext'in çalışma zamanı istemcisi; başlık dosyaları ve derlendiği kext ABI'si ile |
 | `Frameworks/libvulkan_radeon.dylib` | RADV; `Resources/radeon_icd.json` onun Khronos'un Vulkan loader'ı için manifest'idir |
-| `Helpers/` | shader çevirici `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd` |
+| `Helpers/` | shader çevirici `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd`, `rdna4-fan-apply` |
+| `PlugIns/RDNA4VideoDecoders.bundle` | VideoToolbox'ın yüklediği video kod çözücüler |
 
 Her şey bundle'ın içinde kalır: WindowServer'ın sandbox'ı, `/Library/Frameworks` içinden kütüphane eşlemesine izin vermez. Metal,
 `/Library/GPUBundles` içinden bir bundle'ı yalnızca SIP'in dosya sistemi koruması kapalıyken yükler (`csr-active-config` bit 1). Kext
 ve bundle aynı sürümden gelmelidir (0.4.0 bundle'ın adını `AMDRadeonRDNA4Metal.bundle`'dan değiştirdi).
 
-Geliştirme için `sudo tools/metal/native/install.sh <bundle>` yalnızca sürücü bundle'ını bir derlemeden gelenle değiştirir.
+Geliştirme için `sudo src/gpubundle/install.sh <bundle>` yalnızca sürücü bundle'ını bir derlemeden gelenle değiştirir.
 
-Boot-arg gerekmez: sürücünün varsayılanları (`src/trial.cpp`) hızlandırılmış masaüstüdür; WindowServer ve Metal sürücünün kendi
+Boot-arg gerekmez: sürücünün varsayılanları (`src/kext/common/trial.cpp`) hızlandırılmış masaüstüdür; WindowServer ve Metal sürücünün kendi
 hızlandırıcısında çalışır. Bunun yerine kartta Apple'ın paravirtual GPU'su için (0.4.0 öncesi masaüstü) `rdna4-accel=0 rdna4-pvgpu=1`
 ayarlayın.
 
@@ -452,24 +471,24 @@ macOS sürücüsü olmayan bir kartta macOS, bellenimin framebuffer'ını Apple'
 ile sürer; bu NDRV tek bir mod bilir ve monitör hakkında hiçbir şey bilmez. Bu sürücünün NDRV'sine yaptığı her istek
 `IONDRVFramebuffer::doDriverIO` üzerinden geçer.
 
-1. **Hook** (`src/plugin.cpp`): Lilu `doDriverIO`'yu yönlendirir; bir Navi 48 kartındaki framebuffer'ları kext yanıtlar, diğer her
+1. **Hook** (`src/kext/common/plugin.cpp`): Lilu `doDriverIO`'yu yönlendirir; bir Navi 48 kartındaki framebuffer'ları kext yanıtlar, diğer her
    şeyi Apple'ın kodu. (Bağımsız bir `IOFramebuffer` kext'i yüklenemez: framework'ü sistem çekirdek koleksiyonunda (system kernel
    collection) bulunur, OpenCore ise önyükleme koleksiyonuna enjekte eder ve Tahoe `/Library/Extensions`'ı ad hoc imzalı kext'lere
    kapatır.)
-2. **Aygıt** (`src/device.cpp`): BAR5 register'ları, VBIOS, IP discovery, bellenimin açtığı pipe, monitörlerin EDID'leri, mod
+2. **Aygıt** (`src/kext/display/device.cpp`): BAR5 register'ları, VBIOS, IP discovery, bellenimin açtığı pipe, monitörlerin EDID'leri, mod
    tablosu.
-3. **Yanıtlar** (`src/ndrv.cpp`): modlar, zamanlamalar, bağlantı durumu, EDID ve ekran gücü kext'in durumundan yanıtlanır; Apple'ın
+3. **Yanıtlar** (`src/kext/display/ndrv.cpp`): modlar, zamanlamalar, bağlantı durumu, EDID ve ekran gücü kext'in durumundan yanıtlanır; Apple'ın
    kodu IOFramebuffer tarafını korur (mod önbelleği, konsol, güç yönetimi).
 4. **Ekranlar**: mod değişimleri, ek pipe'lar, bağlantı eğitimi ve uyku, `amdgpu`'nun yaptığı gibi, çoğunlukla ekran
-   mikrodenetleyicisinin (DMUB) komutları üzerinden ekran motoruna gider (`src/modeset.cpp`, `src/pipe2.cpp`,
-   `src/dptrain.cpp`).
-5. **Hesaplama** (`src/compute.cpp`, `src/runtime.cpp`): PSP bellenimi yükler, ardından SMU, grafik ve hesaplama motorları,
+   mikrodenetleyicisinin (DMUB) komutları üzerinden ekran motoruna gider (`src/kext/display/modeset.cpp`, `src/kext/display/pipe2/pipe2.cpp`,
+   `src/kext/io/dp/dptrain.cpp`).
+5. **Hesaplama** (`src/kext/compute/compute.cpp`, `src/kext/compute/runtime.cpp`): PSP bellenimi yükler, ardından SMU, grafik ve hesaplama motorları,
    kopyalama motorları ve GPU'nun sayfa tabloları ayağa kalkar.
-6. **Metal** (`make PVGPU=1`): varsayılan olarak kext kendi hızlandırıcısını yayımlar (`src/rdna4accel.cpp`,
-   `src/ioaccel_thunks.cpp`) ve Metal sürücü bundle'ını Metal'e bildirir; WindowServer ve uygulamalar bunun üzerinde çalışır, komut
-   akışı kext'in çalışma zamanı üzerinden gönderilir (`src/n48nkext.cpp`) ve shader'lar `air2amdgpu` tarafından AIR'den çevrilir.
-   `rdna4-accel=0 rdna4-pvgpu=1` ile kext bunun yerine Apple'ın `AppleParavirtGPU`'su için host rolünü oynar (`src/pvgpu.cpp`) ve
-   onun komut akışını kartta çalıştırır. Her iki durumda da ekranları kartın ekran motoru tarar (`src/pvscanout.hpp`).
+6. **Metal** (`make PVGPU=1`): varsayılan olarak kext kendi hızlandırıcısını yayımlar (`src/kext/accel/rdna4accel.cpp`,
+   `src/kext/accel/ioaccel_thunks.S`) ve Metal sürücü bundle'ını Metal'e bildirir; WindowServer ve uygulamalar bunun üzerinde çalışır, komut
+   akışı kext'in çalışma zamanı üzerinden gönderilir (`src/kext/compute/n48nkext.cpp`) ve shader'lar `air2amdgpu` tarafından AIR'den çevrilir.
+   `rdna4-accel=0 rdna4-pvgpu=1` ile kext bunun yerine Apple'ın `AppleParavirtGPU`'su için host rolünü oynar (`src/kext/pvgpu/pvgpu.cpp`) ve
+   onun komut akışını kartta çalıştırır. Her iki durumda da ekranları kartın ekran motoru tarar (`src/kext/pvgpu/pvscanout.hpp`).
 
 Her katmanın bulduğu şey registry'de yayımlanır (`AtomBIOS,*`, `Discovery,*`, `Pipe,*`, `Modes,Count`, `VRAM,TotalMB`, ...),
 `ioreg` ile görülebilir.
@@ -487,7 +506,7 @@ sudo rdna4-run sensors                # sıcaklık, güç, saat hızları
 sudo rdna4-run load k.hsaco my_kernel # bir kod nesnesi yükle, bir kernel'i tanımla
 ```
 
-C'den, `userspace/rdna4-run/librdna4.h`:
+C'den, `src/gpubundle/include/librdna4.h`:
 
 ```c
 rdna4_t gpu;              rdna4_open(&gpu);
@@ -501,8 +520,8 @@ rdna4_read(&gpu, &c, 0, host, n * 4);
 rdna4_close(&gpu);
 ```
 
-Kernel'ler kernarg'larını ve iş grubu (work-group) başına 64 KiB'a kadar LDS alır; scratch belleği veya dispatch ve kuyruk
-işaretçileri gerektiren kernel'ler yüklenirken reddedilir, nedeni çekirdek logunda yazar.
+Kernel'ler kernarg'larını, iş grubu (work-group) başına 64 KiB'a kadar LDS ve lane başına 16 KiB'a kadar scratch belleği alır;
+dispatch veya kuyruk işaretçisi isteyenler yüklenirken reddedilir, nedeni çekirdek logunda yazar.
 
 ## Derleme
 
@@ -516,7 +535,8 @@ make PVGPU=1                    # Metal yolu: varsayılan olarak sürücünün k
 make PVGPU=1 metal-helper       # bunun için shader çevirici
 make mesa && make vkcube        # RADV ve Khronos'un vkcube'ü
 make metal-driver               # AMDRadeonRDNA4MTLDriver.bundle: librdna4, RADV ve yardımcı programlarla birlikte Metal sürücüsü
-make package                    # AMDRadeonRDNA4-<version>.pkg: bundle ve daemon'ları tek bir yükleyicide
+make package                    # AMDRadeonRDNA4-<version>.pkg ve .dmg: kext, bundle ve daemon'ları tek bir yükleyicide
+make package GADGET=0           # Xcode gerektiren menü çubuğu uygulaması olmadan aynısı
 make CONFIG=DEBUG               # optimizasyonsuz, DEBUG tanımlı
 make test                       # host tarafı testler: ayrıştırıcılar, EDID fixture'ları, ekran motorlarının planları Linux'unkilere karşı
 make clean                      # make'in derledikleri (make distclean: Build/'in tamamı)
@@ -526,6 +546,11 @@ tools/build/amdxc64.sh          # isteğe bağlı: lib/wine'dan (sparse) Proton'
 Sonuçlar `Build/AMDRadeonRDNA4-<version>-<RELEASE|DEBUG>/` içine gider (kext, sürücü bundle'ı ve programlarla birlikte `bin/`);
 `make product-dir` bu dizini yazdırır. `Makefile`, macOS ile gelen GNU make 3.81 ile ve BSD make ile çalışır;
 `AMDRadeonRDNA4.xcodeproj` onun için bir ön yüzdür.
+
+Xcode olmadan, `make metal-driver` ve `make package GADGET=0` için onun Command Line Tools'u yeterlidir: bundle'ın Metal
+kitaplıklarını o zaman macOS'in uygulamalar için bulundurduğu derleyici oluşturur (`tools/metal/metalc.m`). Bu şekilde
+oluşturulan kitaplıklar, oluşturuldukları macOS sürümünü veya daha yenisini gerektirir: başkalarının kuracaklarını Xcode ile
+derleyin.
 
 **Linux / WSL** üzerinde, bir macOS SDK'sından oluşturulmuş bir [osxcross](https://github.com/tpoechtrager/osxcross) araç zinciriyle
 (kext bundle'ları için Apple'ın ld64'ü gerekir): `tools/build/build-osxcross.sh`. `make test` yalnızca clang gerektirir.
@@ -550,6 +575,57 @@ BSD-2-Clause-Patent lisanslıdır; deponun geri kalanı BSD-3-Clause'dur.
 Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravirtual GPU'nun tasarım notları ve ölçümleri
 `docs/m0-pvgpu.md` ve `docs/m1-stream.md` dosyalarında, yerel Metal sürücüsününkiler `docs/native-metal-spike.md` dosyasında.
 
+## Performans
+
+2026-12-27 tarihinde, 0.6.0 ile, Resizable BAR açık bir RX 9070 XT, Ryzen 7 9700X ve macOS Tahoe 26.6.2 üzerinde ölçüldü. Her
+değer üç çalıştırmanın ortancasıdır.
+
+**Projenin testlerinde referans, Apple M5'li bir Mac'tir** (8 çekirdekli GPU, 16 GB, macOS 26.5.2): `test/` içindeki Metal
+testleri onda da çalıştırılır ve kartın sonuçları Apple'ın kendi sürücüsünün sonuçlarıyla karşılaştırılır. Tablolar karşılaştırma
+için onun hızını da verir. Biri masaüstü ekran kartı, öteki işlemciye gömülü bir GPU'dur; dolayısıyla tablolar iki sürücüyü değil,
+iki makineyi karşılaştırır.
+
+| Test | RX 9070 XT | Apple M5 |
+|---|---|---|
+| FP32'de çarpma ve toplama | 40 TFLOPS | 3.0 TFLOPS |
+| 4 MiB arabellekleri okuyup yazan bir çekirdek | 3230 GB/s | 299 GB/s |
+| 256 MiB arabellekleri okuyup yazan bir çekirdek | 575 GB/s | 130 GB/s |
+| 4 MiB arabelleklerin kopyalanması | 2220 GB/s | 300 GB/s |
+| 256 MiB arabelleklerin kopyalanması | 574 GB/s | 133 GB/s |
+| 1000 çizim çağrısı | 1.11 ms | 0.25 ms |
+| 10000 çizim çağrısı | 11.2 ms | 0.77 ms |
+| 131072 üçgenin hızlandırma yapısının kurulması | 23 ms | 3.9 ms |
+| 131072 üçgenlik tepelere ışınlar, kameradan | 6700 milyon/sn | 3950 milyon/sn |
+| 131072 üçgenlik tepelere ışınlar, rastgele yönlerde | 2080 milyon/sn | 2650 milyon/sn |
+| 131072 dağınık üçgene ışınlar, kameradan | 878 milyon/sn | 1570 milyon/sn |
+| 131072 dağınık üçgene ışınlar, rastgele yönlerde | 514 milyon/sn | 340 milyon/sn |
+| Bir ağın 2000 kopyasına ışınlar, kameradan | 1530 milyon/sn | 1960 milyon/sn |
+| Bir ağın 2000 kopyasına ışınlar, rastgele yönlerde | 721 milyon/sn | 1040 milyon/sn |
+
+Aktarım hızları okunan ve yazılan baytları birlikte sayar. M5, çizim çağrılarında, hızlandırma yapılarının kurulmasında ve altı
+ışın testinin dördünde öndedir.
+
+| Kartta oyunlar | Sonuç |
+|---|---|
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan'da path tracing, 1920x1080, 1280x720'de hesaplanır | 118.0 fps |
+
+| MLX: Matris çarpımı | RX 9070 XT | Apple M5 |
+|---|---|---|
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
+
+Kartta MLX 0.34.0 çalıştı. M5'te MLX 0.32.1, Homebrew'un derlediği haliyle, M5'in sinirsel hızlandırıcılarına yönelik çekirdekler
+olmadan çalıştı; bunları içeren bir derleme ölçülmedi. Matrislerden biri veya ikisi devrik olduğunda FP32 kartta 14 ile 31 TFLOPS
+arasında çalışır.
+
+Programlar: `test/metal-bench.m`, `test/ray-bench.m` ve `test/mlx-matmul.cpp`.
+
 ## Bilinen sorunlar
 
 ### Monitörler ve modlar
@@ -557,15 +633,12 @@ Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravi
 - Tahoe'da önyüklemede bağlı olmayan bir ekran, sonradan takıldığında açılmaz: ekran bağlıyken yeniden başlatın.
   (`rdna4-accelbare=0` WindowServer'a kullanılmayan bağlantı noktalarını Tahoe öncesindeki gibi gösterir, orada bu çalışır;
   Tahoe'da denenmedi.)
-- Bazı hızlı DisplayPort modları reddedilir ve ekran daha yavaş bir modda kalır: DSC olmadan önyükleme ekranı, kext'in kendi
-  tablosundan bir zamanlamaya ihtiyaç duyar. Monitörün adını ve logdaki `modes:` satırlarını içeren bir issue açıldığında mod
-  eklenir (issue #107, #127 ve #132'de olduğu gibi).
+- DSC'siz hızlı DisplayPort modları yalnızca kartın ilk DisplayPort konektöründeki açılış ekranı için, 3840x2160'a kadar
+  hesaplanır. Diğer konektörlerde ve daha geniş modlarda, kext'in kendi tablosunda zamanlama yoksa ekran daha yavaş bir modda
+  kalır. Monitörün adını ve logdaki `modes:` satırlarını içeren bir issue, eklenmesi için yeterlidir.
 - Display Stream Compression (DSC; 120, 144 ve 240 Hz'de 3840x2160 gibi modlar için) yalnızca DisplayPort önyükleme ekranında,
   kartın ilk DisplayPort konnektöründe ve OpenCore konsolu modun kendi boyutundayken çalışır. İkinci bir ekranın yanında 240 Hz'de
   4K eksik olabilir. DSC ikinci bir ekranda çalışmaz.
-- Yalnızca kablosu değil elektriği kesilen bir DisplayPort önyükleme ekranı, 0.5.11 dahil bu sürüme kadar, görüntü modu
-  değiştirilene kadar siyah kalır (sonraki sürüm için düzeltildi). Samsung Odyssey G70D'de 144 Hz HDR bundan sonra,
-  ekran uyuyup uyanana kadar soluk görünür.
 - OpenCore konsolundan büyük modlar DisplayPort önyükleme ekranında yalnızca bağlı tek ekran o olduğunda çalışır. HDMI önyükleme
   ekranı, pasif bir DP++ adaptörünün arkasındaki 4K monitör dışında, konsolun boyutunda kalır. OpenCore'un `Resolution` ayarını
   `Max` yapmak ikisini de önler.
@@ -573,16 +646,14 @@ Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravi
 - HDMI 2.1 (FRL) yok: HDMI'nin üst sınırı 600 MHz, yani 60 Hz'de 3840x2160'tır.
 - HDR yalnızca EDID'si HDR10 kabul eden bir DisplayPort önyükleme ekranında çalışır ve mastering verisi monitöre bırakılır.
 - HDMI üzerinden ses yok.
-- HDR'li bir ekranda, Ekranlar'da seçilen sabit bir yenileme hızı yeniden başlatmadan sonra Değişken olarak geri gelebilir
-  (issue #52).
 
 ### Grafik, hesaplama ve video
 
-- Metal'de tessellation, dolaylı komut arabellekleri ve placement heap'leri yok. Occlusion query'leri her zaman “görünür” yanıtını
-  verir, bu yüzden occlusion culling her şeyi çizer.
+- Bir shader'ın kodladığı komutların yürütülmesi CPU'yu kartı beklemek zorunda bırakır, her seferinde bir kez.
+  Tessellation kullanan bir çizim de kart onun katsayılarını hâlâ yazarken bekletir.
 - Paravirtual modda (`rdna4-accel=0 rdna4-pvgpu=1`) ışın izleme, Metal heap'leri, argument buffer'lar ve dolaylı komut
   arabellekleri yoktur ve aşama başına en fazla 16 doku vardır; bu yüzden Chrome'un WebGL'i çalışmaz. Yerel sürücüde (varsayılan)
-  dolaylı komut arabellekleri dışında bunların hepsi var.
+  bunların hepsi var.
 - Kartta OpenGL, Tahoe 26.6.2'nin renderer'ını gerektirir; diğer Tahoe sürümlerinde OpenGL yazılımda çalışır.
 - Zaten çalışmakta olan bir kare kesilemez: kart bir uygulamanın grafik işinden diğerininkine yalnızca bir iş (job) bittiğinde
   geçer, bu yüzden ağır bir oyun masaüstünün takılmasına yol açabilir. Takılıp kalan bir çizim yeniden başlatma gerektirir.
@@ -590,11 +661,10 @@ Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravi
 - Tarayıcılardaki video kare atlayabilir; bu, tek ekranla görüldü (issue #112); `rdna4-headvbl=1` bildiren kişide işe yaradı.
 - Anahtar kareler arasında boyut değiştiren bir VP9 veya AV1 akışının (referans ölçekleme) kodu çözülmez; AV1 super-resolution için
   de aynısı geçerlidir. Bir anahtar karede boyut değişikliği izlenir.
-- MLX: tekrarlanan 4096x4096 matris çarpımları kartı yeniden başlatmaya kadar kilitleyebilir ve `mx.random` çevrilmiyor.
 - HDCP: korumalı içerik (Apple TV uygulamasındaki satın almalar ve kiralamalar, Safari'deki DRM yayınları) oynatılmaz.
   `rdna4-hdcp=1`, HDCP 1.4 ve 2.2 el sıkışmalarını DisplayPort üzerinden deneme olarak çalıştırır (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)); 0.5.11'a kadar (0.5.11 dahil) bağlantı şifreleme bildirmedi. FairPlay'in sürücünün kendi
-  video kod çözmesini kabul etmesi zaten pek olası değil (issue #109).
+  [docs/hdcp-plan.md](../hdcp-plan.md)); bu durumda bağlantı şifrelenir. FairPlay'in sürücünün kendi video kod çözmesini kabul
+  etmesi zaten pek olası değil (issue #109).
 
 ### Makineler ve kartlar
 
@@ -602,12 +672,14 @@ Her dizinin ve kaynak dosyanın ne olduğu: [docs/index.md](../index.md). Paravi
   hesaplaması ve Metal'i başlamaz.
 - Bellek saat hızı şu durumlarda en üst seviyesinde kalır ve bu, boşta güç tüketimini artırır: önyükleme ekranı dışındaki bir
   ekran 4K'da çalışırken, önyükleme ekranının modu 600 MHz'in üzerindeyken (144 Hz'de 4K) ve dikey boşluğu 600 µs'den kısa
-  modlarda (çoğu yüksek yenileme hızı ve reduced blanking kullanan birçok 60 Hz modu).
+  modlarda (çoğu yüksek yenileme hızı ve reduced blanking kullanan birçok 60 Hz modu). Ekranlar uyurken serbest bırakılır.
 - Navi 44 kartları (RX 9060 XT, RX 9060) yalnızca kullanıcıların makinelerinde çalıştı. Bunlardan birinde WindowServer ekranları
   kurarken duruyor (issue #42).
 - Sequoia 15.8.3 altında bir RX 9070 GRE üzerinde Weather.app açılırken kapanıyor (issue #108).
 - Bir sanal makineye (Proxmox, VFIO) passthrough ile aktarıldığında kart, macOS kapatıldıktan veya yeniden başlatıldıktan sonra
   sanal makine tekrar başlarken host'u dondurabilir (issue #130).
+- Bir RX 9070 XT'de (Tahoe 26.7.5) Resizable BAR açıkken Metal başlamıyor, kapalıyken de 4K ekran titriyor. Nedeni henüz
+  bilinmiyor (issue #201).
 
 ## Lisans
 

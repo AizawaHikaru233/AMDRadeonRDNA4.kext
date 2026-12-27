@@ -55,11 +55,11 @@ name.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Supported, run by users.** The desktop on the driver's own accelerator with Metal and OpenGL: Sequoia 15.8.2 with three 4K displays (a contributor, PRs 45, 61, 119, 125), Tahoe 26.7.3 with two DisplayPort displays and a 5K display at 240 Hz (issues #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Supported, run by users.** On a revision `0xC2` card under Tahoe 26.7.2 the desktop composites on the card with Metal from 0.4.0 (issue #10); under Sequoia 15.8.3 the accelerated desktop runs on 0.5.4, where Weather.app aborts compiling a Metal Performance Shaders kernel (issue #108, open). Its 48 compute units are reported.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Supported, run by a contributor.** Passed through to Sequoia 15.8.1 in a Proxmox VM: the desktop on the driver's own accelerator at 3440x1440, Metal games, mode switches and the boot display at its own refresh rate (PRs 46-49, 55, 56). Its memory clock hold for short vertical blanks and the GFXOFF guard for VMs are in PR 54 (open). Not run on bare metal yet.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Experimental: run by users only.** On an RX 9060 XT 8 GB (Tahoe 26.6.2, two HDMI displays, issue #34) the whole bring-up runs and WindowServer composites on the card: Liquid Glass, Metal, HDMI at 144 and 240 Hz. On an RX 9060 XT 16 GB in a machine with an Intel iGPU (Tahoe 26.7.2, issue #42) the bring-up finishes but WindowServer aborts while it sets up the displays (open). Another user's RX 9060 XT drives an MSI MP243X at 75 and 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). The kext carries the card's own firmware set (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), chosen from the GC version the card reports. Measured on an RX 9060 XT 16 GB under Linux: the same register bases and `GB_ADDR_CONFIG` as the RX 9070 XT, 2 shader engines and 32 compute units, its VBIOS's display paths (two DisplayPort, one HDMI) parsed by the host tests, and the kext's triangle and colour-triangle streams drawing right; the kext also runs through every bring-up stage in the emulator with that card's VBIOS and firmware (PR 17). It has not been run on a Navi 44 card here.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Experimental: run by users only.** On an RX 9060 XT 8 GB (Tahoe 26.6.2, two HDMI displays, issue #34) the whole bring-up runs and WindowServer composites on the card: Liquid Glass, Metal, HDMI at 144 and 240 Hz. On an RX 9060 XT 16 GB in a machine with an Intel iGPU (Tahoe 26.7.2, issue #42) the bring-up finishes but WindowServer aborts while it sets up the displays (open). Another user's RX 9060 XT drives an MSI MP243X at 75 and 100 Hz over DisplayPort (Tahoe 26.7.4, issue #127). Another RX 9060 XT 16 GB runs accelerated with 0.5.11 (issue #162). The kext carries the card's own firmware set (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), chosen from the GC version the card reports. Measured on an RX 9060 XT 16 GB under Linux: the same register bases and `GB_ADDR_CONFIG` as the RX 9070 XT, 2 shader engines and 32 compute units, its VBIOS's display paths (two DisplayPort, one HDMI) parsed by the host tests, and the kext's triangle and colour-triangle streams drawing right; the kext also runs through every bring-up stage in the emulator with that card's VBIOS and firmware (PR 17). It has not been run on a Navi 44 card here.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>As the RX 9060 XT, untested; it is named and counted as an RX 9060 XT (32 compute units) for now.</sub> |
 
 Everything that differs between the cards (VRAM size, shader engines, display paths, the compute pool's place) is read
-from the card, not assumed (`src/sku.hpp` holds only the names and compute-unit counts). One kext carries the firmware of
+from the card, not assumed (`src/kext/amdgpu/sku.hpp` holds only the names and compute-unit counts). One kext carries the firmware of
 both chips when both sets are in `lib/linux-firmware/amdgpu/` (`tools/build/fetch-firmware.sh` fetches both); a card whose set the
 build lacks stops at the firmware stage with a message that says so.
 
@@ -70,9 +70,9 @@ froze the machine at `ODM_MEM_PWR_CTRL2`; the kext never reads it, and `docs/emu
 
 | macOS | Status |
 |---|---|
-| <sub>macOS 27 (x86_64 kernel, e.g. Liberator)</sub> | <sub>**Not run yet** (the 0.6.0 goal). The kext accepts Darwin 26; Lilu itself needs `-lilubetaall` there until a Lilu release supports it.</sub> |
+| <sub>macOS 27 (x86_64 kernel, e.g. Liberator)</sub> | <sub>**Not run yet**. The kext accepts Darwin 26; Lilu itself needs `-lilubetaall` there until a Lilu release supports it.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Tested**: the main test system. Everything in *Features* runs here, Metal, OpenGL and Vulkan included.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Reported by users**: the desktop on the driver's accelerator on RX 9070 XTs (26.7.3, issues #23 and #40 and a contributor's PRs), an RX 9070 (26.7.3, issues #106 and #124), an RX 9070 GRE (26.7.2, issue #10); an RX 9060 XT's displays (26.7.4, issue #127) and bring-up (26.7.2, issue #42). Not run here.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Reported by users**: the desktop on the driver's accelerator on RX 9070 XTs (26.7.3, issues #23 and #40 and a contributor's PRs), an RX 9070 (26.7.3, issues #106 and #124), an RX 9070 GRE (26.7.2, issue #10); an RX 9060 XT's displays (26.7.4, issue #127) and bring-up (26.7.2, issue #42). Not run here.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 and later</sub> | <sub>**Needs testing.** The displays and compute should run as on 26.6.2. OpenGL on the card needs Tahoe 26.6.2's renderer (the kext patches it as it loads; any other version stays in software), and the driver's IOSurface lookup follows 26.6.2's IOSurface internals.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**Tested** by a contributor (Jan Claußen) on an RX 9070: the desktop on the driver's own accelerator with three 4K displays (two behind passive DP++ adapters), hot-plug, and OpenGL windows (kitty) on the driver's Metal device; frame pacing for GL apps (Mixxx), the video wallpaper and hardware video (PR 45). System sleep is not usable on that machine (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Reported by users**: an AI PRO R9700 passed through to 15.8.1 in a Proxmox VM (a contributor, PRs 46-49, 54-56) and an RX 9070 GRE on 15.8.3 (issue #108), both with the desktop on the driver's accelerator. Not run here.</sub> |
@@ -88,9 +88,11 @@ Lilu **1.7.1 or newer** is needed on macOS 26 (older Lilu turns itself off there
 
 - The display the firmware (GOP) lit is taken over without a flash or a reset: its EDID read over DisplayPort AUX or
   HDMI DDC, its modes offered to macOS, the monitor named in System Settings.
-- **Mode switching** on DisplayPort and HDMI, from the monitor's EDID modes: HDMI up to 600 MHz (HDMI 2.0, scrambled,
-  for a monitor that announces SCDC), DisplayPort with the link retrained by the kext for modes above what the firmware
-  trained (2560x1440 at 144 Hz, 3840x2160 at 60 Hz). High refresh rates (1920x1080 at 120 and 144 Hz).
+- **Mode switching** on DisplayPort and HDMI, from the monitor's EDID modes: HDMI up to 600 MHz (HDMI 2.0, scrambled, for a
+  monitor that announces SCDC), DisplayPort with the link retrained by the kext for modes above what the firmware trained
+  (2560x1440 at 144 Hz, 3840x2160 at 60 Hz). High refresh rates (1920x1080 at 120 and 144 Hz). For a boot display on the
+  card's first DisplayPort connector the kext works out the display engine's timings itself, for any mode up to 3840x2160 and
+  a pixel clock of 1080 MHz.
 - **Several displays**: up to three beside the boot display (`rdna4-heads`), two tested at once. The kext lights the
   extra pipes itself, with register sequences generated from Linux's own DCN 4.01 code: HDMI on either HDMI connector,
   DisplayPort with the kext's own link training (`rdna4-head2dp=1`), HDMI monitors behind passive DP++ adapters.
@@ -116,25 +118,28 @@ Lilu **1.7.1 or newer** is needed on macOS 26 (older Lilu turns itself off there
 
 The driver has its own Metal driver for the card: a Metal plug-in (`AMDRadeonRDNA4MTLDriver.bundle`) that Apple's
 Metal.framework loads, running on the driver's own accelerator and command submission — Metal natively, no virtual GPU.
-WindowServer and apps use it by default (`src/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shaders arrive as Apple's
-AIR and are translated to gfx1201 by a helper (`tools/metal/m3/air2amdgpu.cpp`, LLVM).
+WindowServer and apps use it by default (`src/kext/common/trial.cpp`; `rdna4-accel`, `rdna4-nativews`). Shaders arrive as Apple's
+AIR and are translated to gfx1201 by a helper (`src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp`, LLVM).
 
 - The desktop: WindowServer composites on the card, scanned out by the card's display engine. The login window, the
   Dock, Liquid Glass with its blurred glass, apps' windows, the animated wallpapers.
 - Compute (indirect dispatches too) and blits; draws of every form (indexed, instanced, indirect, primitive restart),
-  vertex descriptors (dynamic strides too), up to
-  eight colour attachments, blending (dual-source blending too), the depth and stencil tests, 2x and 4x multisampling,
-  sRGB, textures with mip levels, texture views and arrays, 3D textures, IOSurfaces.
-- **Ray tracing**: acceleration structures (primitive and instance) and ray queries in shaders — MetalQuake's
-  ray-traced shadows.
-- 3D games: MetalQuake at 3840x1878 in HDR at 60 frames a second.
+  vertex descriptors (dynamic strides too), up to eight colour attachments, blending (dual-source blending too), the
+  depth and stencil tests, 2x, 4x and 8x multisampling, sRGB, textures with mip levels, texture views and arrays, 3D
+  textures, IOSurfaces.
+- **Ray tracing**: acceleration structures (triangles, bounding boxes and instances), ray queries and intersection
+  functions in shaders, on the card's ray accelerators — MetalQuake's ray-traced shadows.
+- 3D games: MetalQuake in HDR on a 4K display at about 160 frames a second.
+- Mesh and object shaders, tessellation, function pointers, dynamic libraries, binary archives, indirect command buffers
+  (encoded by the CPU or by a shader), occlusion queries, raster order groups, placement heaps, 8x MSAA, BC-compressed
+  textures and GPU timestamps.
 - WebGL in Safari and Chrome (Safari's sandboxed GPU process is allowed to load the bundle by `rdna4-webkitgpu`, on by
   default).
 - `tools/metal/m1/mtlprobe.m` checks it (`mtlprobe all`).
 
 **Apple's paravirtual GPU** (the default before 0.4.0; now `rdna4-accel=0 rdna4-pvgpu=1`) is kept as an alternative:
 macOS ships a Metal driver for the paravirtual GPU of its virtual machines (`AppleParavirtGPU`), and with `make PVGPU=1`
-the kext plays its host on the card (`src/pvgpu.cpp`), running Apple's command stream on the RX 9070. It has no ray
+the kext plays its host on the card (`src/kext/pvgpu/pvgpu.cpp`), running Apple's command stream on the RX 9070. It has no ray
 tracing, Metal heaps, argument buffers or indirect command buffers, and gives shaders at most 16 textures a stage, so
 some apps (Chrome's WebGL via Dawn) do not run on it.
 
@@ -146,13 +151,13 @@ macOS's OpenGL 4.1 runs on Metal (`AppleMetalOpenGLRenderer`), and so on the car
 
 ### Vulkan
 
-- **Through MoltenVK** on Metal: Vulkan apps and games run as on any Mac (vkQuake at 3840x2160, about 44 frames a
-  second). The driver's own Metal device has Metal argument buffers, so MoltenVK runs on it unchanged; on Apple's
-  paravirtual driver (which lacks them) `userspace/moltenvk/install.sh` (once per user) turns them off.
-- **RADV**, Mesa's Vulkan driver, built for macOS (`make mesa`, `userspace/vulkan/`): Vulkan on the card without
-  Metal, in windows (`VK_EXT_metal_surface`), up to three programs at once. Programs that use Khronos's loader find it
-  through the manifest in the driver bundle (below); `userspace/vulkan/radv-app.sh` makes a copy of an app built
-  against MoltenVK that runs on RADV (vkQuake at 3840x2160, about 84 frames a second).
+- **Through MoltenVK** on Metal: Vulkan apps and games run as on any Mac. The driver's own Metal device has Metal
+  argument buffers, so MoltenVK runs on it unchanged; on Apple's paravirtual driver (which lacks them)
+  `src/gpubundle/vulkan/moltenvk/install.sh` (once per user) turns them off.
+- **RADV**, Mesa's Vulkan driver, built for macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan on the card without
+  Metal, in windows (`VK_EXT_metal_surface`), up to six programs at once. Programs that use Khronos's loader find it
+  through the manifest in the driver bundle (below); `src/gpubundle/vulkan/radv-app.sh` makes a copy of an app built
+  against MoltenVK that runs on RADV.
 
 ### Video
 
@@ -186,18 +191,19 @@ sysctl debug.rdna4_n48nmes=1` (or `rdna4-n48nmes`) gives Vulkan apps MES queues 
 
 ### Compute
 
-`rdna4-run` and `librdna4` run gfx1201 kernels (as clang builds them) on the card from programs run as root: buffers
-in VRAM, DMA transfers, a 3-D dispatch, each client in an address space of its own. SGEMM at 10-12 TFLOPS, the matrix
-units (WMMA) at 53 TFLOPS in FP16. See *Compute runtime* below.
+`rdna4-run` and `librdna4` run gfx1201 kernels (as clang builds them) on the card from programs run as root: buffers in VRAM,
+DMA transfers, a 3-D dispatch, each client in an address space of its own. SGEMM at 10-12 TFLOPS, the matrix units (WMMA) at
+99 TFLOPS in FP16. See *Compute runtime* below.
 
 ### Machine learning (MLX)
 
-**Experimental, since 0.5.10.** Apple's [MLX](https://github.com/ml-explore/mlx), built for x86_64 with its Metal
-backend on (one line of its `CMakeLists.txt`), runs on the driver's Metal device: element-wise maths, reductions,
-softmax, sorting, RMS norm, RoPE, matrix multiply and scaled dot-product attention all match MLX on the CPU
-(`test/mlx-ops.cpp`). Matrix multiplies use SIMD-group shuffles for now, not the card's matrix units, so they are slow
-(about 0.6 TFLOPS in FP32), and repeated 4096x4096 multiplies can hang the card until a reboot (being investigated).
-MLX's random numbers (`mx.random`) do not translate yet.
+**Experimental, since 0.5.10.** Apple's [MLX](https://github.com/ml-explore/mlx), built for x86_64 with its Metal backend on
+(one line of its `CMakeLists.txt`), runs on the driver's Metal device. All 72 operations that `test/mlx-ops.cpp` checks give
+the right results, and random numbers (`mx.random`) work. A 4096x4096 matrix multiply runs at about 28 TFLOPS in FP32 and, on
+the card's matrix units, at 124 TFLOPS in FP16.
+
+BF16 uses the matrix units too, and quantized matrix multiplies are among the operations checked. Only single operations have
+been tested so far, not a complete model such as a language model.
 
 ### Power
 
@@ -224,7 +230,7 @@ MLX's random numbers (`mx.random`) do not translate yet.
 </div>
 
 A menu bar app for the card and the driver. The installer puts `RDNA4Gadget.app` into /Applications; `make gadget` builds it
-from `userspace/gadget`. It needs macOS 13 or later.
+from `src/gadget`. It needs macOS 13 or later.
 
 - **Readings**: the card's temperature, and its power if you want it, in the menu bar. A click shows the hotspot, the GPU and
   memory clocks, the load, the fan and the video memory in use, with graphs of the temperature and power of the last two minutes.
@@ -235,9 +241,25 @@ from `userspace/gadget`. It needs macOS 13 or later.
   under Wine, Anti-Lag and Anti-Lag 2.
 - **Fans**: the card's own fan curve or a custom one with five points, and whether the fan stops when the card is cool (zero RPM).
 - **Other GPU plug-ins**: the SMC keys of a VirtualSMC GPU plug-in (`TGDD`, `TG0P`, ...) are shown where there is one.
-- **Languages** (from the next release): the app follows the macOS language, in the same 18 languages as this README.
+- **Languages**: the app follows the macOS language, in the same 18 languages as this README.
 
 ## Installing
+
+From 0.6.0 on, the installer does all of it, the EFI partition included:
+
+1. Have **Lilu 1.7.1 or newer** on in `Kernel → Add`, and set `csr-active-config`, `SecureBootModel` and the BIOS as
+   under [OpenCore settings](#opencore-settings): the installer warns about the first two and changes neither. Keep a
+   known-good copy of your EFI on a USB stick.
+2. Open `AMDRadeonRDNA4-<version>.dmg` and the package in it. It is not signed, so macOS refuses it the first time: go
+   to **System Settings → Privacy & Security** and click **Open Anyway**. Or in Terminal: `sudo installer -pkg
+   AMDRadeonRDNA4-<version>.pkg -target /`.
+3. It finds the EFI partition OpenCore started from, mounts it, copies the kext there, adds it to `config.plist` after
+   Lilu, turns off other graphics kexts and sets `boot-args`, `NVRAM → Delete` and `ResizeAppleGpuBars`. The old
+   `config.plist` and kext stay in `EFI/rdna4-backups`. If it cannot do that safely (no Lilu, a vault, OpenCore on two
+   partitions), it says why and changes nothing.
+4. Restart.
+
+### By hand
 
 1. Use **Lilu 1.7.1 or newer**.
 2. Copy `AMDRadeonRDNA4.kext` (from a release, or `Build/AMDRadeonRDNA4-<version>-RELEASE/`) to `EFI/OC/Kexts/` and add
@@ -270,15 +292,9 @@ from `userspace/gadget`. It needs macOS 13 or later.
      - [`AMFIPass.kext`](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/main/payloads/Kexts/Acidanthera/AMFIPass-v1.4.1-RELEASE.zip)
        in `Kernel → Add` after Lilu — it leaves AMFI's library validation on for the rest of the system. On a macOS
        newer than the kext build knows (Tahoe needs this with v1.4.1), add `-amfipassbeta` to `boot-args`.
-6. Install the user-space driver (Metal, OpenGL, Vulkan) from `AMDRadeonRDNA4-<version>.pkg` of the **same release** as
-   the kext, then reboot:
-
-   ```bash
-   sudo installer -pkg AMDRadeonRDNA4-0.5.11.pkg -target /
-   ```
-
-   Or double-click it; the package is not signed, so the first time Finder refuses it: Control-click it and choose
-   **Open**. What it installs: [Metal, OpenGL and Vulkan](#metal-opengl-and-vulkan).
+6. Install the user-space driver (Metal, OpenGL, Vulkan) from `AMDRadeonRDNA4-<version>.pkg` of the **same release**
+   as the kext, with **Kernel extension** unticked under **Customize**, then restart. What it installs: [Metal, OpenGL
+   and Vulkan](#metal-opengl-and-vulkan).
 
 Keep a known-good copy of your EFI on a USB stick while testing. `rdna4-off=1` turns the plugin off and `-liluoff` all
 Lilu plugins; macOS then runs its stock framebuffer.
@@ -301,24 +317,25 @@ driver from the package. Then enable the kext and install the package.
 | USB | A port map (on Tahoe, USBToolBox 1.2.0 or newer) | Without one the keyboard and mouse may not work at all |
 | System sleep | If USB does not wake the machine: USBWakeFixup and an `SSDT-USBW` for your board's GPE | Some boards wake USB through a GPE nothing claims (GPE 8 on the main test system) |
 
-`tools/package/efi.sh` (also in the driver bundle's `Contents/Resources`) applies the kext, boot-args, `NVRAM → Delete` and
-`ResizeAppleGpuBars` parts of this table to a mounted EFI, and keeps a backup. It reports SIP and Secure Boot without changing them. It has been tested against sample
-configs, not yet on a real EFI, so keep your USB copy. Try it with `--dry-run` first:
+`tools/package/efi.sh` (also in the driver bundle's `Contents/Resources`) is what the installer runs. It applies the
+kext, boot-args, `NVRAM → Delete` and `ResizeAppleGpuBars` parts of this table to the EFI partition OpenCore started
+from, which it finds and mounts, and keeps a backup; `--efi /Volumes/EFI` names a mounted one instead. It reports SIP
+and Secure Boot without changing them. Keep your USB copy all the same, and try it with `--dry-run` first:
 
 ```bash
-sh tools/package/efi.sh install --efi /Volumes/EFI --kext AMDRadeonRDNA4.kext --dry-run
+sudo sh tools/package/efi.sh install --kext AMDRadeonRDNA4.kext --dry-run
 ```
 
 Check a config without changing it:
 
 ```bash
-sh tools/package/efi.sh check --efi /Volumes/EFI
+sudo sh tools/package/efi.sh check
 ```
 
 Go back to the `config.plist` and kext from before the last install:
 
 ```bash
-sh tools/package/efi.sh remove --efi /Volumes/EFI
+sudo sh tools/package/efi.sh remove
 ```
 
 ### Updating from 0.3.3
@@ -350,12 +367,13 @@ installer's **Customize** pane the boot logs and Vulkan can be left out. It inst
 
 | Choice | What |
 |--------|------|
+| Kernel extension | the kext and its settings on the EFI partition; untick it to do the EFI by hand |
 | Metal driver (required) | the driver bundle below; the LaunchDaemons `org.rdna4.air2amdgpu` (the shader translator for WindowServer, log `/var/log/rdna4-air2amdgpu.log`) and `org.rdna4.iop` (sets CoreDisplay up for each boot, log `/var/log/rdna4-iop.log`); `/usr/local/bin/rdna4-run` |
 | Boot logs | the LaunchDaemon `org.rdna4.logd`: each boot's kernel log in `/var/log/rdna4` |
 | Vulkan (RADV) | RADV's manifest in `/usr/local/share/vulkan/icd.d`, where Khronos's Vulkan loader looks |
 
 It replaces what 0.3's per-component scripts installed. To remove it:
-`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (the kext stays on the EFI).
+`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh` (it turns the kext off on the EFI first).
 
 The user-space driver is one bundle, `AMDRadeonRDNA4MTLDriver.bundle`, installed in `/Library/GPUBundles`, the only place
 Metal loads a third-party driver from:
@@ -365,15 +383,16 @@ Metal loads a third-party driver from:
 | `MacOS/AMDRadeonRDNA4MTLDriver` | the Metal driver; the kext names it to Metal (`MetalPluginName`) |
 | `Frameworks/AMDRadeonRDNA4.framework` | `librdna4`, the kext's runtime client, with its headers and the kext ABI it was built for |
 | `Frameworks/libvulkan_radeon.dylib` | RADV; `Resources/radeon_icd.json` is its manifest for Khronos's Vulkan loader |
-| `Helpers/` | the shader translator `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd` |
+| `Helpers/` | the shader translator `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd`, `rdna4-fan-apply` |
+| `PlugIns/RDNA4VideoDecoders.bundle` | the video decoders that VideoToolbox loads |
 
 Everything stays inside the bundle: WindowServer's sandbox does not let it map libraries from `/Library/Frameworks`. Metal
 loads a bundle from `/Library/GPUBundles` only with SIP's filesystem protection off (`csr-active-config` bit 1). The kext
 and the bundle must come from the same release (0.4.0 renamed the bundle from `AMDRadeonRDNA4Metal.bundle`).
 
-For development, `sudo tools/metal/native/install.sh <bundle>` replaces just the driver bundle with one from a build.
+For development, `sudo src/gpubundle/install.sh <bundle>` replaces just the driver bundle with one from a build.
 
-No boot-args are needed: the driver's defaults (`src/trial.cpp`) are the accelerated desktop, WindowServer and Metal on the driver's
+No boot-args are needed: the driver's defaults (`src/kext/common/trial.cpp`) are the accelerated desktop, WindowServer and Metal on the driver's
 own accelerator. For Apple's paravirtual GPU on the card instead (the desktop before 0.4.0), set `rdna4-accel=0 rdna4-pvgpu=1`.
 
 ## Boot arguments
@@ -446,25 +465,25 @@ On a card without a macOS driver, macOS drives the firmware's framebuffer with A
 its boot NDRV, which knows one mode and nothing of the monitor. Every request that driver makes of its NDRV goes
 through `IONDRVFramebuffer::doDriverIO`.
 
-1. **Hook** (`src/plugin.cpp`): Lilu routes `doDriverIO`; framebuffers on a Navi 48 card are answered by the kext,
+1. **Hook** (`src/kext/common/plugin.cpp`): Lilu routes `doDriverIO`; framebuffers on a Navi 48 card are answered by the kext,
    everything else by Apple's code. (A standalone `IOFramebuffer` kext cannot load: its framework lives in the system
    kernel collection, OpenCore injects into the boot one, and Tahoe closes `/Library/Extensions` to ad-hoc signed
    kexts.)
-2. **Device** (`src/device.cpp`): BAR5 registers, the VBIOS, IP discovery, the pipe the firmware lit, the monitors'
+2. **Device** (`src/kext/display/device.cpp`): BAR5 registers, the VBIOS, IP discovery, the pipe the firmware lit, the monitors'
    EDIDs, the mode table.
-3. **Answers** (`src/ndrv.cpp`): modes, timings, connection state, EDID and display power are answered from the kext's
+3. **Answers** (`src/kext/display/ndrv.cpp`): modes, timings, connection state, EDID and display power are answered from the kext's
    state; Apple's code keeps the IOFramebuffer side (mode caching, console, power management).
 4. **Displays**: mode switches, extra pipes, link training and sleep go to the display engine, mostly through the
-   display microcontroller's (DMUB) commands, as `amdgpu` does them (`src/modeset.cpp`, `src/pipe2.cpp`,
-   `src/dptrain.cpp`).
-5. **Compute** (`src/compute.cpp`, `src/runtime.cpp`): the PSP loads the firmware, then the SMU, the graphics and
+   display microcontroller's (DMUB) commands, as `amdgpu` does them (`src/kext/display/modeset.cpp`, `src/kext/display/pipe2/pipe2.cpp`,
+   `src/kext/io/dp/dptrain.cpp`).
+5. **Compute** (`src/kext/compute/compute.cpp`, `src/kext/compute/runtime.cpp`): the PSP loads the firmware, then the SMU, the graphics and
    compute engines, the copy engines and the GPU's page tables come up.
-6. **Metal** (`make PVGPU=1`): by default the kext publishes its own accelerator (`src/rdna4accel.cpp`,
-   `src/ioaccel_thunks.cpp`) and names its Metal driver bundle to Metal, and WindowServer and apps run on it, with the
-   command stream submitted through the kext's runtime (`src/n48nkext.cpp`) and shaders translated from AIR by
+6. **Metal** (`make PVGPU=1`): by default the kext publishes its own accelerator (`src/kext/accel/rdna4accel.cpp`,
+   `src/kext/accel/ioaccel_thunks.S`) and names its Metal driver bundle to Metal, and WindowServer and apps run on it, with the
+   command stream submitted through the kext's runtime (`src/kext/compute/n48nkext.cpp`) and shaders translated from AIR by
    `air2amdgpu`. With `rdna4-accel=0 rdna4-pvgpu=1` the kext instead plays host to Apple's `AppleParavirtGPU`
-   (`src/pvgpu.cpp`), running its command stream on the card. Either way the displays are scanned out by the card's
-   display engine (`src/pvscanout.hpp`).
+   (`src/kext/pvgpu/pvgpu.cpp`), running its command stream on the card. Either way the displays are scanned out by the card's
+   display engine (`src/kext/pvgpu/pvscanout.hpp`).
 
 What each layer found is published in the registry (`AtomBIOS,*`, `Discovery,*`, `Pipe,*`, `Modes,Count`,
 `VRAM,TotalMB`, ...), visible with `ioreg`.
@@ -482,7 +501,7 @@ sudo rdna4-run sensors                # temperature, power, clocks
 sudo rdna4-run load k.hsaco my_kernel # load a code object, describe a kernel
 ```
 
-From C, `userspace/rdna4-run/librdna4.h`:
+From C, `src/gpubundle/include/librdna4.h`:
 
 ```c
 rdna4_t gpu;              rdna4_open(&gpu);
@@ -496,8 +515,8 @@ rdna4_read(&gpu, &c, 0, host, n * 4);
 rdna4_close(&gpu);
 ```
 
-Kernels get their kernargs and up to 64 KiB of LDS a work-group; kernels that need scratch memory or dispatch and queue
-pointers are refused at load, with the reason in the kernel log.
+Kernels get their kernargs, up to 64 KiB of LDS a work-group and up to 16 KiB of scratch memory a lane; those that ask for
+dispatch or queue pointers are refused at load, with the reason in the kernel log.
 
 ## Building
 
@@ -511,7 +530,8 @@ make PVGPU=1                    # the Metal path: the driver's own Metal driver 
 make PVGPU=1 metal-helper       # the shader translator for it
 make mesa && make vkcube        # RADV and Khronos's vkcube
 make metal-driver               # AMDRadeonRDNA4MTLDriver.bundle: the Metal driver with librdna4, RADV and the helpers
-make package                    # AMDRadeonRDNA4-<version>.pkg: the bundle and its daemons in one installer
+make package                    # AMDRadeonRDNA4-<version>.pkg and .dmg: the kext, the bundle and its daemons in one installer
+make package GADGET=0           # the same without the menu bar app, which needs Xcode
 make CONFIG=DEBUG               # unoptimised, with DEBUG defined
 make test                       # host-side tests: parsers, EDID fixtures, the display engines' plans against Linux's
 make clean                      # what make built (make distclean: all of Build/)
@@ -521,6 +541,10 @@ tools/build/amdxc64.sh          # optional: Proton's amdxc64.dll from lib/wine (
 The results go to `Build/AMDRadeonRDNA4-<version>-<RELEASE|DEBUG>/` (the kext, the driver bundle, and `bin/` with the programs);
 `make product-dir` prints that directory. The `Makefile` works with the GNU make 3.81 macOS ships and with BSD make;
 `AMDRadeonRDNA4.xcodeproj` is a front for it.
+
+Without Xcode, its Command Line Tools are enough for `make metal-driver` and `make package GADGET=0`: the compiler macOS has for apps
+then makes the bundle's Metal libraries (`tools/metal/metalc.m`). Libraries made that way need the macOS they were made on, or a later
+one: build with Xcode what others will install.
 
 On **Linux / WSL**, with an [osxcross](https://github.com/tpoechtrager/osxcross) toolchain made from a macOS SDK
 (Apple's ld64 is needed for kext bundles): `tools/build/build-osxcross.sh`. `make test` needs only clang.
@@ -546,6 +570,55 @@ What each directory and source file is: [docs/index.md](docs/index.md). The desi
 paravirtual GPU are in `docs/m0-pvgpu.md` and `docs/m1-stream.md`, the native Metal driver's in
 `docs/native-metal-spike.md`.
 
+## Performance
+
+Measured on 2026-12-27 with 0.6.0 on an RX 9070 XT with Resizable BAR on, a Ryzen 7 9700X and macOS Tahoe 26.6.2. Each figure is
+the median of three runs.
+
+**An Apple M5 Mac is the reference in the project's testing** (8-core GPU, 16 GB, macOS 26.5.2): the Metal tests in `test/` run on
+it as well, and the card's results are checked against those of Apple's own driver. The tables give its speed for comparison. One
+is a desktop graphics card and the other a GPU built into the processor, so they compare the two machines, not the two drivers.
+
+| Test | RX 9070 XT | Apple M5 |
+|---|---|---|
+| FP32 multiply-adds | 40 TFLOPS | 3.0 TFLOPS |
+| A kernel reading and writing 4 MiB buffers | 3230 GB/s | 299 GB/s |
+| A kernel reading and writing 256 MiB buffers | 575 GB/s | 130 GB/s |
+| Copying 4 MiB buffers | 2220 GB/s | 300 GB/s |
+| Copying 256 MiB buffers | 574 GB/s | 133 GB/s |
+| 1000 draw calls | 1.11 ms | 0.25 ms |
+| 10000 draw calls | 11.2 ms | 0.77 ms |
+| Building the acceleration structure of 131072 triangles | 23 ms | 3.9 ms |
+| Rays at hills of 131072 triangles, from a camera | 6700 million/s | 3950 million/s |
+| Rays at hills of 131072 triangles, in random directions | 2080 million/s | 2650 million/s |
+| Rays at 131072 scattered triangles, from a camera | 878 million/s | 1570 million/s |
+| Rays at 131072 scattered triangles, in random directions | 514 million/s | 340 million/s |
+| Rays at 2000 copies of a mesh, from a camera | 1530 million/s | 1960 million/s |
+| Rays at 2000 copies of a mesh, in random directions | 721 million/s | 1040 million/s |
+
+The transfer rates count the bytes read and the bytes written. The M5 is ahead in draw calls, in building acceleration structures
+and in four of the six ray tests.
+
+| Games on the card | Result |
+|---|---|
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, path tracing in Vulkan, 1920x1080, traced at 1280x720 | 118.0 fps |
+
+| MLX: Matrix product | RX 9070 XT | Apple M5 |
+|---|---|---|
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
+
+The card ran MLX 0.34.0. The M5 ran MLX 0.32.1 as Homebrew builds it, without the kernels for the M5's neural accelerators; a
+build that has them was not measured. When one or both matrices are transposed, FP32 runs at 14 to 31 TFLOPS on the card.
+
+The programs are `test/metal-bench.m`, `test/ray-bench.m` and `test/mlx-matmul.cpp`.
+
 ## Known issues
 
 ### Monitors and modes
@@ -553,15 +626,12 @@ paravirtual GPU are in `docs/m0-pvgpu.md` and `docs/m1-stream.md`, the native Me
 - On Tahoe, a display that was not connected at boot does not come up when it is plugged in later: restart with it
   connected. (`rdna4-accelbare=0` shows WindowServer the unused ports, as before Tahoe, where this works; not tried on
   Tahoe.)
-- Some fast DisplayPort modes are refused and the display stays at a slower one: without DSC, the boot display needs a
-  timing from the kext's own table. An issue with the monitor's name and the log's `modes:` lines gets a mode added (as
-  in issues #107, #127 and #132).
+- Fast DisplayPort modes without DSC are worked out only for a boot display on the card's first DisplayPort connector, up to
+  3840x2160. On other connectors, and for wider modes, the display stays at a slower mode unless the kext's own table has the
+  timing. An issue with the monitor's name and the log's `modes:` lines gets it added.
 - Display Stream Compression (DSC, for modes such as 3840x2160 at 120, 144 and 240 Hz) works only on the DisplayPort boot
   display, on the card's first DisplayPort connector, with the OpenCore console at the mode's own size. 4K at 240 Hz can be
   missing beside a second display. DSC does not work on a second display.
-- A DisplayPort boot display that loses its power, not just its cable, stays black up to 0.5.11 until its display mode
-  is changed (fixed for the next release). On a Samsung Odyssey G70D, HDR at 144 Hz then looks washed out until the
-  display has slept and woken.
 - Modes larger than the OpenCore console work on a DisplayPort boot display only when it is the only display connected.
   An HDMI boot display stays at the console's size, except a 4K monitor behind a passive DP++ adapter. OpenCore's
   `Resolution` set to `Max` avoids both.
@@ -569,15 +639,14 @@ paravirtual GPU are in `docs/m0-pvgpu.md` and `docs/m1-stream.md`, the native Me
 - No HDMI 2.1 (FRL): HDMI stops at 600 MHz, 3840x2160 at 60 Hz.
 - HDR runs only on a DisplayPort boot display whose EDID takes HDR10, and the mastering data is left to the monitor.
 - No audio over HDMI.
-- On an HDR display, a fixed refresh rate chosen in Displays can come back as Variable after a restart (issue #52).
 
 ### Graphics, compute and video
 
-- Metal has no tessellation, indirect command buffers or placement heaps. Occlusion queries always answer "visible", so
-  occlusion culling draws everything.
+- Executing commands that a shader encoded makes the CPU wait for the card, once each time. So does a tessellated draw
+  while the card is still writing its factors.
 - In the paravirtual mode (`rdna4-accel=0 rdna4-pvgpu=1`) there is no ray tracing, and there are no Metal heaps, argument
-  buffers or indirect command buffers, and at most 16 textures a stage, so Chrome's WebGL does not run. The native
-  driver (the default) has all of these except indirect command buffers.
+  buffers or indirect command buffers, and at most 16 textures a stage, so Chrome's WebGL does not run. The native driver
+  (the default) has all of these.
 - OpenGL on the card needs Tahoe 26.6.2's renderer; on other Tahoe versions OpenGL runs in software.
 - A frame that is already running cannot be interrupted: the card switches between apps' graphics work only between
   jobs, so a heavy game can make the desktop stutter. A draw that hangs needs a restart.
@@ -585,24 +654,24 @@ paravirtual GPU are in `docs/m0-pvgpu.md` and `docs/m1-stream.md`, the native Me
 - Video in browsers can drop frames, seen with a single display (issue #112); `rdna4-headvbl=1` helped its reporter.
 - A VP9 or AV1 stream that changes size between key frames (reference scaling) is not decoded, nor is AV1
   super-resolution. A size change at a key frame is followed.
-- MLX: repeated 4096x4096 matrix multiplies can hang the card until a restart, and `mx.random` does not translate.
-- HDCP: protected content (Apple TV app purchases and rentals, DRM streams in Safari) does not play. `rdna4-hdcp=1` runs
-  the HDCP 1.4 and 2.2 handshakes as a test over DisplayPort (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](docs/hdcp-plan.md)); up to 0.5.11 the link did not report encryption. FairPlay is unlikely to
-  accept the driver's own video decode anyway (issue #109).
+- HDCP: protected content (Apple TV app purchases and rentals, DRM streams in Safari) does not play. `rdna4-hdcp=1` runs the
+  HDCP 1.4 and 2.2 handshakes as a test over DisplayPort (`debug.rdna4_hdcp`, [docs/hdcp-plan.md](docs/hdcp-plan.md)), and
+  the link is then encrypted. FairPlay is unlikely to accept the driver's own video decode anyway (issue #109).
 
 ### Machines and cards
 
 - The card has to be the firmware's primary display. With another GPU as primary (an Intel iGPU, for example) the
   driver's compute and Metal do not start.
-- The memory clock stays at its top level, which costs idle power, while a display other than the boot display runs at
-  4K, while the boot display's mode is above 600 MHz (4K at 144 Hz), and in modes whose vertical blank is shorter than
-  600 us (most high refresh rates, and many 60 Hz modes with reduced blanking).
+- The memory clock stays at its top level, which costs idle power, while a display other than the boot display runs at 4K,
+  while the boot display's mode is above 600 MHz (4K at 144 Hz), and in modes whose vertical blank is shorter than 600 us
+  (most high refresh rates, and many 60 Hz modes with reduced blanking). It is let go while the displays sleep.
 - The Navi 44 cards (RX 9060 XT, RX 9060) have only run on users' machines. On one of them WindowServer stops while it
   sets up the displays (issue #42).
 - On an RX 9070 GRE under Sequoia 15.8.3, Weather.app quits as it opens (issue #108).
 - Passed through to a VM (Proxmox, VFIO), the card can freeze the host when macOS has shut down or restarted and the VM
   starts again (issue #130).
+- On one RX 9070 XT (Tahoe 26.7.5), Metal does not start with Resizable BAR on, and a 4K display flickers with it off.
+  The cause is not known yet (issue #201).
 
 ## License
 

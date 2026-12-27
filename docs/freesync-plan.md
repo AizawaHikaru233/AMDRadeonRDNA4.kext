@@ -1,6 +1,9 @@
 # Variable refresh (FreeSync / DisplayPort Adaptive-Sync), plan
 
-Status, 2026-11-26: with `rdna4-vrr=1` variable refresh works on both rig monitors, card-verified. The Lenovo (second
+Status, 2026-12-27: on by default since 2026-11-28 (`rdna4-vrr=0` turns it off), also with HDR. What follows is the plan and its
+first runs.
+
+Earlier status, 2026-11-26: with `rdna4-vrr=1` variable refresh works on both rig monitors, card-verified. The Lenovo (second
 pipe) read 48 Hz idle and 70-144 Hz while dragging on its OSD. The Samsung (boot display, 2560x1440@144) counted 48-51
 frames a second idle and 86-144 while dragging (debug.rdna4_otghz). macOS gets every EDID block with the option on: the
 Samsung's 144 Hz timings are in a DisplayID block that our translator used to hide (it served two blocks). At 4K the
@@ -44,7 +47,7 @@ publishes, a mode flag, or CoreDisplay's own checks), to be found in Apple's bin
   tools: a probe that calls CheckTimingWithRange inside CoreDisplay (anchored on CDNotificationRegisterCallbackBlock)
   settled which field refused a timing.
 
-The translator (src/ndrv.cpp, only with `rdna4-vrr=1`) answers cscGetTimingRanges and keeps 8 programmable slots; a
+The translator (src/kext/display/ndrv.cpp, only with `rdna4-vrr=1`) answers cscGetTimingRanges and keeps 8 programmable slots; a
 timing macOS installs is accepted only if it is a table mode (same raster, clock within 0.1 %), which it then stands for.
 
 Left: the Samsung's 144 Hz timings are in its DisplayID blocks, and IODisplayEDID holds only the first 256 bytes;
@@ -57,7 +60,7 @@ probably unrelated).
    (IOFramebuffer), SkyLight/CoreDisplay (the shared cache) and an AMD framebuffer kext of Tahoe's, and what each reads.
 2. Present that for a DP sink with Adaptive-Sync (EDID range, DPCD 0x007 bit 6).
 3. (Done for the second pipe.) Hardware, from Linux: pipegen's "drr" scenario runs dcn10_set_drr (on, off) and the
-   manual trigger for each pipe into src/drr_linux.inc (src/drr.cpp). Switching to a variable timing turns it on with the
+   manual trigger for each pipe into src/kext/display/drr_linux.inc (src/kext/display/drr.cpp). Switching to a variable timing turns it on with the
    mode's V total as the minimum and the extension added as the maximum, and sets DPCD 0x107 bit 7 (ignore MSA) when the
    sink has 0x007 bit 6; each flip (rtScanoutFlip) then writes OTG_TRIGA_MANUAL_TRIG, as Linux after a flip. Only flips end
    the blank (Linux's default): a cursor moving over a still desktop is shown at the slow rate.

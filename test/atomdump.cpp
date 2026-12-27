@@ -3,7 +3,7 @@
 //  AMDRadeonRDNA4
 //
 //  Host-side harness for the kext's AtomBios parser. Compiles the exact same
-//  src/atombios.cpp the kext uses and runs it against a ROM dump, so the
+//  src/kext/atombios/atombios.cpp the kext uses and runs it against a ROM dump, so the
 //  parsing logic is verified on the developer machine without GPU hardware.
 //  The other host tests of the kext's engines have gathered here too; they
 //  need no ROM.
@@ -17,49 +17,49 @@
 //  `make test` can gate on it.
 //
 
-#include "../src/atombios.hpp"
-#include "../src/ipdiscovery.hpp"
-#include "../src/edid.hpp"
-#include "../src/otgtiming.hpp"
-#include "../src/modes.hpp"
-#include "../src/dmub.hpp"
-#include "../src/pipe.hpp"
-#include "../src/ndrv.hpp"
-#include "../src/drr.hpp"
-#include "../src/modeset.hpp"
-#include "../src/pipe2.hpp"
-#include "../src/dptrain.hpp"
-#include "../src/dpphy.hpp"
-#include "../src/hpo.hpp"
-#include "../src/dpdual.hpp"
-#include "../src/amdfw.hpp"
-#include "../src/fwset.hpp"
-#include "../src/sku.hpp"
-#include "../src/psp.hpp"
-#include "../src/hdcpta.hpp"
-#include "../src/sdma.hpp"
-#include "../src/ih.hpp"
-#include "../src/smu_metrics.h"
-#include "../src/pm4.hpp"
-#include "../src/codeobj.hpp"
-#include "../src/gpuheap.hpp"
-#include "../src/hostrefusals.hpp"
-#include "../src/flip.hpp"
-#include "../src/hdr.hpp"
-#include "../src/audio.hpp"
-#include "../src/gpuvm.hpp"
-#include "../src/vmid.hpp"
-#include "../src/ptpages.hpp"
-#include "../src/gpuvmtable.hpp"
-#include "../src/vmtree.hpp"
-#include "../src/n48n.hpp"
+#include "../src/kext/atombios/atombios.hpp"
+#include "../src/kext/amdgpu/ipdiscovery.hpp"
+#include "../src/kext/display/edid.hpp"
+#include "../src/kext/display/otgtiming.hpp"
+#include "../src/kext/display/modes.hpp"
+#include "../src/kext/dmub/dmub.hpp"
+#include "../src/kext/display/pipe.hpp"
+#include "../src/kext/display/ndrv.hpp"
+#include "../src/kext/display/drr.hpp"
+#include "../src/kext/display/modeset.hpp"
+#include "../src/kext/display/pipe2/pipe2.hpp"
+#include "../src/kext/io/dp/dptrain.hpp"
+#include "../src/kext/io/dp/dpphy.hpp"
+#include "../src/kext/io/dp/hpo.hpp"
+#include "../src/kext/io/hdmi/dpdual.hpp"
+#include "../src/kext/amdgpu/amdfw.hpp"
+#include "../src/kext/amdgpu/fwset.hpp"
+#include "../src/kext/amdgpu/sku.hpp"
+#include "../src/kext/amdgpu/psp.hpp"
+#include "../src/kext/amdgpu/hdcpta.hpp"
+#include "../src/kext/amdgpu/sdma.hpp"
+#include "../src/kext/amdgpu/ih.hpp"
+#include "../src/kext/amdgpu/smu_metrics.h"
+#include "../src/kext/gfx/pm4.hpp"
+#include "../src/kext/compute/codeobj.hpp"
+#include "../src/kext/gpuvm/gpuheap.hpp"
+#include "../src/kext/compute/hostrefusals.hpp"
+#include "../src/kext/display/flip.hpp"
+#include "../src/kext/display/hdr.hpp"
+#include "../src/kext/audio/audio.hpp"
+#include "../src/kext/gpuvm/gpuvm.hpp"
+#include "../src/kext/gpuvm/vmid.hpp"
+#include "../src/kext/gpuvm/ptpages.hpp"
+#include "../src/kext/gpuvm/gpuvmtable.hpp"
+#include "../src/kext/gpuvm/vmtree.hpp"
+#include "../src/kext/compute/n48n.hpp"
 #include "n48n-host/hostbackend.hpp"
-#include "../src/vadd_codeobj.h"
-#include "../src/bench_codeobj.h"
-#include "../src/gfxregs.hpp"
-#include "../src/linuxref.hpp"
-#include "../src/trial.hpp"
-#include "../src/dcninit.hpp"
+#include "../src/kext/shaders/vadd_codeobj.h"
+#include "../src/kext/shaders/bench_codeobj.h"
+#include "../src/kext/amdgpu/gfxregs.hpp"
+#include "../src/kext/amdgpu/linuxref.hpp"
+#include "../src/kext/common/trial.hpp"
+#include "../src/kext/display/dcninit.hpp"
 #include "rdna4compute.h"
 
 #include <cmath>
@@ -2144,11 +2144,15 @@ static int testPipe2Table() {
 	                  "pipe2: a known mode with its syncs elsewhere is not found");
 	const size_t nOther = Pipe2::modeSteps(other, extra, Pipe2::kMaxModeSteps);
 	const size_t nKnown = Pipe2::modeSteps(known[1], want, Pipe2::kMaxModeSteps);
+	// The boot display's table: its rows' values all come out of the rule too, and the other timing gets the rule's.
+	size_t ruleRows = 0;
+	const size_t ruleWrong = Pipe2::ruleMismatches(ruleRows);
+	failures += check(!ruleWrong && (ruleRows > 0) == Pipe2::modeKnown(other), "pipe2: %zu values in %zu rows are not the rule's", ruleWrong, ruleRows);
 	bool otherIsLit = !Pipe2::modeKnown(other) && nOther > 0 && nOther < nKnown &&
 	                  Pipe2::modeSteps(other, want, Pipe2::kMaxModeSteps, Pipe2::ModeRegs::All) == 0;
-	for (size_t i = 0; i < nOther; i++)
+	for (size_t i = 0; !ruleRows && i < nOther; i++)
 		otherIsLit = otherIsLit && (lit.get(extra[i].seg, extra[i].dword) & extra[i].mask) == extra[i].value;
-	failures += check(otherIsLit, "pipe2: a mode outside the table: %zu steps (a known one %zu)", nOther, nKnown);
+	failures += check(ruleRows ? nOther == nKnown : otherIsLit, "pipe2: a mode outside the table: %zu steps (a known one %zu)", nOther, nKnown);
 	failures += check(outside == outsideBefore, "pipe2: a mode switch leaves the pipe's blocks");
 	// DML gives the 144 Hz mode more of the DET buffer than the lit one.
 	failures += check(Pipe2::modeDetSegments(c.timing) == c.detSegments && Pipe2::modeDetSegments(other) == c.detSegments &&
@@ -2577,7 +2581,7 @@ static int testPipe2Move(uint8_t from, uint8_t to) {
 	return failures;
 }
 
-// The kernel half of the Vulkan interface (src/n48n.cpp) and its page table (src/vmtree.cpp), over
+// The kernel half of the Vulkan interface (src/kext/compute/n48n.cpp) and its page table (src/kext/gpuvm/vmtree.cpp), over
 // ordinary memory: what each call accepts and refuses, and what a mapping leaves in the table, read
 // back with the walk the runtime's own tests use.
 static int testN48N() {
@@ -3020,18 +3024,19 @@ static int testN48N() {
 	host.jpegOn = host.jpegHold = true;
 	host.finishAt = ~0ull;
 	const uint64_t two[3] = { N48N_SEQ_LAST, ~0ull, 0 };
+	host.lostInTheWay = 1;   // the first ten seconds were another client's: this one's start again
 	uint32_t waits = 0, r = submit(plainCs);
 	const uint64_t lostFrom = host.clockNs;
-	while (r == N48N::kSuccess && waits++ < 10)
+	while (r == N48N::kSuccess && waits++ < 20)
 		r = call(N48N_SEL_WAITSEQ, two, 3, nullptr, 0, 3, nullptr, 0);
-	failures += check(r == N48N::kTimeout && waits == 5 && host.clockNs - lostFrom == N48N::kLostAfterNs && host.lostCalls == 1 &&
+	failures += check(r == N48N::kTimeout && waits == 10 && host.clockNs - lostFrom == 2 * N48N::kLostAfterNs && host.lostCalls == 2 &&
 	                  host.lostQueue == N48N::kQueueJpeg,
 	                  "n48n: lost work noticed after %llu ms, in wait %u, on queue %u", (unsigned long long)((host.clockNs - lostFrom) / 1000000),
 	                  waits, host.lostQueue);
 	const uint64_t free1b[1] = { 1 };
 	failures += check(submit(plainCs) == N48N::kAborted && call(N48N_SEL_WAITSEQ, two, 3, nullptr, 0, 3, nullptr, 0) == N48N::kAborted &&
 	                  call(N48N_SEL_QUERYINFO, nullptr, 0, nullptr, 0, 0, &info, sizeof(info)) == N48N::kSuccess &&
-	                  (info.flags & N48N_INFO_HUNG) && info.seq_emitted == info.seq_retired + 1 && host.lostCalls == 1 &&
+	                  (info.flags & N48N_INFO_HUNG) && info.seq_emitted == info.seq_retired + 1 && host.lostCalls == 2 &&
 	                  call(N48N_SEL_BOFREE, free1b, 1, nullptr, 0, 0, nullptr, 0) == N48N::kSuccess,
 	                  "n48n: after lost work: submit and wait refused, freeing still works");
 
@@ -3537,6 +3542,20 @@ static int testScaledModes() {
 			listed++;
 			rr.csPreviousDisplayModeID = rr.csDisplayModeID;
 		}
+		// fixedFirst (issue 52): the same modes, the fixed one ahead of its copy, HDR twins after, in the same order
+		lr.hdr = lr.fixedFirst = true;
+		const int32_t plain = lr.idFor(lt[0]), low = lr.idFor(lt[1]), hdrBit = Ndrv::Translator::kHdrIdBit;
+		const int32_t order[] = { plain, low, vid, plain | hdrBit, low | hdrBit, vid | hdrBit };
+		size_t inOrder = 0;
+		rr.csPreviousDisplayModeID = Ndrv::kDisplayModeIDFindFirst;
+		while (inOrder < 6 && lr.status(Ndrv::cscGetNextResolution, &rr, ret) && ret == Ndrv::kSuccess && rr.csDisplayModeID == order[inOrder]) {
+			inOrder++;
+			rr.csPreviousDisplayModeID = rr.csDisplayModeID;
+			lr.fixedFirst = false;   // (a choice made meanwhile does not change a listing begun)
+		}
+		const bool ends = lr.status(Ndrv::cscGetNextResolution, &rr, ret) && rr.csDisplayModeID == Ndrv::kDisplayModeIDNoMore;
+		lr.hdr = false;
+		const bool unchosen = lr.refreshChoice() == -1;
 		Ndrv::VDDetailedTimingRec dt {};
 		dt.csDisplayModeID = vid;
 		const uint32_t vTot = 1080 + 62, want = vTot * 3 - vTot;   // 144 -> 48 Hz: three times the lines
@@ -3546,8 +3565,12 @@ static int testScaledModes() {
 		ls.csMode = Ndrv::kDepthMode1;
 		ls.csData = vid;
 		const bool on = lr.control(Ndrv::cscSwitchMode, &ls, ret) && ret == Ndrv::kSuccess && lb.refreshExt == dt.csReserved2;
+		const bool choseVariable = lr.refreshChoice() == 1;
 		ls.csData = lr.idFor(lt[0]);
 		const bool off = lr.control(Ndrv::cscSwitchMode, &ls, ret) && ret == Ndrv::kSuccess && lb.refreshExt == 0;
+		failures += check(inOrder == 6 && ends && unchosen && choseVariable && lr.refreshChoice() == 0,
+		                  "vrrmodes: fixed first: %zu of 6 in order, ends %d; choice: none %d, variable %d, fixed %d", inOrder, ends, unchosen,
+		                  choseVariable, lr.refreshChoice() == 0);
 		lr.hdr = true;
 		ls.csData = vid | Ndrv::Translator::kHdrIdBit;
 		const bool hdrVrr = lr.control(Ndrv::cscSwitchMode, &ls, ret) && ret == Ndrv::kSuccess && lb.refreshExt == dt.csReserved2 &&
@@ -4107,7 +4130,7 @@ static int testNdrv() {
 		failures += check(!tr.control(Ndrv::cscSetDetailedTiming, &set, ret), "ndrv: slots without rdna4-vrr");
 	}
 
-	// Variable refresh as Linux programs it (src/drr_linux.inc), pipe 1 between 1125 and 3374 lines.
+	// Variable refresh as Linux programs it (src/kext/display/drr_linux.inc), pipe 1 between 1125 and 3374 lines.
 	{
 		ModeSet::Step st[8];
 		const size_t on = Drr::build(1, Drr::Phase::On, 1125, 3374, st, 8);
@@ -4230,7 +4253,7 @@ struct FakePsp {
 	}
 };
 
-// src/hdcpta.hpp against amdgpu's own layouts (modules/hdcp/hdcp_psp.h, MIT).
+// src/kext/amdgpu/hdcpta.hpp against amdgpu's own layouts (modules/hdcp/hdcp_psp.h, MIT).
 namespace LinuxHdcp {
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -4849,7 +4872,7 @@ static int testPm4Packets() {
 	return failures;
 }
 
-// The code-object loader against clang's own gfx1201 output (src/shaders/vadd.cl).
+// The code-object loader against clang's own gfx1201 output (src/kext/shaders/vadd.cl).
 static int testCodeObject() {
 	int failures = 0;
 	CodeObj::Kernel k;
@@ -5306,7 +5329,7 @@ static int testGpuVm() {
 	return failures;
 }
 
-// --- W13: the VMID pool (src/vmid.cpp) -----------------------------------------
+// --- W13: the VMID pool (src/kext/gpuvm/vmid.cpp) -----------------------------------------
 
 namespace {
 struct FakeFences {
@@ -5572,7 +5595,7 @@ static int testVmidPool() {
 	return f;
 }
 
-// --- W13 S6: demand-allocated page tables (src/ptpages.cpp) ---------------------------------
+// --- W13 S6: demand-allocated page tables (src/kext/gpuvm/ptpages.cpp) ---------------------------------
 
 namespace {
 struct FakeChunks {
@@ -5692,7 +5715,7 @@ static int testPtPages() {
 }
 
 // --- hub-task-340: differential test of the page-table writing ---------------------------------------------------------------
-// The pre-S8 code (test/ref/legacy-vmtable-ref.inc, verbatim from commit 0cfa416) against src/gpuvmtable.cpp, which the kext now runs for vmMap, vmMapHost
+// The pre-S8 code (test/ref/legacy-vmtable-ref.inc, verbatim from commit 0cfa416) against src/kext/gpuvm/gpuvmtable.cpp, which the kext now runs for vmMap, vmMapHost
 // and vmUnmap, on the contiguous 4 MiB image of modes 0 and 1: return values, the PT pages handed to vmTableSync, and the whole image byte for byte
 // (PDEs, PTE flags: IS_PTE bit 63, EXECUTABLE, SNOOPED/SYSTEM, FRAG, the W22 set/clear masks). A third image is built with the sparse accessor of
 // rdna4-vmshared=2 and compared logically (every PTE equal, PDE validity equal).
@@ -6013,7 +6036,7 @@ static int testVmTableDifferential() {
 		}
 	}
 	printf("vmtable differential: %u operations (%u maps ok, %u refused, %u host maps ok, %u refused, %u unmaps), "
-	       "pre-S8 code vs src/gpuvmtable.cpp (contiguous image of modes 0/1): identical\n", totOps, totOk, totBad, totHostOk, totHostBad, totUnmap);
+	       "pre-S8 code vs src/kext/gpuvm/gpuvmtable.cpp (contiguous image of modes 0/1): identical\n", totOps, totOk, totBad, totHostOk, totHostBad, totUnmap);
 	return failures + check(totOk > 200 && totBad > 50 && totHostOk > 100 && totHostBad > 10 && totUnmap > 100,
 	                        "vmtable differential: the histories cover successful and refused maps, host maps and unmaps");
 }
@@ -6870,7 +6893,7 @@ static int testDpDual() {
 	return failures;
 }
 
-// The cold display start-up (src/dcninit.cpp, Linux's dcn401_init_hw from pipegen): the table becomes steps of the
+// The cold display start-up (src/kext/display/dcninit.cpp, Linux's dcn401_init_hw from pipegen): the table becomes steps of the
 // display segments only, and run against registers that hold what was written (all 0 before, the waits met) it
 // leaves what Linux leaves: the IP request window closed again, every HUBP blanked, the watermark sets B
 // copied from A.

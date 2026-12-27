@@ -3,7 +3,7 @@
 Status (2026-11-22): built and card-verified: the driver bundle with the framework, RADV and the helpers inside (`make metal-driver`),
 the kext's new `MetalPluginName`, the ABI check in `rdna4_open`, the LaunchDaemons running from the bundle, `make package` (one `.pkg`,
 three choices) and the uninstaller. Not yet: versions in `rdna4-run info`, the release zip with `INSTALL.md`, `rdna4-setup`, the MoltenVK
-agent as a choice. The open points are decided provisionally at the end. It replaces the per-component `install.sh` scripts with one layout and one
+agent as a choice. Since 2026-12-26 (0.6.0) the `.pkg` does the EFI partition too and comes on a `.dmg`: "The EFI partition" below. The open points are decided provisionally at the end. It replaces the per-component `install.sh` scripts with one layout and one
 installer, modelled on how Apple ships its AMD drivers.
 
 ## What ships today
@@ -11,13 +11,13 @@ installer, modelled on how Apple ships its AMD drivers.
 | Component | Built by | Installed to | Installed by |
 |-----------|----------|--------------|--------------|
 | `AMDRadeonRDNA4.kext` | `make kext` | `EFI/OC/Kexts` (OpenCore injects it) | by hand, config.plist `Kernel → Add` |
-| Metal driver `AMDRadeonRDNA4Metal.bundle` (links `librdna4.c` statically, carries its own `air2amdgpu` in `Resources/`) | `tools/metal/native/build.sh` | `/Library/GPUBundles` | `tools/metal/native/install.sh` |
-| Shader translator `air2amdgpu` (root daemon, the paravirtual host's) | `tools/metal/m3/build.sh helper` | `/usr/local/libexec/rdna4-air2amdgpu` + LaunchDaemon | `tools/metal/m3/install-helper.sh` |
-| `rdna4-iop` (sets CoreDisplay up each boot) | `make userspace` | `/usr/local/libexec/rdna4-iop` + `/Library/LaunchDaemons/org.rdna4.iop.plist` | `userspace/rdna4-iop/install.sh` |
-| `rdna4-logd` (each boot's kernel log) | `make userspace` | `/usr/local/libexec/rdna4-logd` + LaunchDaemon | `userspace/rdna4-logd/install.sh` |
+| Metal driver `AMDRadeonRDNA4Metal.bundle` (links `librdna4.c` statically, carries its own `air2amdgpu` in `Resources/`) | `src/gpubundle/build.sh` | `/Library/GPUBundles` | `src/gpubundle/install.sh` |
+| Shader translator `air2amdgpu` (root daemon, the paravirtual host's) | `src/gpubundle/helpers/air2amdgpu/build.sh helper` | `/usr/local/libexec/rdna4-air2amdgpu` + LaunchDaemon | `src/gpubundle/helpers/air2amdgpu/install-helper.sh` |
+| `rdna4-iop` (sets CoreDisplay up each boot) | `make userspace` | `/usr/local/libexec/rdna4-iop` + `/Library/LaunchDaemons/org.rdna4.iop.plist` | `src/gpubundle/helpers/rdna4-iop/install.sh` |
+| `rdna4-logd` (each boot's kernel log) | `make userspace` | `/usr/local/libexec/rdna4-logd` + LaunchDaemon | `src/gpubundle/helpers/rdna4-logd/install.sh` |
 | `rdna4-run` (runtime client, tests, benchmarks; links `librdna4.c` statically) | `make userspace` | wherever the user copies it | none |
 | RADV `libvulkan_radeon.dylib` + ICD JSON | `make mesa` | `Build/.../bin/vulkan/icd.d` | none (`build-app.sh` points apps at it) |
-| MoltenVK environment LaunchAgent | none | `~/Library/LaunchAgents/org.rdna4.moltenvk.plist` | `userspace/moltenvk/install.sh` (per user) |
+| MoltenVK environment LaunchAgent | none | `~/Library/LaunchAgents/org.rdna4.moltenvk.plist` | `src/gpubundle/vulkan/moltenvk/install.sh` (per user) |
 
 Five scripts, three install prefixes, two private copies of `librdna4`, and nothing that checks the pieces belong to the same release.
 
@@ -40,7 +40,7 @@ Apple links against that code.
    `IOGLBundleName` values fail, 2026-11-12). We keep using Apple's GL-on-Metal renderer (`AppleMetalOpenGLRenderer`), named on the
    accelerator, running on our Metal device. (On our own accelerator that is not finished: see `docs/native-metal-spike.md`.)
 3. **The kext stays injected by OpenCore.** As a Lilu plugin it must route IONDRVSupport before the framebuffers start (the 20 ms
-   kext-list poll, `src/plugin.cpp lateNdrvCheck`); loaded from `/Library/Extensions` it would come up in the auxiliary kext collection,
+   kext-list poll, `src/kext/common/plugin.cpp lateNdrvCheck`); loaded from `/Library/Extensions` it would come up in the auxiliary kext collection,
    too late.
 4. **The Metal driver links nothing from `/Library/Frameworks`.** It is loaded into WindowServer and into sandboxed apps, and
    WindowServer's sandbox refuses to map a library there ("file system sandbox blocked mmap()" of the framework's dylib): with the driver
@@ -68,7 +68,7 @@ Apple links against that code.
 /Library/LaunchDaemons/org.rdna4.logd.plist            -> .../Helpers/rdna4-logd (on by default)
 /usr/local/share/vulkan/icd.d/radeon_icd.json          -> the bundle's manifest (the Khronos loader's search path)
 /usr/local/bin/rdna4-run                               symlink -> .../Helpers/rdna4-run
-EFI/OC/Kexts/AMDRadeonRDNA4.kext                       by the user, from the release zip
+EFI/OC/Kexts/AMDRadeonRDNA4.kext                       the package's kext choice (efi.sh), or by hand
 ```
 
 Why one bundle: the driver is loaded into WindowServer and sandboxed apps, which map libraries from `/Library/GPUBundles` but
@@ -103,34 +103,48 @@ Not chosen: a framework in `/Library/Frameworks` (tried 2026-11-22: WindowServer
   - signed with a Developer ID Installer identity when one is configured (`SIGN_INSTALLER=...`), unsigned otherwise; notarized in the
     release workflow.
 - The Metal driver links the embedded framework (`-F`/`-framework AMDRadeonRDNA4`, rpath `@loader_path/../Frameworks`).
-- The release zip (today's GitHub release assets) holds the `.pkg`, `AMDRadeonRDNA4.kext` (RELEASE and DEBUG), and `INSTALL.md`.
+- The `.dmg` holds the `.pkg`, the licence and a `Read Me.txt`. The release zip (today's GitHub release assets) holds the `.pkg`, `AMDRadeonRDNA4.kext` (RELEASE and DEBUG), and `INSTALL.md`.
 
 ## Installing
 
-1. Kext: copy `AMDRadeonRDNA4.kext` into `EFI/OC/Kexts` and add its `Kernel → Add` entry after Lilu. Since the built-in defaults (next
-   18db9b8) no boot-args are needed. An optional `rdna4-setup` helper (in `Helpers/`) checks the mounted EFI's config.plist for the entry,
-   the kext's version against the framework's, and the SIP bits constraint 1 needs, and prints what is missing; it does not edit
-   config.plist unless asked, and keeps a backup when it does.
-2. The `.pkg`. Its postinstall loads the LaunchDaemons (`launchctl bootstrap system ...`) and writes the ICD JSON; the MoltenVK agent, if
+1. The `.pkg`, from the `.dmg`. Its kext choice does the EFI partition (next section); unticked, the user copies the kext and edits
+   `config.plist`. Since the built-in defaults (next 18db9b8) no boot-args of the driver's are needed.
+2. The rest of the `.pkg`. Its postinstall loads the LaunchDaemons (`launchctl bootstrap system ...`) and writes the ICD JSON; the MoltenVK agent, if
    chosen, is installed for the user who runs the installer.
 3. Reboot.
 
-Upgrades: the `.pkg` replaces everything under the framework and the bundle (old daemons booted out first); the kext is replaced by hand
-(the installer warns when the running kext's version differs from the package's).
+Upgrades: the `.pkg` replaces everything under the framework and the bundle (old daemons booted out first), and the kext on the EFI.
+
+## The EFI partition
+
+The component `kext` has no payload: its scripts (`tools/package/kext-scripts.sh`) carry the kext and `efi.sh`. The preinstall is a dry run,
+so an EFI that cannot be done stops the installer before anything is changed; the postinstall does it. Log: `/var/log/rdna4-efi.log`.
+
+- **Which partition.** OpenCore puts the path it started from in NVRAM (`boot-path`, with `ExposeSensitiveData` bit 0): its partition's
+  GUID is looked up. Otherwise every FAT partition is mounted read-only and looked at, and exactly one must have `EFI/OC/config.plist`. By
+  file system, not by partition type: on the test system OpenCore is on a "Microsoft Basic Data" partition, not on an "EFI" one.
+- **Refused, with the reason**: no Lilu or a disabled one, a vault (`vault.plist`: OpenCore would not start with a changed file), two
+  OpenCore partitions and no NVRAM variable, too little space.
+- **Way back.** `config.plist` and the old kext go to `EFI/rdna4-backups`; `efi.sh remove` puts them back. The same build again
+  changes nothing, so the backup stays the one from before.
+- SIP and Secure Boot are reported, never changed.
+- RDNA4Gadget installs through the same `efi.sh`, which leaves the kext choice of the package out (`--pkg`).
+
+Not run yet: the whole package in Apple's Installer on a machine with the card.
 
 ## Uninstalling
 
 `/Library/Frameworks/AMDRadeonRDNA4.framework/Resources/uninstall.sh` (sudo): boots out and removes the LaunchDaemons and the agent,
 removes the Metal bundle, the ICD JSON, the `/usr/local/bin` links and the framework, forgets the package receipts (`pkgutil --forget`),
-and reminds the user to remove the kext and its config.plist entry from the EFI.
+and turns the kext's `config.plist` entry off (`efi.sh off`); the kext itself stays on the EFI.
 
 ## Migration from today's scripts
 
 1. Framework: build `librdna4` as `AMDRadeonRDNA4.framework`, embedded in the driver bundle (done: `make metal-driver`,
-   `tools/metal/native/build.sh`). `rdna4-run` keeps its own copy, so it runs where the bundle is not installed (Recovery).
+   `src/gpubundle/build.sh`). `rdna4-run` keeps its own copy, so it runs where the bundle is not installed (Recovery).
 2. Paths: daemons and their plists point into the framework; the Metal bundle is renamed `AMDRadeonRDNA4MTLDriver` (done: the
-   accelerator's `MetalPluginName` in `src/rdna4accel.cpp` and `src/accelcensus.cpp` changed with it; the driver runs its
-   `Contents/Helpers/air2amdgpu`; `tools/metal/native/install.sh <bundle>` installs it and removes 0.3's bundle). The postinstall removes the old `/usr/local/libexec/rdna4-*` files and `AMDRadeonRDNA4Metal.bundle`.
+   accelerator's `MetalPluginName` in `src/kext/accel/rdna4accel.cpp` and `src/kext/accel/accelcensus.cpp` changed with it; the driver runs its
+   `Contents/Helpers/air2amdgpu`; `src/gpubundle/install.sh <bundle>` installs it and removes 0.3's bundle). The postinstall removes the old `/usr/local/libexec/rdna4-*` files and `AMDRadeonRDNA4Metal.bundle`.
 3. ABI check in `rdna4_open`, versions in `rdna4-run info`.
 4. `make package`, the distribution file, the uninstaller.
 5. Docs: `INSTALL.md` for users; `docs/install-tahoe.md` keeps the rig-specific history.

@@ -1,6 +1,6 @@
-// Host test of src/pvdraw.hpp: the fake paravirtual GPU's integer-only conversions, the blend state read from a render pipeline's descriptor
+// Host test of src/kext/pvgpu/pvdraw.hpp: the fake paravirtual GPU's integer-only conversions, the blend state read from a render pipeline's descriptor
 // and its registers, and a linear image's T# (docs/m1-stream.md section 5b).
-#include "../src/pvdraw.hpp"
+#include "../src/kext/pvgpu/pvdraw.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -142,8 +142,34 @@ int main() {
 		const uint64_t seven[4] = {bitsOf(7.0), bitsOf(7.0), 0, 0}, minus[4] = {bitsOf(-3.0), bitsOf(-3.0), 0, 0};
 		CHECK(clearPattern(103, seven, p) && p == 7 && clearPattern(104, minus, p) && p == 0xfffffffdu && !clearPattern(103, minus, p) && !clearPattern(103, c, p));
 		CHECK(colourInfo(65, true) == 0x00020705u && colourInfo(80, true) == 0x0002880au && colourInfo(0, false) == 0x0002800au);
+		// Mesa's rule (ac_init_cb_surface): BLEND_CLAMP for UNORM, SNORM and SRGB, BLEND_BYPASS instead for integers, neither for floats
+		static const uint8_t targets[] = {1, 10, 12, 13, 14, 20, 22, 23, 24, 25, 30, 32, 33, 34, 53, 54, 55, 60, 62, 63, 64, 65, 70, 71, 72, 73, 74, 80, 81, 90, 91, 92, 94, 103, 104, 105, 110,
+		                                  112, 113, 114, 115, 123, 124, 125};
+		for (uint32_t f : targets) {
+			const uint32_t info = colourInfo(f, false), type = info >> 8 & 7;   // NUMBER_TYPE: 0 UNORM, 1 SNORM, 4 UINT, 5 SINT, 6 SRGB, 7 FLOAT
+			CHECK((info >> 15 & 1) == (type < 2 || type == 6) && (info >> 16 & 1) == (type == 4 || type == 5));
+		}
+		// as halves: 8-bit and 10-bit normalized and 16-bit float formats, RG11B10 (issue 136); the rest as floats
+		static const uint8_t halves[] = {1, 10, 12, 25, 30, 32, 65, 70, 71, 72, 80, 81, 90, 92, 94, 115};
+		for (uint32_t f : targets) {
+			bool want = false;
+			for (uint32_t h : halves)
+				want |= f == h;
+			const ColourExport e = colourExport(colourInfo(f, false));
+			CHECK(e.halves == want && (want || !(e.downconvert | e.epsilon)));
+		}
+		CHECK(colourExport(colourInfo(80, true)).downconvert == 5 && colourExport(colourInfo(80, true)).epsilon == 6 && !colourExport(colourInfo(81, true)).epsilon);
 		CHECK(colourInfo(103, false) == 0x0003040bu && colourInfo(104, true) == 0x0003050bu);   // RG32Uint, RG32Sint: 32_32, BLEND_BYPASS
 		CHECK(colourInfo(63, false) == 0x00030405u);   // RG16Uint: 16_16 UINT, BLEND_BYPASS
+		{   // integer clears: each channel a whole number that fits, the pixel repeated through 32 bits
+			const uint64_t i4[4] = {bitsOf(200.0), bitsOf(3.0), bitsOf(0.0), bitsOf(255.0)}, s4[4] = {bitsOf(-100.0), bitsOf(7.0), bitsOf(127.0), bitsOf(-128.0)};
+			CHECK(clearPattern(73, i4, p) && p == (200u | 3u << 8 | 255u << 24) && clearPattern(33, i4, p) && p == 0x03c803c8u);
+			CHECK(clearPattern(74, s4, p) && p == (0x9cu | 7u << 8 | 0x7fu << 16 | 0x80u << 24) && !clearPattern(74, i4, p) && !clearPattern(73, s4, p));
+			CHECK(clearPattern(24, s4, p) && p == 0xff9cff9cu && clearPattern(64, s4, p) && p == (0xff9cu | 7u << 16) && clearPattern(54, s4, p) && p == 0xffffff9cu);
+			CHECK(clearPattern(91, i4, p) == false && clearPattern(91, seven, p) && p == (7u | 7u << 10));
+			CHECK(unormN(bitsOf(200.0 / 255), 16) == 0xc8c8 && unormN(bitsOf(0.999), 16) == 65469);
+			CHECK(clearPattern(1, c, p) && p == 0xffffffffu && clearPattern(60, c, p) && p == (0x8000u | 0xffffu << 16));
+		}
 		{   // signed normalized: clamped to [-1, 1] and rounded, two's complement; 8 NUMBER_SNORM formats (a shader pack's normals)
 			CHECK(snormN(bitsOf(1.0), 8) == 127 && snormN(bitsOf(-1.0), 8) == 0x81 && snormN(bitsOf(-2.0), 16) == 0x8001 && snormN(bitsOf(100.0), 16) == 32767);
 			CHECK(snormN(bitsOf(0.5), 8) == 64 && snormN(bitsOf(-0.5), 8) == 0xc0 && snormN(0, 16) == 0 && snormN(0x7ff8000000000000ull, 8) == 0);
@@ -182,6 +208,10 @@ int main() {
 			uint32_t t[8];
 			msaaImage(t, 0x1234500ull, 42, 4 | 5 << 3 | 6 << 6 | 7 << 9, 3840, 2160, 2);
 			CHECK((t[1] >> 12 & 0x1f) == 2 && (t[3] >> 15 & 0x1f) == 2 && (t[3] >> 20 & 0x1f) == 3 && t[3] >> 28 == 14 && t[4] == 0);
+			// an array of 7: TYPE 2D_MSAA_ARRAY, DEPTH the last slice, the rest as one image's
+			uint32_t a[8];
+			msaaImage(a, 0x1234500ull, 42, 4 | 5 << 3 | 6 << 6 | 7 << 9, 3840, 2160, 2, 7);
+			CHECK(a[3] == (t[3] | 1u << 28) && a[4] == 6 && !memcmp(a, t, 12) && !memcmp(a + 5, t + 5, 12));
 		}
 		{   // a depth buffer of one sample: 64KB_2D, TYPE 2D, no levels
 			uint32_t t[8];
@@ -189,12 +219,60 @@ int main() {
 			CHECK((t[1] >> 12 & 0x1f) == 0 && (t[3] >> 15 & 0x1f) == 0 && (t[3] >> 20 & 0x1f) == 3 && t[3] >> 28 == 9);
 		}
 	}
+	// sampleRegs: of Metal's default positions RADV's constants
+	{
+		static const int8_t two[2][2] = {{4, 4}, {-4, -4}}, four[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}},
+		                    eight[8][2] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
+		const SampleRegs made[3] = {sampleRegs(two, 2), sampleRegs(four, 4), sampleRegs(eight, 8)};
+		CHECK(!std::memcmp(made, kDefaultSamples + 1, sizeof made));
+		// moved: a corner (-8, -8) the farthest, the centre the nearest; of two as far the first
+		static const int8_t at[4][2] = {{-8, -8}, {7, 7}, {-1, 1}, {0, 0}}, same[2][2] = {{3, 0}, {0, -3}};
+		const SampleRegs moved = sampleRegs(at, 4), tie = sampleRegs(same, 2);
+		CHECK(moved.locs[0] == 0x001f7788u && !moved.locs[1] && moved.centroid == 0x01230123u && moved.maxDist == 8);
+		CHECK(tie.locs[0] == 0x0000d003u && tie.centroid == 0x10101010u && tie.maxDist == 3);
+	}
+	// viewSel: a view's swizzle over a format's DST_SEL (BGRA8's, and R16's: red, zero, zero, one); four zeros are not "none".
+	{
+		const uint32_t bgra = 6 | 5 << 3 | 4 << 6 | 7 << 9, red = 4 | 1 << 9, identity = 2 | 3 << 8 | 4 << 16 | 5u << 24;
+		CHECK(viewSel(bgra, 0) == bgra && viewSel(bgra, identity) == bgra && viewSel(bgra, kSwizzleSet | identity) == bgra);
+		CHECK(viewSel(bgra, kSwizzleSet) == 0 && viewSel(red, kSwizzleSet) == 0);
+		CHECK(viewSel(red, kSwizzleSet | 0x01010101u) == (1 | 1 << 3 | 1 << 6 | 1 << 9));
+		CHECK(viewSel(red, kSwizzleSet | 5 | 2 << 8 | 0 << 16 | 1u << 24) == (1 | 4 << 3 | 0 << 6 | 1 << 9));
+	}
 	// linearImage: a 64x32 RGBA8 image at a 64-pixel pitch.
 	{
 		uint32_t t[8];
 		linearImage(t, 0x123456700ull, 42, 4 | 5 << 3 | 6 << 6 | 7 << 9, 64, 32, 64);
 		const uint32_t want[8] = {0x01234567, 0xc0540000, 0x0007c00f, 0x90000fac, 63, 0x00400000, 0x00008000, 0};
 		CHECK(!std::memcmp(t, want, sizeof(want)));
+	}
+	// tiledSliceBytes: against AddrLib's HwlComputeSurfaceInfo (ADDR3_64KB_2D); tiledImage of one level and slice as msaaImage of one sample
+	{
+		static const uint32_t kTiled[][5] = {   // width, height, bytes a texel, levels, 64 KiB blocks a slice
+			{1, 1, 4, 1, 1},        {128, 128, 4, 1, 1},   {129, 128, 4, 1, 2},  {64, 128, 4, 8, 1},   {65, 128, 4, 8, 2},
+			{128, 128, 4, 8, 2},    {300, 200, 4, 9, 10},   {1024, 1024, 4, 11, 86}, {2560, 1440, 4, 1, 240}, {256, 256, 1, 1, 1},
+			{257, 1, 1, 1, 2},      {128, 256, 1, 9, 1},   {129, 129, 1, 8, 2},  {1024, 1024, 1, 11, 22}, {1920, 1080, 1, 1, 40}};
+		for (const auto &c : kTiled)
+			CHECK(tiledSliceBytes(c[0], c[1], c[2], c[3]) == uint64_t(c[4]) << 16);
+		uint32_t a[8], z[8];
+		tiledImage(a, 0x1234500ull, 22, 4 | 1u << 9, 2560, 1440, 1, 0, 0, 9, 1);
+		msaaImage(z, 0x1234500ull, 22, 4 | 1u << 9, 2560, 1440, 0);
+		CHECK(!memcmp(a, z, sizeof a));
+		tiledImage(a, 0x1234500ull, 22, 4 | 1u << 9, 256, 128, 9, 2, 5, 13, 7);
+		CHECK((a[1] >> 12 & 31) == 8 && (a[1] >> 25 & 31) == 2 && (a[3] >> 15 & 31) == 5 && (a[3] >> 20 & 31) == 3 && a[3] >> 28 == 13 && a[4] == 6);
+	}
+	// tiledBlock: AddrLib's blocks (HwlCalcBlockSize, ADDR3_64KB_2D) of 1 to 16 bytes a sample and 1 to 8 samples; tiledBytes whole ones
+	{
+		static const uint32_t kBlocks[5][4][2] = {{{256, 256}, {256, 128}, {128, 128}, {128, 64}}, {{256, 128}, {128, 128}, {128, 64}, {64, 64}},
+		                                          {{128, 128}, {128, 64}, {64, 64}, {64, 32}},     {{128, 64}, {64, 64}, {64, 32}, {32, 32}},
+		                                          {{64, 64}, {64, 32}, {32, 32}, {32, 16}}};
+		for (uint32_t b = 0; b < 5; b++)
+			for (uint32_t s = 0; s < 4; s++) {
+				const uint32_t w = kBlocks[b][s][0], h = kBlocks[b][s][1];
+				const TiledBlock k = tiledBlock(1u << b, 1u << s);
+				CHECK(k.width == w && k.height == h && (w * h << (b + s)) == 65536);
+				CHECK(tiledBytes(w, h, 1u << b, 1u << s) == 65536 && tiledBytes(w + 1, 2 * h, 1u << b, 1u << s) == 4 * 65536);
+			}
 	}
 	// linearVolume: a 5x3x4 RGBA8 3D image, the hardware's pitch (DEPTH the depth, no pitch).
 	{

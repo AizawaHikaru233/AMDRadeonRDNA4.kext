@@ -19,7 +19,7 @@ First boot Tahoe with the default kext (`make`, no PVGPU) and without the `rdna4
 card is seen (`ioreg -l | grep -i '"device-id"'` shows `<50 75 00 00>`). On the author's rebuilt rig, also note the ESP's UUID
 (`diskutil info /Volumes/EFI`) and the host name: the new board changes them.
 
-## 1. Build (a Mac with Xcode; `make metal-helper` builds LLVM the first time, about 40 minutes)
+## 1. Build (a Mac with Xcode, or its Command Line Tools alone; `make metal-helper` builds LLVM the first time, about 40 minutes)
 
 ```bash
 make PVGPU=1
@@ -34,7 +34,7 @@ clang -arch x86_64 -mmacosx-version-min=11.0 -fobjc-arc tools/metal/m1/mtlprobe.
 ```
 
 Outputs: `Build/AMDRadeonRDNA4-0.1.0-RELEASE/AMDRadeonRDNA4.kext`, `Build/m3/x86_64/air2amdgpu`, `Build/mtlprobe`. Copy the
-helper, mtlprobe, `tools/metal/m3/install-helper.sh` and `test/glyphs2-ref.raw` to `~/rdna4/` on the test machine.
+helper, mtlprobe, `src/gpubundle/helpers/air2amdgpu/install-helper.sh` and `test/glyphs2-ref.raw` to `~/rdna4/` on the test machine.
 
 ## 2. Install (test machine)
 

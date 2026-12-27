@@ -41,15 +41,15 @@ Consequences:
   driver already use). That was the largest unknown in route B's estimate.
 - `_MTLDevice` is exported by Metal (`_OBJC_CLASS_$__MTLDevice`, also in the SDK's `Metal.tbd`): a bundle links against it normally.
 - The kernel side only needs a service that matches as `IOAccelerator` and carries the two properties. The E1 census service
-  (`src/accelcensus.cpp`) already is one (an `IOService` answering `getMetaClass()` with IOAccelerator's metaclass, since the boot
+  (`src/kext/accel/accelcensus.cpp`) already is one (an `IOService` answering `getMetaClass()` with IOAccelerator's metaclass, since the boot
   kernel collection cannot link IOGraphicsFamily).
 
 ## Gate 1: our device exists
 
-- Kernel: `src/accelcensus.cpp` level 3, published by `sudo sysctl debug.rdna4_nativemtl=1` after WindowServer chose its device (never at
+- Kernel: `src/kext/accel/accelcensus.cpp` level 3, published by `sudo sysctl debug.rdna4_nativemtl=1` after WindowServer chose its device (never at
   boot): service `RDNA4NativeMetal`, class `IOAccelerator`, `MetalPluginName` = `AMDRadeonRDNA4Metal`, `MetalPluginClassName` =
   `RDNA4MTLDevice`; its user client refuses every call.
-- Bundle: `tools/metal/native/` (`build.sh` -> `Build/native/AMDRadeonRDNA4Metal.bundle`; `install.sh`, as root, puts it into
+- Bundle: `src/gpubundle/driver/` (`build.sh` -> `Build/native/AMDRadeonRDNA4Metal.bundle`; `install.sh`, as root, puts it into
   `/Library/GPUBundles`). `RDNA4MTLDevice : _MTLDevice` has `initWithAcceleratorPort:`, a name and the service's
   registry ID, nothing else.
 - Check: `mtlprobe devices` lists every device with its class and registry ID. Passed when `RDNA4MTLDevice` is listed beside the
@@ -83,7 +83,7 @@ The bundle drives the card through the kext's runtime client (`librdna4`, `RDNA4
 - Every class answers a message it lacks with zeros of the protocol method's own return type (from the protocol's type encoding) and
   logs it once: `RDNA4MTL: <class> does not implement <selector>`.
 
-Check: `sudo sh ~/rdna4/native/probe.sh` on the rig (`tools/metal/native/probe.sh`: publishes the service, runs `mtlprobe native
+Check: `sudo sh ~/rdna4/native/probe.sh` on the rig (`test/native/probe.sh`: publishes the service, runs `mtlprobe native
 probe.metallib`; unattended: `sudo -n /usr/local/libexec/rdna4-native-run.sh native ~/rdna4/native/probe.metallib`): c = a + b over 1000 floats in groups of 64 (dispatchThreads, a partial last group), then c *= 3 with `setBytes`.
 
 **Gate 2 PASSED on the rig, 2026-11-19**: `mtlprobe: native: PASS: 0 of 1000 wrong (status 4); c[0] 3, c[999] 4498.5`. The only message
@@ -131,7 +131,7 @@ How Tahoe's WindowServer decides (x86_64, read from CoreDisplay and SkyLight, 20
 - That flag is set by `MPSelectMode` for HDR output (dynamic range traditional-gamma HDR or SDR always; HDR10 unless the CoreDisplay
   preference `preferHWCursor` is set) and by `setup_hardware` for a display whose mode is scaled (a non-identity transform between
   its framebuffer and the mode). SDR displays in unscaled modes do not force it.
-- Under IOPresentment (the paravirtual displays need it: `userspace/rdna4-iop`), the cursor still goes through the framebuffer's
+- Under IOPresentment (the paravirtual displays need it: `src/gpubundle/helpers/rdna4-iop`), the cursor still goes through the framebuffer's
   shared cursor (`IOFBCreateSharedCursor`, CoreDisplay's `MappedCursor.cpp`, `CGXMP*Cursor`): the legacy IOFramebuffer cursor that the
   paravirtual framebuffer passes to the host as FIFO 0x04 (stash "experiment: PV hardware cursor").
 - On the rig: `SLSHardwareCursorActive()` is 0; the Samsung runs 1920x1080 points at 3840x2160 pixels (HiDPI), the Lenovo 1920x1080 at
@@ -161,9 +161,11 @@ ptr payload, i64, i32 x 9, i1 accept any)` returning `{i32 type (1 triangle), fl
 <2 x float> barycentrics, i1}`, with `air.get_null_intersection_function_table()` for the table. The structure is a kernel argument
 `air.primitive_acceleration_structure` at a buffer location: an opaque pointer, so **the device chooses its format**.
 
-- The format (`tools/metal/native/RDNA4MTLDevice.m`, `tools/metal/m3/rtlib.c`): a header, a BVH of 32-byte nodes in depth-first
-  order, each with the index after its subtree (its escape), and 48-byte triangles. The traversal is stackless (next node on a hit,
-  escape on a miss): kernels have no scratch memory for a stack.
+- The format (`src/gpubundle/driver/RDNA4MTLDevice.mm`, `src/gpubundle/helpers/air2amdgpu/rtlib.c`): a header, the card's own nodes of up to eight
+  boxes (`src/gpubundle/driver/RDNA4RayTree.h`; `image_bvh8_intersect_ray` tests a ray against all eight and sorts them), and leaves of
+  48-byte triangles, which the shader tests itself. Shaders have no scratch memory for a stack: it is eight registers, and a walk that
+  needs more goes back up through the nodes' parents. An instance structure has such a tree over its instances' boxes in the world; without a
+  box for every one (a structure not built yet) the shader goes through them in turn. (Until 2026-12-26: 32-byte nodes of one box, tested by the shader, without a stack.)
 - The build: `buildAccelerationStructure:descriptor:...` records a step the CPU runs at commit, from shared float3 vertex (and 16- or
   32-bit index) buffers: leaves of at most 4 triangles, median splits along the widest axis of the centres.
 - The translator (`air2amdgpu.cpp`): the acceleration structure argument is a buffer slot; `intersect.triangle_data` becomes a call of
@@ -179,9 +181,18 @@ hit compared with the CPU's nearest triangle (distance, barycentrics, primitive 
 **Gate 5 PASSED on the rig, 2026-11-19, first run**: `rays PASS: 0 of 1024 rays wrong, 556 hit (CPU); structure 215 nodes, 300
 triangles, 33648 bytes; commit 0.3 ms`.
 
-Not yet: instances (instance acceleration structures), bounding-box geometry and intersection functions, masks and cull modes,
-refit and compaction, ray queries in vertex and fragment functions, RDNA4's hardware BVH instructions (`image_bvh*_intersect_ray`,
-which want the hardware's node format), building on the GPU.
+Since then: instances, fragment functions, and on 2026-12-26 `intersection_query`, boxes, primitive data, masks, options, cull and
+opacity modes, copies and compaction (`rtquery.h` has what a query keeps; `test/ray-query-probe.mm` checks each against the CPU). What
+Metal leaves open, as an M5 has it: without a function table an intersector takes every triangle as opaque, whatever its geometry or
+`force_opacity` say, and passes boxes over; an instance's counterclockwise option does not turn a counterclockwise ray back.
+
+Intersection function tables, also 2026-12-26: an intersection that has a table becomes a query's loop in the translator
+(`lowerIntersectionTables`), with a switch over the pipeline's linked functions, all of them inlined, so there are no calls on the card. A
+table is memory: `src/kext/include/rdna4mtlc.h` has its layout. Where it has no function a triangle is hit and a box is not, as on an M5.
+A mesh pipeline's object and mesh functions take only private linked functions (`test/intersection-function-probe.mm`).
+
+Not yet: motion, curves, refits that keep the tree (one is a build afresh), RDNA4's hardware BVH instructions
+(`image_bvh*_intersect_ray`, which want the hardware's node format), building on the GPU.
 
 ## Gate 6: apps, not only root
 
@@ -192,7 +203,7 @@ all of VRAM). Following `docs/w13-client-access.md`:
   (`kIOClientPrivilegeLocalUser`), **only in a GPU address space of its own**: a client that is not root and gets none (no
   `rdna4-vm=1`) is refused at its start (`RDNA4Compute::rtClientIsolated`).
 - Such a client has the selectors a graphics client needs (its buffers, copies into and out of them, code objects, dispatches, compute
-  and gfx IBs and their fences: `kLocalSelectors` in `src/userclient.cpp`); the display (present, restore, vblank), the sensors, the
+  and gfx IBs and their fences: `kLocalSelectors` in `src/kext/compute/userclient.cpp`); the display (present, restore, vblank), the sensors, the
   sleep test and the quiesce answer `kIOReturnNotPrivileged`.
 
 **Gate 6 PASSED on the rig, 2026-11-19**: as the logged-in user (not root) `mtlprobe native` passes compute, the render pass and the
@@ -256,7 +267,7 @@ buffer when that matters). `nativespin` still presents at 60 frames a second fro
 WindowServer composites with Core Animation's Metal renderer (`CA::OGL::MetalContext`). The same renderer runs in any process through
 `CARenderer`, so `mtlprobe nativeca` renders one layer tree (solid colours, rounded corners and borders, a gradient, text, an image, a
 half-transparent layer) on the paravirtual device and on ours and compares them pixel by pixel. What it needed, all ported from the PV
-host's `runDraw` (the bundle is Objective-C++ now and includes `src/pvdraw.hpp`, which got the PV host's `textureFormat` table):
+host's `runDraw` (the bundle is Objective-C++ now and includes `src/kext/pvgpu/pvdraw.hpp`, which got the PV host's `textureFormat` table):
 
 - Metal's own libraries (`_MTLDevice`'s `newLibraryWithURL:` / `Data:`): Core Animation makes its shaders with function constants
   (`newFunctionWithDescriptor:`), which Metal's `_MTLLibrary` specialises; its functions give their AIR as `-bitcodeData` (gate 7's path).
@@ -271,7 +282,7 @@ Result on the rig (2026-11-19): the native render matches the paravirtual one by
 which the paravirtual path colour-matches (DeviceRGB to the target's space) and ours does not yet (open).
 
 WindowServer takes its device from the accelerator that drives the displays, the paravirtual one. The kext can point that accelerator's
-Metal plug-in at our bundle (`src/accelcensus.cpp` `routePv`; `debug.rdna4_nativemtl=2` / `3` at run time, `rdna4-nativews=2` / `3` from
+Metal plug-in at our bundle (`src/kext/accel/accelcensus.cpp` `routePv`; `debug.rdna4_nativemtl=2` / `3` at run time, `rdna4-nativews=2` / `3` from
 the boot), class `RDNA4MTLRouter`: in the processes the accelerator's `RDNA4NativeProcesses` names (WindowServer with 3), or started with
 `RDNA4_NATIVE_MTL=1`, it makes our device; everywhere else Apple's paravirtual device from Apple's bundle, as before. With
 `rdna4-client-policy=local` the kext also lets WindowServer (`_windowserver`, uid 88) open its runtime client, with the local
@@ -285,7 +296,7 @@ What it took to get WindowServer composing on `RDNA4MTLDevice` (each found on th
 - WindowServer's sandbox: it may open only user clients whose class starts with `IOAccel` (`com.apple.WindowServer.sb`), so the kext's
   runtime client is `IOAccelRDNA4ComputeClient` (a subclass, same code); and it may not start programs, so the device translates through
   the kext (`kRDNA4MethodTranslate`, `rdna4_translate`): the kext queues the AIR to the translator helper in the paravirtual host's request
-  slot (`translateForClient`, src/translator.cpp; the host's own requests and these take turns, `waitForSlot`).
+  slot (`translateForClient`, src/kext/accel/translator.cpp; the host's own requests and these take turns, `waitForSlot`).
 - `rdna4-client-policy=local` admits `_windowserver` (uid 88) as it does the console user. The device returns nil without its runtime
   client (the router then makes Apple's device), and waits up to 15 s for the gfx ring (WindowServer makes its device about a second
   before the kext's gfx ring is up).
@@ -486,7 +497,7 @@ Round 3 (2026-11-20): stencil and MSAA, as the PV host's `runDraw`, `stencilFor`
   depth clear was a CPU write that drained the ring).
 - Multisampled colour textures (2DMultisample, 2x or 4x, 4 or 8 bytes a pixel) live in VRAM, 64KB_2D, the colour block's pitch their
   width; draws into them patch the PV host's MSAA registers. A resolve (`MultisampleResolve`, `StoreAndMultisampleResolve`, also set by
-  `setColorStoreAction:atIndex:`) runs `rdna4_resolve` / `rdna4_resolve_srgb` from `src/mtlkernels.h` on the compute queue at the end of
+  `setColorStoreAction:atIndex:`) runs `rdna4_resolve` / `rdna4_resolve_srgb` from `src/kext/pvgpu/mtlkernels.h` on the compute queue at the end of
   the encoder.
 - Z is on only when the state tests or writes depth (the PV host's rule). With Z on, compare always and no write, a 4x pass lost its
   stencil writes in a pattern of 8x16-pixel tiles (correct only on the diagonal); with a real depth test, or Z off, they are right.

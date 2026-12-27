@@ -1,6 +1,7 @@
 # Step 4 prerequisite: getting off Recovery — a full macOS Tahoe install on the card
 
-Status: **plan, nothing here has been run.** Written from a study of
+Status, 2026-12-27: kept as history. This is the plan from before the first full install; the driver has run on a full Tahoe since
+October 2026, and the README's *Installation* section is the current guide. Written, before anything had been run, from a study of
 [nullmoth/1401](https://github.com/nullmoth/1401) (`docs/HOW-IT-WORKS.md`, `p1401/policy.py`,
 `p1401/nullmoth.py`, the rules table in its README) and
 [nullmoth/nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver)

@@ -4,7 +4,7 @@
 //
 //  N48N::Backend on a host: buffers are ordinary memory and GPU-physical
 //  addresses are made up (they only have to be distinct and page aligned),
-//  so the client engine of src/n48n.cpp can run without a card. Used by
+//  so the client engine of src/kext/compute/n48n.cpp can run without a card. Used by
 //  test/atomdump.cpp's checks and by the interposer that puts the engine
 //  under the real RADV driver (interpose.cpp).
 //
@@ -16,7 +16,7 @@
 #include <string.h>
 #include <map>
 
-#include "../../src/n48n.hpp"
+#include "../../src/kext/compute/n48n.hpp"
 
 struct HostBackend {
 	static constexpr uint64_t kVisible = 168ull << 20, kHigh = 15ull << 30;
@@ -28,6 +28,7 @@ struct HostBackend {
 	// `finishAt` times since the last submission, or never (~0). The clock moves a millisecond with every pause.
 	uint64_t finishAt = 0, pauses = 0, clockNs = 1, lostCalls = 0;
 	uint32_t lostQueue = ~0u;   // the queue the last Backend::lost named
+	uint32_t lostInTheWay = 0;   // how many times it answers that another client's work was in the way
 	uint32_t finishedSequence = 0, lastSequence = 0, lastCount = 0, busyReplies = 0, submitReply = N48N::kSuccess;
 	// The video queue: off unless `videoOn`; its work finishes only when a test sets `vcnFinished`.
 	bool videoOn = false;
@@ -148,6 +149,7 @@ struct HostBackend {
 			auto *h = static_cast<HostBackend *>(c);
 			h->lostCalls++;
 			h->lostQueue = queue;
+			return h->lostInTheWay && h->lostInTheWay--;
 		};
 		b.now = [](void *c) { return static_cast<HostBackend *>(c)->clockNs; };
 		b.pause = [](void *c) {

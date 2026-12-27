@@ -57,11 +57,11 @@ Navi 48로 위장하여 쓸수도 없다(그 명령흐름은 다른 구조의것
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**지원, 리용자들이 실행.** 구동프로그람 자체 가속기우에서 Metal과 OpenGL로 동작하는 탁상화면: Sequoia 15.8.2에서 4K 현시장치 3대(기여자 한명, PR 45, 61, 119, 125), Tahoe 26.7.3에서 DisplayPort 현시장치 2대와 240 Hz의 5K 현시장치(issue #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**지원, 리용자들이 실행.** 개정번호 `0xC2` 카드의 Tahoe 26.7.2에서는 0.4.0부터 탁상화면이 Metal로 카드에서 합성된다(issue #10). Sequoia 15.8.3에서는 0.5.4로 가속탁상화면이 동작하지만 Weather.app이 Metal Performance Shaders 커널을 콤파일하다가 비정상종료한다(issue #108, 미해결). 48개의 계산단위가 보고된다.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**지원, 기여자가 실행.** Proxmox 가상기계에서 Sequoia 15.8.1에 직통련결(pass-through)하여 3440x1440의 구동프로그람 자체 가속기우 탁상화면, Metal 유희, 방식절환, 자체 갱신률에서의 기동현시장치를 확인하였다(PR 46-49, 55, 56). 짧은 수직공백을 위한 기억기 클로크고정과 가상기계용 GFXOFF 보호는 PR 54(미해결)에 있다. 실기계(bare metal)에서는 아직 실행해보지 않았다.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**시험단계: 리용자들만 실행.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 현시장치 2대, issue #34)에서는 전체 초기화가 진행되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 및 240 Hz의 HDMI. Intel iGPU가 있는 기계의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 현시장치들을 설정하는 도중에 비정상종료한다(미해결). 다른 리용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 및 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). kext는 이 카드 고유의 내장프로그람묶음(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)을 포함하고있으며 카드가 보고하는 GC 판에 따라 선택한다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 등록기 기준주소와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고 쉐이더엔진 2개와 계산단위 32개이며, 그 VBIOS의 현시경로(DisplayPort 2개, HDMI 1개)는 주콤퓨터시험에서 해석되였고 kext의 3각형 및 색3각형 명령흐름이 옳게 그려졌다. 또한 kext는 그 카드의 VBIOS와 내장프로그람을 리용하여 에뮬레이터에서 모든 초기화단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해보지 않았다.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**시험단계: 리용자들만 실행.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 현시장치 2대, issue #34)에서는 전체 초기화가 진행되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 및 240 Hz의 HDMI. Intel iGPU가 있는 기계의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 현시장치들을 설정하는 도중에 비정상종료한다(미해결). 다른 리용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 및 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). 다른 RX 9060 XT 16 GB는 0.5.11에서 가속으로 동작한다(issue #162). kext는 이 카드 고유의 내장프로그람묶음(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)을 포함하고있으며 카드가 보고하는 GC 판에 따라 선택한다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 등록기 기준주소와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고 쉐이더엔진 2개와 계산단위 32개이며, 그 VBIOS의 현시경로(DisplayPort 2개, HDMI 1개)는 주콤퓨터시험에서 해석되였고 kext의 3각형 및 색3각형 명령흐름이 옳게 그려졌다. 또한 kext는 그 카드의 VBIOS와 내장프로그람을 리용하여 에뮬레이터에서 모든 초기화단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해보지 않았다.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>RX 9060 XT와 같으나 시험하지 않았다. 당분간은 RX 9060 XT(계산단위 32개)로 이름붙이고 계산한다.</sub> |
 
 카드마다 다른것(VRAM 용량, 쉐이더엔진, 현시경로, 계산용 기억기구역의 위치)은 가정하지 않고 카드에서 읽어들인다
-(`src/sku.hpp`에는 이름과 계산단위수만 있다). `lib/linux-firmware/amdgpu/`에 두 칩의 내장프로그람묶음이 다 있으면
+(`src/kext/amdgpu/sku.hpp`에는 이름과 계산단위수만 있다). `lib/linux-firmware/amdgpu/`에 두 칩의 내장프로그람묶음이 다 있으면
 하나의 kext가 둘다 포함한다(`tools/build/fetch-firmware.sh`가 둘다 내려받는다). 구축에 자기 내장프로그람묶음이 없는
 카드는 내장프로그람단계에서 그렇다는 통보를 내고 멈춘다.
 
@@ -72,9 +72,9 @@ Linux에서 RX 9060 XT의 현시엔진 등록기들을 차례로 읽었더니(`t
 
 | macOS | 상태 |
 |---|---|
-| <sub>macOS 27(x86_64 핵심부, 실례로 Liberator)</sub> | <sub>**아직 실행해보지 않았다**(0.6.0의 목표). kext는 Darwin 26을 받아들인다. Lilu 자체는 그것을 지원하는 Lilu 발행판이 나올 때까지 거기서 `-lilubetaall`이 필요하다.</sub> |
+| <sub>macOS 27(x86_64 핵심부, 실례로 Liberator)</sub> | <sub>**아직 실행해보지 않았다**. kext는 Darwin 26을 받아들인다. Lilu 자체는 그것을 지원하는 Lilu 발행판이 나올 때까지 거기서 `-lilubetaall`이 필요하다.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**시험됨**: 주시험체계이다. *기능*에 있는 모든것이 Metal, OpenGL, Vulkan을 포함하여 여기서 동작한다.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**리용자 보고**: RX 9070 XT들(26.7.3, issue #23, #40, 기여자의 PR들), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 구동프로그람 가속기우의 탁상화면; RX 9060 XT의 현시장치(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해보지 않았다.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**리용자 보고**: RX 9070 XT들(26.7.3, issue #23, #40, 기여자의 PR들), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 구동프로그람 가속기우의 탁상화면; RX 9060 XT의 현시장치(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해보지 않았다.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 이후</sub> | <sub>**시험 필요.** 현시장치와 계산은 26.6.2에서처럼 동작할것이다. 카드에서의 OpenGL에는 Tahoe 26.6.2의 묘화기가 필요하며(kext가 적재될 때 그것을 수정한다. 다른 판에서는 쏘프트웨어로 남는다) 구동프로그람의 IOSurface 검색은 26.6.2의 IOSurface 내부구조를 따른다.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>기여자(Jan Claußen)가 RX 9070에서 **시험함**: 4K 현시장치 3대(2대는 수동형 DP++ 변환기뒤)를 련결한 구동프로그람 자체 가속기우의 탁상화면, 가동중련결, 구동프로그람의 Metal 장치우의 OpenGL 창(kitty); GL 응용프로그람(Mixxx)의 프레임조절, 동영상배경화면과 하드웨어비데오(PR 45). 그 기계에서는 체계휴면을 쓸수 없다(`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**리용자 보고**: Proxmox 가상기계에서 15.8.1에 직통련결한 AI PRO R9700(기여자, PR 46-49, 54-56)과 15.8.3의 RX 9070 GRE(issue #108), 둘다 구동프로그람 가속기우의 탁상화면. 여기서는 실행해보지 않았다.</sub> |
@@ -90,9 +90,9 @@ macOS 26에서는 Lilu **1.7.1 또는 그 이상**이 필요하다(오래된 Lil
 
 - 내장프로그람(GOP)이 켠 현시장치를 화면깜박임이나 재설정없이 넘겨받는다: 그 EDID를 DisplayPort AUX 또는
   HDMI DDC로 읽고 그 방식들을 macOS에 제공하며 체계설정(System Settings)에 모니터이름이 나타난다.
-- DisplayPort와 HDMI에서 모니터의 EDID 방식들에 따른 **방식절환**: HDMI는 600 MHz까지(HDMI 2.0, 스크램블링,
-  SCDC를 알리는 모니터의 경우), DisplayPort는 내장프로그람이 훈련한것보다 높은 방식(144 Hz의 2560x1440, 60 Hz의
-  3840x2160)을 위하여 kext가 련결을 재훈련한다. 높은 갱신률(120 및 144 Hz의 1920x1080).
+- DisplayPort와 HDMI에서 모니터의 EDID 방식들에 따른 **방식절환**: HDMI는 600 MHz까지(HDMI 2.0, 스크램블링, SCDC를 알리는 모니터의 경우), DisplayPort는 내장프로그람이 훈련한것보다
+  높은 방식(144 Hz의 2560x1440, 60 Hz의 3840x2160)을 위하여 kext가 련결을 재훈련한다. 높은 갱신률(120 및 144 Hz의 1920x1080). 카드의 첫번째 DisplayPort 접속구에 련결된
+  기동현시장치에 대해서는 3840x2160과 화소박자주파수 1080 MHz까지의 모든 방식에서 kext가 현시기관의 시간값들을 직접 계산한다.
 - **여러대의 현시장치**: 기동현시장치외에 3대까지(`rdna4-heads`), 2대를 동시에 시험하였다. kext는 Linux 자체의
   DCN 4.01 코드로부터 생성한 등록기순차로 추가관로(pipe)들을 직접 켠다: 어느 HDMI 련결구에서나 HDMI, kext 자체의
   련결훈련에 의한 DisplayPort(`rdna4-head2dp=1`), 수동형 DP++ 변환기뒤의 HDMI 모니터.
@@ -118,24 +118,25 @@ macOS 26에서는 Lilu **1.7.1 또는 그 이상**이 필요하다(오래된 Lil
 
 구동프로그람은 카드를 위한 자체 Metal 구동프로그람을 가지고있다: Apple의 Metal.framework가 적재하는 Metal
 플러그인(`AMDRadeonRDNA4MTLDriver.bundle`)으로서 구동프로그람 자체의 가속기와 명령제출우에서 동작한다. 가상 GPU가
-없는 고유한 Metal이다. WindowServer와 응용프로그람들은 기정으로 그것을 리용한다(`src/trial.cpp`; `rdna4-accel`,
-`rdna4-nativews`). 쉐이더는 Apple의 AIR로 들어오며 보조프로그람(`tools/metal/m3/air2amdgpu.cpp`, LLVM)이 gfx1201용으로
+없는 고유한 Metal이다. WindowServer와 응용프로그람들은 기정으로 그것을 리용한다(`src/kext/common/trial.cpp`; `rdna4-accel`,
+`rdna4-nativews`). 쉐이더는 Apple의 AIR로 들어오며 보조프로그람(`src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp`, LLVM)이 gfx1201용으로
 번역한다.
 
 - 탁상화면: WindowServer가 카드에서 합성하고 카드의 현시엔진이 주사출력한다. 가입창, Dock, 흐린 유리효과를 가진
   Liquid Glass, 응용프로그람창들, 움직이는 배경화면.
-- 계산(간접 dispatch 포함)과 블리트; 모든 형태의 그리기(색인, 실례화, 간접, 원시도형재시작), 정점서술자(동적보폭
-  포함), 8개까지의 색첨부물, 혼합(이중원천혼합 포함), 깊이 및 스텐실 검사, 2x와 4x 다중표본화, sRGB, 밉준위를 가진
-  텍스쳐, 텍스쳐보기와 배렬, 3D 텍스쳐, IOSurface.
-- **광선추적**: 가속구조(원시도형 및 실례)와 쉐이더에서의 광선질의 — MetalQuake의 광선추적그림자.
-- 3D 유희: HDR로 3840x1878에서 초당 60프레임으로 동작하는 MetalQuake.
+- 계산(간접 dispatch 포함)과 블리트; 모든 형태의 그리기(색인, 실례화, 간접, 원시도형재시작), 정점서술자(동적보폭 포함), 8개까지의 색첨부물, 혼합(이중원천혼합 포함), 깊이 및 스텐실 검사, 2x,
+  4x와 8x 다중표본화, sRGB, 밉준위를 가진 텍스쳐, 텍스쳐보기와 배렬, 3D 텍스쳐, IOSurface.
+- **광선추적**: 가속구조(3각형, 경계통, 실례)와 쉐이더에서의 광선질의 및 사귐함수, 카드의 광선가속기에서 — MetalQuake의 광선추적그림자.
+- 3D 유희: 4K 현시장치의 HDR에서 초당 약 160프레임으로 동작하는 MetalQuake.
+- mesh 및 object 쉐이더, tessellation, 함수지적자, 동적서고, binary archive, 간접명령완충기(CPU나 쉐이더가 부호화), 가림질문(occlusion query), raster
+  order group, placement heap, 8x MSAA, BC압축텍스쳐, GPU 시간표식.
 - Safari와 Chrome에서의 WebGL(Safari의 격리된 GPU 프로쎄스는 `rdna4-webkitgpu`에 의하여 번들적재가 허용된다. 기정으로
   켜져있다).
 - `tools/metal/m1/mtlprobe.m`이 그것을 검사한다(`mtlprobe all`).
 
 **Apple의 준가상 GPU**(0.4.0이전의 기정; 지금은 `rdna4-accel=0 rdna4-pvgpu=1`)는 대안으로 남겨두었다: macOS는 자기
 가상기계들의 준가상 GPU를 위한 Metal 구동프로그람(`AppleParavirtGPU`)을 포함하고있으며 `make PVGPU=1`로 구축하면
-kext가 카드에서 그 호스트역할을 하여(`src/pvgpu.cpp`) Apple의 명령흐름을 RX 9070에서 실행한다. 여기에는 광선추적,
+kext가 카드에서 그 호스트역할을 하여(`src/kext/pvgpu/pvgpu.cpp`) Apple의 명령흐름을 RX 9070에서 실행한다. 여기에는 광선추적,
 Metal 더미, 인수완충기, 간접명령완충기가 없으며 쉐이더에 단계당 최대 16개의 텍스쳐만 주므로 일부 응용프로그람
 (Dawn을 통한 Chrome의 WebGL)은 그우에서 동작하지 않는다.
 
@@ -147,14 +148,11 @@ Mixxx, Sublime Text. Tahoe 26.6.2의 묘화기에서만 된다(kext가 적재될
 
 ### Vulkan
 
-- Metal우의 **MoltenVK를 통하여**: Vulkan 응용프로그람과 유희는 여느 Mac에서처럼 동작한다(3840x2160에서 vkQuake,
-  초당 약 44프레임). 구동프로그람 자체의 Metal 장치에는 Metal 인수완충기가 있으므로 MoltenVK가 변경없이 그우에서
-  동작한다. Apple의 준가상 구동프로그람(그것이 없다)에서는 `userspace/moltenvk/install.sh`(리용자마다 한번)가 그것을
-  끈다.
-- Mesa의 Vulkan 구동프로그람인 **RADV**를 macOS용으로 구축(`make mesa`, `userspace/vulkan/`): Metal없이 카드에서의
-  Vulkan, 창안에서(`VK_EXT_metal_surface`), 동시에 3개 프로그람까지. Khronos의 적재기를 쓰는 프로그람들은
-  구동프로그람번들안의 명세화일(아래)을 통하여 그것을 찾는다. `userspace/vulkan/radv-app.sh`는 MoltenVK를 대상으로
-  구축된 응용프로그람의 사본을 만들어 RADV에서 동작하게 한다(3840x2160에서 vkQuake, 초당 약 84프레임).
+- Metal우의 **MoltenVK를 통하여**: Vulkan 응용프로그람과 유희는 여느 Mac에서처럼 동작한다. 구동프로그람 자체의 Metal 장치에는 Metal 인수완충기가 있으므로 MoltenVK가 변경없이
+  그우에서 동작한다. Apple의 준가상 구동프로그람(그것이 없다)에서는 `src/gpubundle/vulkan/moltenvk/install.sh`(리용자마다 한번)가 그것을 끈다.
+- Mesa의 Vulkan 구동프로그람인 **RADV**를 macOS용으로 구축(`make mesa`, `src/gpubundle/vulkan/`): Metal없이 카드에서의 Vulkan,
+  창안에서(`VK_EXT_metal_surface`), 동시에 6개 프로그람까지. Khronos의 적재기를 쓰는 프로그람들은 구동프로그람번들안의 명세화일(아래)을 통하여 그것을 찾는다.
+  `src/gpubundle/vulkan/radv-app.sh`는 MoltenVK를 대상으로 구축된 응용프로그람의 사본을 만들어 RADV에서 동작하게 한다.
 
 ### 비데오
 
@@ -188,17 +186,16 @@ Mixxx, Sublime Text. Tahoe 26.6.2의 묘화기에서만 된다(kext가 적재될
 
 ### 계산
 
-`rdna4-run`과 `librdna4`는 root로 실행되는 프로그람에서 gfx1201 커널(clang이 구축하는 그대로)을 카드에서 실행한다:
-VRAM의 완충기, DMA 전송, 3차원 dispatch, 의뢰기마다 자체 주소공간. SGEMM은 10-12 TFLOPS, 행렬연산단위(WMMA)는
-FP16에서 53 TFLOPS. 아래의 *계산실행환경*을 보라.
+`rdna4-run`과 `librdna4`는 root로 실행되는 프로그람에서 gfx1201 커널(clang이 구축하는 그대로)을 카드에서 실행한다: VRAM의 완충기, DMA 전송, 3차원 dispatch, 의뢰기마다 자체 주소공간.
+SGEMM은 10-12 TFLOPS, 행렬연산단위(WMMA)는 FP16에서 99 TFLOPS. 아래의 *계산실행환경*을 보라.
 
 ### 기계학습(MLX)
 
-**시험단계, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 후단을 켜고(그 `CMakeLists.txt`의
-한행) x86_64용으로 구축하면 구동프로그람의 Metal 장치에서 실행된다: 원소별 연산, 축약, softmax, 정렬, RMS norm,
-RoPE, 행렬곱하기와 scaled dot-product attention이 모두 CPU에서의 MLX와 일치한다(`test/mlx-ops.cpp`). 행렬곱하기는
-당분간 카드의 행렬연산단위가 아니라 SIMD 그룹 shuffle을 쓰므로 느리며(FP32에서 약 0.6 TFLOPS), 4096x4096
-행렬곱하기를 반복하면 재기동할 때까지 카드가 멎을수 있다(조사중). MLX의 난수(`mx.random`)는 아직 번역되지 않는다.
+**시험적기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 후단부를 켜고(`CMakeLists.txt`의 한 행) x86_64용으로 구축하면 구동프로그람의
+Metal 장치에서 동작한다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 옳은 결과를 내며 우연수(`mx.random`)도 동작한다. 4096x4096 행렬곱하기는 FP32에서 약 28 TFLOPS, 카드의
+행렬장치를 쓰는 FP16에서 124 TFLOPS로 실행된다.
+
+BF16도 행렬장치를 쓰며, 검사하는 연산에는 량자화된 행렬곱하기도 들어있다. 지금까지는 개별적인 연산만 시험하였으며 언어모형과 같은 완전한 모형은 시험하지 않았다.
 
 ### 전력
 
@@ -227,7 +224,7 @@ RoPE, 행렬곱하기와 scaled dot-product attention이 모두 CPU에서의 MLX
 </div>
 
 카드와 구동프로그람을 위한 차림표띠 응용프로그람이다. 설치프로그람이 `RDNA4Gadget.app`을 /Applications에 넣으며
-`make gadget`은 `userspace/gadget`에서 그것을 구축한다. macOS 13 또는 그 이상이 필요하다.
+`make gadget`은 `src/gadget`에서 그것을 구축한다. macOS 13 또는 그 이상이 필요하다.
 
 - **측정값**: 차림표띠에 카드의 온도를 보여주며 원하면 전력도 보여준다. 찰칵하면 열점(hotspot)온도, GPU와 기억기의
   클로크, 부하, 송풍기, 사용중인 비데오기억기가 최근 2분간의 온도 및 전력그라프와 함께 나타난다.
@@ -238,9 +235,22 @@ RoPE, 행렬곱하기와 scaled dot-product attention이 모두 CPU에서의 MLX
   실행하는 Windows 유희를 위한 FSR 4, Anti-Lag와 Anti-Lag 2.
 - **Fans**: 카드 자체의 송풍기곡선 또는 사용자정의 5점곡선, 그리고 카드의 온도가 낮을 때 송풍기를 멈추겠는지의 여부(0 RPM).
 - **다른 GPU 플러그인**: VirtualSMC GPU 플러그인이 있으면 그 SMC 열쇠(`TGDD`, `TG0P`, ...)를 보여준다.
-- **언어**(다음 발행판부터): 응용프로그람은 macOS의 언어를 따르며 이 README와 같은 18개 언어를 지원한다.
+- **언어**: 응용프로그람은 macOS의 언어를 따르며 이 README와 같은 18개 언어를 지원한다.
 
 ## 설치
+
+0.6.0부터는 EFI 구획까지 포함하여 설치프로그람이 모든것을 한다:
+
+1. `Kernel → Add`에서 **Lilu 1.7.1 이상**을 켜고 `csr-active-config`, `SecureBootModel`, BIOS를 [OpenCore 설정](#opencore-설정)대로
+   설정한다. 앞의 두가지에 대해서는 설치프로그람이 경고만 하고 바꾸지 않는다. 동작이 확인된 EFI 사본을 USB 기억기에 보관해두라.
+2. `AMDRadeonRDNA4-<version>.dmg`를 열고 그안의 설치묶음을 연다. 서명되지 않았으므로 처음에는 macOS가 거부한다: **System Settings → Privacy &
+   Security**로 가서 **Open Anyway**를 찰칵한다. 또는 Terminal에서: `sudo installer -pkg AMDRadeonRDNA4-<version>.pkg -target /`.
+3. 설치프로그람은 OpenCore가 기동한 EFI 구획을 찾아 탑재하고 거기에 kext를 복사하며 `config.plist`의 Lilu 다음에 추가하고 다른 그라픽스 kext들을 끄며 `boot-args`,
+   `NVRAM → Delete`, `ResizeAppleGpuBars`를 설정한다. 이전의 `config.plist`와 kext는 `EFI/rdna4-backups`에 남는다. 안전하게 할수 없으면(Lilu가
+   없거나 vault가 있거나 OpenCore가 두 구획에 있는 경우) 리유를 알리고 아무것도 바꾸지 않는다.
+4. 재기동한다.
+
+### 손으로 설치하기
 
 1. **Lilu 1.7.1 또는 그 이상**을 리용한다.
 2. `AMDRadeonRDNA4.kext`(발행판 또는 `Build/AMDRadeonRDNA4-<version>-RELEASE/`에서)를 `EFI/OC/Kexts/`에 복사하고
@@ -273,15 +283,8 @@ RoPE, 행렬곱하기와 scaled dot-product attention이 모두 CPU에서의 MLX
      - `Kernel → Add`에서 Lilu 다음에 [`AMFIPass.kext`](https://github.com/dortania/OpenCore-Legacy-Patcher/blob/main/payloads/Kexts/Acidanthera/AMFIPass-v1.4.1-RELEASE.zip)
        — 이것은 체계의 나머지 부분에 대해서는 AMFI의 서고검증을 켜둔다. kext 구축이 아는것보다 새로운
        macOS(Tahoe는 v1.4.1에서 이것이 필요하다)에서는 `boot-args`에 `-amfipassbeta`를 추가한다.
-6. kext와 **같은 발행판**의 `AMDRadeonRDNA4-<version>.pkg`로 리용자공간 구동프로그람(Metal, OpenGL, Vulkan)을
-   설치하고 재기동한다:
-
-   ```bash
-   sudo installer -pkg AMDRadeonRDNA4-0.5.11.pkg -target /
-   ```
-
-   또는 두번찰칵한다. 설치묶음은 서명되지 않았으므로 처음에는 Finder가 거부한다: Control을 누르고 찰칵하여
-   **Open**을 선택한다. 설치되는 내용: [Metal, OpenGL, Vulkan](#metal-opengl-vulkan).
+6. kext와 **같은 발행판**의 `AMDRadeonRDNA4-<version>.pkg`에서 **Customize**의 **Kernel extension** 표식을 지우고 사용자공간구동프로그람(Metal,
+   OpenGL, Vulkan)을 설치한 다음 재기동한다. 설치되는 내용: [Metal, OpenGL, Vulkan](#metal-opengl-vulkan).
 
 시험하는 동안 USB 기억기에 정상동작하는 EFI 사본을 보관해두라. `rdna4-off=1`은 플러그인을 끄고 `-liluoff`는 모든
 Lilu 플러그인을 끈다. 그러면 macOS는 기본 프레임완충기를 실행한다.
@@ -304,25 +307,24 @@ Lilu 플러그인을 끈다. 그러면 macOS는 기본 프레임완충기를 실
 | USB | 포구지도(Tahoe에서는 USBToolBox 1.2.0 또는 그 이상) | 그것이 없으면 건반과 마우스가 전혀 동작하지 않을수 있다 |
 | 체계휴면 | USB가 기계를 깨우지 못하면: USBWakeFixup과 주기판의 GPE를 위한 `SSDT-USBW` | 일부 주기판은 아무것도 차지하지 않는 GPE를 통하여 USB를 깨운다(주시험체계에서는 GPE 8) |
 
-`tools/package/efi.sh`(구동프로그람번들의 `Contents/Resources`에도 있다)는 이 표의 kext, boot-args,
-`NVRAM → Delete`, `ResizeAppleGpuBars` 부분을 탑재된 EFI에 적용하며 예비복사를 남긴다. SIP와 보안기동은 바꾸지 않고
-보고만 한다. 표본설정들에 대해서는 시험되였지만 실제 EFI에서는 아직 시험되지 않았으므로 USB 사본을 보관해두라.
-먼저 `--dry-run`으로 시험해보라:
+`tools/package/efi.sh`(구동프로그람번들의 `Contents/Resources`에도 있다)는 설치프로그람이 실행하는 스크립트이다. OpenCore가 기동한 EFI 구획을 찾아 탑재하고 이 표의
+kext, boot-args, `NVRAM → Delete`, `ResizeAppleGpuBars` 부분을 거기에 적용하며 예비복사를 남긴다. `--efi /Volumes/EFI`는 그대신 이미 탑재된 EFI를
+지정한다. SIP와 보안기동은 바꾸지 않고 보고만 한다. 그래도 USB 사본을 보관해두고 먼저 `--dry-run`으로 시험해보라:
 
 ```bash
-sh tools/package/efi.sh install --efi /Volumes/EFI --kext AMDRadeonRDNA4.kext --dry-run
+sudo sh tools/package/efi.sh install --kext AMDRadeonRDNA4.kext --dry-run
 ```
 
 설정을 바꾸지 않고 검사한다:
 
 ```bash
-sh tools/package/efi.sh check --efi /Volumes/EFI
+sudo sh tools/package/efi.sh check
 ```
 
 마지막 설치이전의 `config.plist`와 kext로 되돌린다:
 
 ```bash
-sh tools/package/efi.sh remove --efi /Volumes/EFI
+sudo sh tools/package/efi.sh remove
 ```
 
 ### 0.3.3에서 갱신하기
@@ -354,12 +356,13 @@ Lilu의것)만 남겨둔다. 그다음 같은 발행판의 kext와 설치묶음�
 
 | 선택 | 내용 |
 |--------|------|
+| Kernel extension(kext) | EFI 구획의 kext와 그 설정; EFI를 손으로 하려면 표식을 지운다 |
 | Metal 구동프로그람(필수) | 아래의 구동프로그람번들; LaunchDaemon `org.rdna4.air2amdgpu`(WindowServer를 위한 쉐이더번역기, 기록 `/var/log/rdna4-air2amdgpu.log`)와 `org.rdna4.iop`(매 기동마다 CoreDisplay를 설정, 기록 `/var/log/rdna4-iop.log`); `/usr/local/bin/rdna4-run` |
 | 기동기록 | LaunchDaemon `org.rdna4.logd`: 매 기동의 핵심부기록을 `/var/log/rdna4`에 |
 | Vulkan (RADV) | Khronos의 Vulkan 적재기가 찾는 `/usr/local/share/vulkan/icd.d`에 RADV의 명세화일 |
 
 이것은 0.3의 구성요소별 스크립트가 설치하던것을 대신한다. 제거하려면:
-`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh`(kext는 EFI에 남는다).
+`sudo sh /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh`(먼저 EFI에서 kext를 끈다).
 
 리용자공간 구동프로그람은 하나의 번들 `AMDRadeonRDNA4MTLDriver.bundle`이며 Metal이 제3자 구동프로그람을 적재하는
 유일한 장소인 `/Library/GPUBundles`에 설치된다:
@@ -369,15 +372,16 @@ Lilu의것)만 남겨둔다. 그다음 같은 발행판의 kext와 설치묶음�
 | `MacOS/AMDRadeonRDNA4MTLDriver` | Metal 구동프로그람; kext가 Metal에 그 이름을 알려준다(`MetalPluginName`) |
 | `Frameworks/AMDRadeonRDNA4.framework` | `librdna4`, kext의 실행환경의뢰기, 그 머리부화일들과 그것이 구축된 대상 kext ABI 포함 |
 | `Frameworks/libvulkan_radeon.dylib` | RADV; `Resources/radeon_icd.json`은 Khronos의 Vulkan 적재기를 위한 그 명세화일이다 |
-| `Helpers/` | 쉐이더번역기 `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd` |
+| `Helpers/` | 쉐이더번역기 `air2amdgpu`, `rdna4-run`, `rdna4-iop`, `rdna4-logd`, `rdna4-fan-apply` |
+| `PlugIns/RDNA4VideoDecoders.bundle` | VideoToolbox가 적재하는 비데오복호기 |
 
 모든것이 번들안에 있다: WindowServer의 격리환경(sandbox)은 `/Library/Frameworks`의 서고를 기억공간에 사상하지 못하게 한다. Metal은
 SIP의 화일체계보호가 꺼져있을 때만(`csr-active-config` bit 1) `/Library/GPUBundles`에서 번들을 적재한다. kext와 번들은
 같은 발행판의것이여야 한다(0.4.0에서 번들이름이 `AMDRadeonRDNA4Metal.bundle`에서 바뀌였다).
 
-개발용으로는 `sudo tools/metal/native/install.sh <bundle>`이 구동프로그람번들만 구축결과의것으로 교체한다.
+개발용으로는 `sudo src/gpubundle/install.sh <bundle>`이 구동프로그람번들만 구축결과의것으로 교체한다.
 
-boot-args는 필요없다: 구동프로그람의 기정값(`src/trial.cpp`)은 가속탁상화면, 즉 구동프로그람 자체 가속기우의
+boot-args는 필요없다: 구동프로그람의 기정값(`src/kext/common/trial.cpp`)은 가속탁상화면, 즉 구동프로그람 자체 가속기우의
 WindowServer와 Metal이다. 그대신 카드에서 Apple의 준가상 GPU를 쓰려면(0.4.0이전의 탁상화면)
 `rdna4-accel=0 rdna4-pvgpu=1`을 설정한다.
 
@@ -451,24 +455,24 @@ macOS 구동프로그람이 없는 카드에서 macOS는 Apple의 일반 `IONDRV
 프레임완충기를 구동하는데 그것은 한가지 방식만 알고 모니터에 대해서는 아무것도 모른다. 그 구동프로그람이 NDRV에
 하는 모든 요청은 `IONDRVFramebuffer::doDriverIO`를 거친다.
 
-1. **갈구리**(`src/plugin.cpp`): Lilu가 `doDriverIO`의 경로를 바꾼다. Navi 48 카드의 프레임완충기에는 kext가
+1. **갈구리**(`src/kext/common/plugin.cpp`): Lilu가 `doDriverIO`의 경로를 바꾼다. Navi 48 카드의 프레임완충기에는 kext가
    대답하고 그밖의 모든것에는 Apple의 코드가 대답한다. (독립형 `IOFramebuffer` kext는 적재될수 없다: 그
    기본틀은 체계핵심부모음에 있고 OpenCore는 기동모음에 주입하며 Tahoe는 임시서명된 kext에
    `/Library/Extensions`를 닫는다.)
-2. **장치**(`src/device.cpp`): BAR5 등록기, VBIOS, IP 발견정보, 내장프로그람이 켠 관로, 모니터들의 EDID,
+2. **장치**(`src/kext/display/device.cpp`): BAR5 등록기, VBIOS, IP 발견정보, 내장프로그람이 켠 관로, 모니터들의 EDID,
    방식표.
-3. **대답**(`src/ndrv.cpp`): 방식, 시간설정, 련결상태, EDID, 현시전원은 kext의 상태로부터 대답한다. Apple의
+3. **대답**(`src/kext/display/ndrv.cpp`): 방식, 시간설정, 련결상태, EDID, 현시전원은 kext의 상태로부터 대답한다. Apple의
    코드는 IOFramebuffer쪽(방식캐쉬, 조종탁, 전력관리)을 맡는다.
 4. **현시장치**: 방식절환, 추가관로, 련결훈련, 휴면은 현시엔진으로 가는데 대부분 `amdgpu`가 하는것처럼
-   현시마이크로조종기(DMUB)의 명령을 통한다(`src/modeset.cpp`, `src/pipe2.cpp`, `src/dptrain.cpp`).
-5. **계산**(`src/compute.cpp`, `src/runtime.cpp`): PSP가 내장프로그람을 적재하고 그다음 SMU, 그라픽 및
+   현시마이크로조종기(DMUB)의 명령을 통한다(`src/kext/display/modeset.cpp`, `src/kext/display/pipe2/pipe2.cpp`, `src/kext/io/dp/dptrain.cpp`).
+5. **계산**(`src/kext/compute/compute.cpp`, `src/kext/compute/runtime.cpp`): PSP가 내장프로그람을 적재하고 그다음 SMU, 그라픽 및
    계산엔진, 복사엔진, GPU의 페지표들이 올라온다.
-6. **Metal**(`make PVGPU=1`): 기정으로 kext는 자체 가속기를 공개하고(`src/rdna4accel.cpp`,
-   `src/ioaccel_thunks.cpp`) 자기 Metal 구동프로그람번들의 이름을 Metal에 알려주며 WindowServer와 응용프로그람들이
-   그우에서 동작한다. 명령흐름은 kext의 실행환경(`src/n48nkext.cpp`)을 통하여 제출되고 쉐이더는 `air2amdgpu`가
+6. **Metal**(`make PVGPU=1`): 기정으로 kext는 자체 가속기를 공개하고(`src/kext/accel/rdna4accel.cpp`,
+   `src/kext/accel/ioaccel_thunks.S`) 자기 Metal 구동프로그람번들의 이름을 Metal에 알려주며 WindowServer와 응용프로그람들이
+   그우에서 동작한다. 명령흐름은 kext의 실행환경(`src/kext/compute/n48nkext.cpp`)을 통하여 제출되고 쉐이더는 `air2amdgpu`가
    AIR로부터 번역한다. `rdna4-accel=0 rdna4-pvgpu=1`이면 kext는 그대신 Apple의 `AppleParavirtGPU`의 호스트역할을
-   하여(`src/pvgpu.cpp`) 그 명령흐름을 카드에서 실행한다. 어느 경우에나 현시장치들은 카드의 현시엔진이
-   주사출력한다(`src/pvscanout.hpp`).
+   하여(`src/kext/pvgpu/pvgpu.cpp`) 그 명령흐름을 카드에서 실행한다. 어느 경우에나 현시장치들은 카드의 현시엔진이
+   주사출력한다(`src/kext/pvgpu/pvscanout.hpp`).
 
 각 층이 찾아낸것은 레지스트리(registry)에 공개되며(`AtomBIOS,*`, `Discovery,*`, `Pipe,*`, `Modes,Count`,
 `VRAM,TotalMB`, ...) `ioreg`로 볼수 있다.
@@ -486,7 +490,7 @@ sudo rdna4-run sensors                # temperature, power, clocks
 sudo rdna4-run load k.hsaco my_kernel # load a code object, describe a kernel
 ```
 
-C에서는 `userspace/rdna4-run/librdna4.h`를 리용한다:
+C에서는 `src/gpubundle/include/librdna4.h`를 리용한다:
 
 ```c
 rdna4_t gpu;              rdna4_open(&gpu);
@@ -500,8 +504,7 @@ rdna4_read(&gpu, &c, 0, host, n * 4);
 rdna4_close(&gpu);
 ```
 
-커널은 자기 kernarg와 작업그룹당 최대 64 KiB의 LDS를 받는다. 스크래치기억기나 dispatch 및 대기렬 지시자를 요구하는
-커널은 적재시에 거부되며 그 리유는 핵심부기록에 남는다.
+커널은 자기 kernarg와 작업그룹당 최대 64 KiB의 LDS, lane당 최대 16 KiB의 스크래치기억기를 받는다. dispatch지시자나 대기렬지시자를 요구하는 커널은 적재시에 거부되며 그 리유는 핵심부기록에 남는다.
 
 ## 구축
 
@@ -515,7 +518,8 @@ make PVGPU=1                    # the Metal path: the driver's own Metal driver 
 make PVGPU=1 metal-helper       # the shader translator for it
 make mesa && make vkcube        # RADV and Khronos's vkcube
 make metal-driver               # AMDRadeonRDNA4MTLDriver.bundle: the Metal driver with librdna4, RADV and the helpers
-make package                    # AMDRadeonRDNA4-<version>.pkg: the bundle and its daemons in one installer
+make package                    # AMDRadeonRDNA4-<version>.pkg and .dmg: the kext, the bundle and its daemons in one installer
+make package GADGET=0           # the same without the menu bar app, which needs Xcode
 make CONFIG=DEBUG               # unoptimised, with DEBUG defined
 make test                       # host-side tests: parsers, EDID fixtures, the display engines' plans against Linux's
 make clean                      # what make built (make distclean: all of Build/)
@@ -525,6 +529,9 @@ tools/build/amdxc64.sh          # optional: Proton's amdxc64.dll from lib/wine (
 결과물은 `Build/AMDRadeonRDNA4-<version>-<RELEASE|DEBUG>/`(kext, 구동프로그람번들, 프로그람들이 있는 `bin/`)로 간다.
 `make product-dir`는 그 등록부를 출력한다. `Makefile`은 macOS에 들어있는 GNU make 3.81과 BSD make에서 동작한다.
 `AMDRadeonRDNA4.xcodeproj`는 그것의 앞단이다.
+
+Xcode가 없어도 그것의 Command Line Tools만 있으면 `make metal-driver`와 `make package GADGET=0`을 실행할수 있다. 이때에는 macOS가 응용프로그람용으로 가지고있는 콤파일러가
+번들의 Metal 서고들을 만든다(`tools/metal/metalc.m`). 이렇게 만든 서고들에는 그것을 만든 macOS나 그보다 새로운 판본이 필요하다. 다른 사람들이 설치할것은 Xcode로 만들어야 한다.
 
 **Linux / WSL**에서는 macOS SDK로 만든 [osxcross](https://github.com/tpoechtrager/osxcross) 도구사슬을 리용한다(kext
 번들에는 Apple의 ld64가 필요하다): `tools/build/build-osxcross.sh`. `make test`에는 clang만 있으면 된다.
@@ -549,6 +556,52 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 각 등록부와 원천화일이 무엇인지: [docs/index.md](../index.md). 준가상 GPU의 설계메모와 측정결과는
 `docs/m0-pvgpu.md`와 `docs/m1-stream.md`에, 고유 Metal 구동프로그람의것은 `docs/native-metal-spike.md`에 있다.
 
+## 성능
+
+2026-12-27에 0.6.0으로 Resizable BAR를 켠 RX 9070 XT, Ryzen 7 9700X, macOS Tahoe 26.6.2에서 측정하였다. 매 수값은 세번 실행한 결과의 가운데값이다.
+
+**이 프로젝트의 시험에서는 Apple M5 Mac을 기준으로 삼는다**(8핵심 GPU, 16 GB, macOS 26.5.2). `test/`의 Metal 시험을 이 Mac에서도 실행하고 카드의 결과를 Apple 자체 구동프로그람의
+결과와 대조한다. 표에는 비교를 위하여 그 속도도 함께 주었다. 하나는 탁상형콤퓨터용 도형카드이고 다른 하나는 처리기에 내장된 GPU이므로 두 구동프로그람이 아니라 두 기계를 비교한것이다.
+
+| 시험 | RX 9070 XT | Apple M5 |
+|---|---|---|
+| FP32 곱하기-더하기 | 40 TFLOPS | 3.0 TFLOPS |
+| 4 MiB 완충기를 읽고 쓰는 핵심부 | 3230 GB/s | 299 GB/s |
+| 256 MiB 완충기를 읽고 쓰는 핵심부 | 575 GB/s | 130 GB/s |
+| 4 MiB 완충기의 복사 | 2220 GB/s | 300 GB/s |
+| 256 MiB 완충기의 복사 | 574 GB/s | 133 GB/s |
+| 그리기호출 1000번 | 1.11 ms | 0.25 ms |
+| 그리기호출 10000번 | 11.2 ms | 0.77 ms |
+| 3각형 131072개의 가속구조 만들기 | 23 ms | 3.9 ms |
+| 3각형 131072개로 된 언덕을 향한 광선, 카메라에서 | 6700 백만개/s | 3950 백만개/s |
+| 3각형 131072개로 된 언덕을 향한 광선, 우연방향 | 2080 백만개/s | 2650 백만개/s |
+| 흩어진 3각형 131072개를 향한 광선, 카메라에서 | 878 백만개/s | 1570 백만개/s |
+| 흩어진 3각형 131072개를 향한 광선, 우연방향 | 514 백만개/s | 340 백만개/s |
+| 그물 사본 2000개를 향한 광선, 카메라에서 | 1530 백만개/s | 1960 백만개/s |
+| 그물 사본 2000개를 향한 광선, 우연방향 | 721 백만개/s | 1040 백만개/s |
+
+전송속도는 읽은 바이트와 쓴 바이트를 다 센 값이다. 그리기호출과 가속구조 만들기, 그리고 광선시험 여섯개가운데서 네개에서는 M5가 앞선다.
+
+| 카드에서 실행한 유희 | 결과 |
+|---|---|
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan 경로추적, 1920x1080, 계산은 1280x720 | 118.0 fps |
+
+| MLX: 행렬곱하기 | RX 9070 XT | Apple M5 |
+|---|---|---|
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
+
+카드에서는 MLX 0.34.0을 실행하였다. M5에서는 Homebrew가 구축한 MLX 0.32.1을 실행하였는데 여기에는 M5의 신경망가속기용 핵심부가 없다. 그것이 있는 구축판은 측정하지 않았다. 행렬 하나 또는 둘 다 전치된
+경우 FP32는 카드에서 14~31 TFLOPS로 실행된다.
+
+사용한 프로그람은 `test/metal-bench.m`, `test/ray-bench.m`, `test/mlx-matmul.cpp`이다.
+
 ## 알려진 문제
 
 ### 모니터와 방식
@@ -556,14 +609,11 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 - Tahoe에서는 기동할 때 련결되여있지 않던 현시장치를 후에 꽂아도 켜지지 않는다: 련결한 상태에서 재기동하라.
   (`rdna4-accelbare=0`은 Tahoe이전처럼 WindowServer에 사용되지 않는 포구들을 보여주며 거기서는 동작한다. Tahoe에서는
   시험해보지 않았다.)
-- 일부 빠른 DisplayPort 방식은 거부되며 현시장치는 더 느린 방식에 머문다: DSC를 쓰지 않을 때 기동현시장치에는 kext
-  자체의 표에 있는 시간배치(timing)가 필요하다. 모니터이름과 기록의 `modes:` 행들을 적어 issue를 제기하면 그 방식이
-  추가된다(실례: issue #107, #127, #132).
+- DSC를 쓰지 않는 빠른 DisplayPort 방식은 카드의 첫번째 DisplayPort 접속구에 련결된 기동현시장치에 대해서만 3840x2160까지 계산된다. 다른 접속구나 더 넓은 방식에서는 kext 자체의 표에 시간값이
+  없으면 현시장치가 더 느린 방식에 머무른다. 현시장치의 이름과 기록의 `modes:` 행들을 담은 issue를 내면 추가된다.
 - 현시흐름압축(DSC, 120, 144 및 240 Hz의 3840x2160과 같은 방식용)은 카드의 첫번째 DisplayPort 련결구에 련결된
   DisplayPort 기동현시장치에서, OpenCore 조종탁이 그 방식과 같은 크기일 때만 동작한다. 두번째 현시장치가 옆에 있으면
   240 Hz의 4K가 나타나지 않을수 있다. DSC는 두번째 현시장치에서는 동작하지 않는다.
-- DisplayPort 기동현시장치는 케블만 뽑힌것이 아니라 전원이 끊어지면 0.5.11까지는 현시방식을 바꿀 때까지 검은 화면으로 남아있는다(다음 배포판에서 수정됨). Samsung Odyssey G70D에서는
-  그후 현시장치가 잠들었다가 깨여날 때까지 144 Hz의 HDR가 뿌옇게 보인다.
 - OpenCore 조종탁보다 큰 방식은 DisplayPort 기동현시장치에서 그것이 련결된 유일한 현시장치일 때만 동작한다. HDMI
   기동현시장치는 수동형 DP++ 변환기뒤의 4K 모니터를 제외하고는 조종탁크기에 머문다. OpenCore의 `Resolution`을 `Max`로
   설정하면 두가지를 다 피할수 있다.
@@ -571,15 +621,12 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 - HDMI 2.1(FRL)은 지원하지 않는다: HDMI는 600 MHz, 60 Hz의 3840x2160까지이다.
 - HDR은 EDID가 HDR10을 받아들이는 DisplayPort 기동현시장치에서만 동작하며 마스터링자료는 모니터에 맡긴다.
 - HDMI를 통한 음향은 지원하지 않는다.
-- HDR 현시장치에서는 현시장치설정에서 선택한 고정갱신률이 재기동후 "가변"(Variable)으로 되돌아갈수 있다(issue #52).
 
 ### 그라픽, 계산과 비데오
 
-- Metal에는 모자이크화(tessellation), 간접명령완충기, 배치더미가 없다. 가림질의는 언제나 "보임"으로 대답하므로
-  가림추리기는 모든것을 그린다.
-- 준가상방식(`rdna4-accel=0 rdna4-pvgpu=1`)에는 광선추적, Metal 더미, 인수완충기, 간접명령완충기가 없으며 단계당 최대
-  16개의 텍스쳐만 있으므로 Chrome의 WebGL은 동작하지 않는다. 고유구동프로그람(기정)에는 간접명령완충기를 제외하고
-  이것들이 다 있다.
+- 쉐이더가 부호화한 명령을 실행하면 실행마다 한번 CPU가 카드를 기다린다. tessellation을 쓰는 그리기에서도 카드가 그 결수를 아직 쓰고있는 동안 기다린다.
+- 준가상방식(`rdna4-accel=0 rdna4-pvgpu=1`)에는 광선추적, Metal 더미, 인수완충기, 간접명령완충기가 없으며 단계당 최대 16개의 텍스쳐만 있으므로 Chrome의 WebGL은 동작하지 않는다.
+  고유구동프로그람(기정)에는 이것들이 다 있다.
 - 카드에서의 OpenGL에는 Tahoe 26.6.2의 묘화기가 필요하다. 다른 Tahoe 판들에서는 OpenGL이 쏘프트웨어로 동작한다.
 - 이미 실행중인 프레임은 중단시킬수 없다: 카드는 작업과 작업사이에서만 응용프로그람들의 그라픽작업을 절환하므로 무거운
   유희는 탁상화면을 끊기게 할수 있다. 그리기가 멎으면 재기동이 필요하다.
@@ -588,24 +635,22 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
   `rdna4-headvbl=1`이 도움이 되였다.
 - 열쇠프레임들사이에서 크기가 바뀌는 VP9 또는 AV1 흐름(참조확대축소)은 복호화되지 않으며 AV1 super-resolution도
   마찬가지이다. 열쇠프레임에서의 크기변경은 따라간다.
-- MLX: 4096x4096 행렬곱하기를 반복하면 재기동할 때까지 카드가 멎을수 있으며 `mx.random`은 번역되지 않는다.
-- HDCP: 보호된 내용(Apple TV 응용프로그람의 구입 및 대여물, Safari의 DRM 흐름)은 재생되지 않는다. `rdna4-hdcp=1`은
-  시험으로서 DisplayPort에서 HDCP 1.4와 2.2 초기교환(handshake)을 실행한다(`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)). 0.5.11까지는 련결이 암호화를 보고하지 않았다. 어쨌든 FairPlay가 구동프로그람
-  자체의 비데오복호화를 받아들일 가능성은 적다(issue #109).
+- HDCP: 보호된 내용(Apple TV 응용프로그람의 구입 및 대여물, Safari의 DRM 흐름)은 재생되지 않는다. `rdna4-hdcp=1`은 시험으로서 DisplayPort에서 HDCP 1.4와 2.2
+  초기교환(handshake)을 실행한다(`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)). 이때 련결은 암호화된다. 어쨌든 FairPlay가 구동프로그람 자체의 비데오복호화를
+  받아들일 가능성은 적다(issue #109).
 
 ### 기계와 카드
 
 - 카드는 내장프로그람의 기본현시장치여야 한다. 다른 GPU(실례로 Intel iGPU)가 기본현시장치이면 구동프로그람의 계산과
   Metal이 시작되지 않는다.
-- 다음의 경우에 기억기 클로크는 최고준위에 머물며 그로 하여 무부하시 전력이 늘어난다: 기동현시장치가 아닌 현시장치가
-  4K로 동작할 때, 기동현시장치의 방식이 600 MHz를 넘을 때(144 Hz의 4K), 그리고 수직공백이 600 us보다 짧은 방식일 때
-  (대부분의 높은 갱신률, 그리고 축소공백을 쓰는 많은 60 Hz 방식).
+- 다음의 경우에 기억기 클로크는 최고준위에 머물며 그로 하여 무부하시 전력이 늘어난다: 기동현시장치가 아닌 현시장치가 4K로 동작할 때, 기동현시장치의 방식이 600 MHz를 넘을 때(144 Hz의 4K), 그리고 수직공백이 600
+  us보다 짧은 방식일 때 (대부분의 높은 갱신률, 그리고 축소공백을 쓰는 많은 60 Hz 방식). 현시장치들이 잠자는 동안에는 풀린다.
 - Navi 44 카드들(RX 9060 XT, RX 9060)은 리용자들의 기계에서만 실행되였다. 그중 하나에서는 WindowServer가 현시장치들을
   설정하는 도중에 멈춘다(issue #42).
 - Sequoia 15.8.3의 RX 9070 GRE에서는 Weather.app이 열리자마자 종료한다(issue #108).
 - 가상기계에 직통련결한 경우(Proxmox, VFIO) macOS가 종료되였거나 재기동된 다음 가상기계가 다시 시작되면 카드가 호스트를
   멎게 할수 있다(issue #130).
+- 한 RX 9070 XT(Tahoe 26.7.5)에서는 Resizable BAR를 켜면 Metal이 시동되지 않고 끄면 4K 현시장치가 깜빡인다. 원인은 아직 모른다(issue #201).
 
 ## 사용허가
 
