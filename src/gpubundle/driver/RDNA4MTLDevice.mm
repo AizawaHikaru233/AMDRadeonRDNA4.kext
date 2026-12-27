@@ -10306,7 +10306,7 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 	__unsafe_unretained id<MTLBuffer> _bound[kMaxBufferIndex];   // (these and the textures kept by the command buffer: hold:)
 	__unsafe_unretained id<MTLTexture> _textures[kMaxTextures];
 	id<MTLSamplerState> _samplers[16];
-	NSMutableArray<RDNA4MTLTexture *> *_used;   // textures in argument buffers (useResource:usage:): kept and written back as bound ones
+	NSMutableOrderedSet<RDNA4MTLTexture *> *_used;   // textures in argument buffers (useResource:usage:): kept and written back as bound ones
 	uint32_t _groupLengths[16];
 	uint32_t _groupMask;
 	BOOL _tableDirty;
@@ -10340,11 +10340,14 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 
 	if (usage & MTLResourceUsageWrite)
 		[_commandBuffer mayWrite:r];
-	if (![(id)r isKindOfClass:[RDNA4MTLTexture class]] || ((RDNA4MTLTexture *)r).isDepth || [_used containsObject:(RDNA4MTLTexture *)r])
+	if (![(id)r isKindOfClass:[RDNA4MTLTexture class]] || ((RDNA4MTLTexture *)r).isDepth)
 		return;
 	if (!_used)
-		_used = [NSMutableArray array];
+		_used = [NSMutableOrderedSet orderedSet];
+	const NSUInteger had = _used.count;
 	[_used addObject:(RDNA4MTLTexture *)r];
+	if (_used.count == had)
+		return;
 	_tableDirty = YES;
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained[])r count:(NSUInteger)count usage:(MTLResourceUsage)usage
@@ -10425,7 +10428,8 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 		_commandBuffer = commandBuffer;
 		_dispatchType = type;
 		_tableDirty = YES;
-		_used = [commandBuffer residentSurfaces];   // (as if useResource: named them)
+		if (NSArray *surfaces = [commandBuffer residentSurfaces])   // (as if useResource: named them)
+			_used = [NSMutableOrderedSet orderedSetWithArray:surfaces];
 	}
 	return self;
 }
@@ -10806,8 +10810,9 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 					anyTexture = YES;
 				}
 			}
+			NSArray *const bound = [kernelTextures copy];   // (a bindless heap's thousands in _used are not looked for among themselves)
 			for (RDNA4MTLTexture *t in _used) {
-				if ([kernelTextures containsObject:t])
+				if ([bound containsObject:t])
 					continue;
 				[_commandBuffer hold:t];
 				[kernelTextures ?: (kernelTextures = [NSMutableArray array]) addObject:t];
