@@ -8,8 +8,8 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **A shader the driver has not seen before is ready up to five times sooner.** A game waits for it when something new comes on screen. The
   translator was started anew for each function, one after the other; now it stays for the next one (and leaves after ten seconds without
   any), and a pipeline's vertex and fragment functions are translated at the same time. RX 9070 XT, a small pipeline: 50 to 9 ms, one with
-  16 lights in a loop: 59 to 17, a kernel: 38 to 20. A translator that crashes still costs only its own function.
-  `RDNA4_TRANSLATOR_PIPE=0` in a program's environment: one for each function, as before. `test/translator-pipe.py`: the same bytes both
+  16 lights in a loop: 59 to 17, a kernel: 38 to 20, 64 pipelines asked for at once: 450 to 120-200. A translator that crashes still costs
+  only its own function. `RDNA4_TRANSLATOR_PIPE=0` in a program's environment: one for each function, as before. `test/translator-pipe.py`: the same bytes both
   ways for 151 functions; `test/pipeline-bench.m` measures.
 - **Drawing fills pixels at the card's full rate, up to four times what it was.** Private render targets lay in the card's memory row by row,
   which the hardware writes at a quarter of its speed; those of 64 KiB and more are now kept in tiles, with the card's binning on.

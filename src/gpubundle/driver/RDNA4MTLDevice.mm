@@ -6402,6 +6402,11 @@ static NSData *askTranslator(const char *tool, const std::string &request)
 	static const char *const pipes = getenv("RDNA4_TRANSLATOR_PIPE");   // (diagnostic: 0 starts one for each function, as before)
 	if (pipes && !atoi(pipes))
 		return nil;
+	// As many at once as there are processors, the others wait for one of those: an app that asks for 64 pipelines at a time (their
+	// completion handlers) had 128 started, which took longer
+	static const dispatch_semaphore_t slots = dispatch_semaphore_create((long)NSProcessInfo.processInfo.activeProcessorCount);
+	dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+	const std::shared_ptr<void> slot(nullptr, [](void *) { dispatch_semaphore_signal(slots); });
 	Translator t = { -1, -1 };
 	{
 		std::lock_guard<std::mutex> hold(gTranslatorsLock);

@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdlib.h>
+#include <libkern/OSAtomic.h>
 
 static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 static int cmp(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
@@ -83,6 +84,38 @@ int main(int argc, char **argv) { @autoreleasepool {
 		snprintf(what, sizeof what, "%s: its first draw", kind), say(what, draw, n);
 		snprintf(what, sizeof what, "%s: compute pipeline", kind), say(what, compute, n);
 		snprintf(what, sizeof what, "%s: render pipeline again", kind), say(what, again, n);
+	}
+	// A level loads: 64 large pipelines from all threads, and as many asked for with completion handlers from one
+	{
+		NSMutableArray<MTLRenderPipelineDescriptor *> *all = [NSMutableArray array];
+		for (int i = 0; i < 128; i++, salt += 7) {
+			id<MTLLibrary> l = [dev newLibraryWithSource:source(1, salt) options:nil error:&why];
+			MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+			d.vertexFunction = [l newFunctionWithName:@"v"], d.fragmentFunction = [l newFunctionWithName:@"f"];
+			d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+			[all addObject:d];
+		}
+		__block int32_t bad = 0;
+		double t = now();
+		dispatch_apply(64, DISPATCH_APPLY_AUTO, ^(size_t i) {
+			if (![dev newRenderPipelineStateWithDescriptor:all[i] error:nil])
+				OSAtomicIncrement32(&bad);
+		});
+		printf("64 pipelines from all threads      %7.1f ms\n", now() - t);
+		dispatch_group_t group = dispatch_group_create();
+		t = now();
+		for (int i = 64; i < 128; i++) {
+			dispatch_group_enter(group);
+			[dev newRenderPipelineStateWithDescriptor:all[i] completionHandler:^(id<MTLRenderPipelineState> p, NSError *error) {
+				if (!p || error)
+					OSAtomicIncrement32(&bad);
+				dispatch_group_leave(group);
+			}];
+		}
+		const double asked = now() - t;
+		dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+		printf("64 with completion handlers        %7.1f ms, the calls %.1f\n", now() - t, asked);
+		if (bad) { printf("%d without a pipeline\n", bad); return 1; }
 	}
 	return 0;
 } }
