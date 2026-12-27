@@ -1920,7 +1920,17 @@ static std::string legalize(Function &k) {
 			a->replaceAllUsesWith(b.CreateAddrSpaceCast(priv, a->getType()));
 			gone.push_back(a);
 		} else if (auto *l = dyn_cast<LifetimeIntrinsic>(&i)) {
-			gone.push_back(l);   // they must name an alloca directly; the ones moved above are cast
+			// They must name an alloca directly; the ones moved above are cast. Kept for arrays of more than 32 words, which stay in scratch
+			// (constantArrays): those never in use at the same time then share their place. (Blender's Cycles has a 768-byte stack in each
+			// of its ray queries, twelve once inlined.)
+			auto *cast = dyn_cast<AddrSpaceCastInst>(l->getArgOperand(0));
+			auto *array = cast ? dyn_cast<AllocaInst>(cast->getPointerOperand()) : nullptr;
+			if (array && array->isStaticAlloca() && array->getAllocatedType()->isArrayTy() &&
+			    k.getParent()->getDataLayout().getTypeAllocSize(array->getAllocatedType()) > 128) {
+				IRBuilder<> b(l);
+				l->getIntrinsicID() == Intrinsic::lifetime_start ? b.CreateLifetimeStart(array) : b.CreateLifetimeEnd(array);
+			}
+			gone.push_back(l);
 		}
 	for (Instruction *i : gone)
 		i->eraseFromParent();
