@@ -1,5 +1,5 @@
 // per-sample-probe: fragment functions that run once a sample or name samples: [[sample_id]], [[sample_perspective]] values and the position
-// then, [[sample_mask]] in and out (with a depth, with none), get_num_samples and get_sample_position, centroid values, and alpha to coverage; targets of
+// then, a [[sample_id]] that is named and not used, [[sample_mask]] in and out (with a depth, with none), get_num_samples and get_sample_position, centroid values, and alpha to coverage; targets of
 // 1, 2, 4 and (where the device has them) 8 samples. Each sample of the target, read by a shader, against what the function says, worked out here. Exit 1 when a case is
 // wrong; -v prints a pixel of each.
 //
@@ -36,6 +36,11 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
 "fragment float4 maskIn(P in [[stage_in]], uint m [[sample_mask]]) { return float4(m, 1, 1, 1); }\n"
 "fragment float4 maskInS(P in [[stage_in]], uint m [[sample_mask]], uint s [[sample_id]]) { return float4(m, s, 1, 1); }\n"
 "fragment float4 where_(P in [[stage_in]], uint s [[sample_id]]) { return float4(get_num_samples(), get_sample_position(s), 1); }\n"
+// (how many ran for the pixel before)
+"static float4 count(device atomic_uint *n, float4 at) { return float4(atomic_fetch_add_explicit(n + uint(at.y) * 64 + uint(at.x), 1, memory_order_relaxed), 1, 1, 1); }\n"
+"fragment float4 once(P in [[stage_in]], device atomic_uint *n [[buffer(0)]]) { return count(n, in.at); }\n"
+"fragment float4 named(P in [[stage_in]], uint s [[sample_id]], device atomic_uint *n [[buffer(0)]]) { return count(n, in.at); }\n"
+"fragment float4 dropped(P in [[stage_in]], uint s [[sample_id]], device atomic_uint *n [[buffer(0)]]) { (void)get_sample_position(s); return count(n, in.at); }\n"
 "fragment float4 alpha(P in [[stage_in]]) { return float4(1, 2, 3, in.mid.x / 64); }\n"
 "kernel void dump(texture2d_ms<float> t [[texture(0)]], device float4 *o [[buffer(0)]], uint2 at [[thread_position_in_grid]])\n"
 "{ for (uint s = 0; s < 8; s++) o[(at.y * 64 + at.x) * 8 + s] = t.read(at, min(s, t.get_num_samples() - 1)); }\n"
@@ -94,6 +99,7 @@ static Samples run(NSString *vertex, NSString *fragment, int samples, BOOL a2c, 
 			[r setRenderPipelineState:p];
 			[r setDepthStencilState:[dev newDepthStencilStateWithDescriptor:dd]];
 			[r setFragmentTexture:read atIndex:0];
+			[r setFragmentBuffer:[dev newBufferWithLength:W * H * 4 options:MTLResourceStorageModeShared] offset:0 atIndex:0];
 			[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 		}
 		[r endEncoding];
@@ -198,6 +204,18 @@ int main(int argc, char **argv)
 					return near4(c, .5f, k, .5f, 1); });
 			verdict("get_sample_position", N, run(@"vp", @"where_", N, NO, YES, nil, nil), ^BOOL(int x, int y, int k, const float *c, float z) {
 				return near4(c, N, at[k][0], at[k][1], 1); });
+			verdict("no sample named", N, run(@"vp", @"once", N, NO, YES, nil, nil), ^BOOL(int x, int y, int k, const float *c, float z) {
+				// Once, but for the pixels on the target's diagonal: a card that clips the triangle to the target draws the rectangle left as two
+				const BOOL diagonal = x * H < (y + 1) * W && (x + 1) * H > y * W;
+				return c[0] == 0 || (diagonal && c[0] == 1); });
+			for (int f = 0; f < 2; f++) {
+				__block Samples n = run(@"vp", f ? @"dropped" : @"named", N, NO, YES, nil, nil);
+				verdict(f ? "sample_id for a value not used" : "sample_id not used", N, n, ^BOOL(int x, int y, int k, const float *c, float z) {
+					for (int j = 0; j < k; j++)   // (each sample's run counts, in any order)
+						if (n.c[8 * (y * W + x) + j][0] == c[0])
+							return NO;
+					return c[0] >= 0 && c[0] < N; });
+			}
 			BOOL (^masked)(int, int, int, const float *, float) = ^BOOL(int x, int y, int k, const float *c, float z) {
 				return ((x + 3 * y) & 255) >> k & 1 ? near4(c, 1, 2, 3, 4) && z == .5f : near4(c, -1, -1, -1, -1) && z == 1; };
 			verdict("sample_mask out", N, run(@"vp", @"maskOut", N, NO, YES, nil, nil), masked);

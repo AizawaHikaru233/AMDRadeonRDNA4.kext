@@ -153,6 +153,28 @@ lod bound "ptr addrspace(1) %t" '!"air.texture", !"air.location_index", i32 0, i
 lod argument "ptr addrspace(2) %a" '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"A", !"air.arg_name", !"a"' \
 	'%t = load ptr addrspace(1), ptr addrspace(2) %a, align 8' 0
 
+# A fragment function with a [[sample_id]] it does not use translates, and runs once a sample (the record "PSFL", bit 2); without one: once a pixel
+samples() {   # name, the argument, its metadata, its node, bit 2 of PSFL
+	cat > "$T/$1.ll" <<LL
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+define <4 x float> @k($2) {
+  ret <4 x float> <float 1.0, float 0.0, float 0.0, float 1.0>
+}
+!air.fragment = !{!0}
+!0 = !{ptr @k, !1, !3}
+!1 = !{!2}
+!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!3 = !{$4}
+$3
+LL
+	RDNA4_DRAW_SCRATCH=1 check "$1" ok
+	said=$(perl -e 'undef $/; $_ = <>; my $at = index($_, "PSFL"); print $at < 0 ? "none" : unpack("V", substr($_, $at + 4, 4)) >> 2 & 1' "$T/$1.out" 2> /dev/null)
+	[ "$said" = "$5" ] || { echo "translator-test: FAIL: $1: once a sample: $said, $5 expected"; fail=1; }
+}
+samples idUnused "i32 %s" '!4 = !{i32 0, !"air.sample_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"s", !"air.arg_unused"}' '!4' 1
+samples noId "" "" "" 0
+
 printf 'no bitcode' > "$T/garbage.ll"
 check garbage refused .
 

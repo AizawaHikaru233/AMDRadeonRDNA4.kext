@@ -5392,7 +5392,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none)
 	const char *const alphaEnv = vertex ? nullptr : getenv("RDNA4_AIR2AMDGPU_ALPHA");
 	const bool alphaToOne = alphaEnv && strchr(alphaEnv, 'o'), alphaInZ = alphaEnv && strchr(alphaEnv, 'z');
-	bool perSample = false;      // fragment: [[sample_id]] or a value at the sample: run once a sample (record "PSFL")
+	bool perSample = false;      // fragment: [[sample_id]], used or not, or a value at the sample: run once a sample (record "PSFL")
 	uint32_t texturesRead = 0;   // bit n: texture n is an argument the shader uses (the blob's "TXRD" record)
 	bool ordered = false;   // it has raster order groups: overlapping fragments take turns (the wait before callAir below)
 	auto fnv = [](const std::string &name) {
@@ -5474,8 +5474,9 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			from[index] = 3;
 		else if (!vertex && kind == "air.front_facing" && !unused)
 			from[index] = 5;   // FRONT_FACE: > 0 for a front-facing primitive (Mesa's ac_nir_lower_intrinsics_to_args)
-		else if (!vertex && kind == "air.sample_id" && !unused) {   // (vkQuake's transparency resolve)
-			from[index] = 6;
+		else if (!vertex && kind == "air.sample_id") {   // (vkQuake's transparency resolve)
+			// An unused one asks for a run a sample all the same: so do MoltenVK's shaders for Vulkan's sampleShadingEnable
+			from[index] = unused ? -1 : 6;
 			perSample = samples;
 		} else if (!vertex && kind == "air.sample_mask_in" && !unused && samples)
 			from[index] = 8;   // SAMPLE_COVERAGE: the pixel's samples the primitive covers, all of them also when run for each (as Apple's GPUs)
