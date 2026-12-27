@@ -5,6 +5,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.5.11 (on `next`, no number yet)
 
+- **5120x1440 monitors get their native size at 60 Hz (not yet run on one).** The rule for request timings goes to 5120 pixels across, and the
+  surface for modes larger than the console is made for a 3840x2160 console too, as wide as the monitor's widest mode. DisplayPort, the
+  only display at boot. `checkrule.py`: 0 of 66,000 values differ from Linux's in 3,000 random timings, 5120-wide ones among them; the
+  host tests have the monitor's EDID (issue 193).
 - **Drawing fills pixels at the card's full rate, up to four times what it was.** Private render targets lay in the card's memory row by row,
   which the hardware writes at a quarter of its speed; those of 64 KiB and more are now kept in tiles, with the card's binning on.
   RX 9070 XT, 4096x4096, in billions of pixels a second: RGBA8 99 to 399, blended with an alpha equation of its own 49 to 209, RGBA16Float

@@ -14,7 +14,7 @@ build = os.environ.get('PIPEGEN_BUILD') or os.path.join(os.environ.get('TMPDIR',
 count, seed = (int(a) for a in (sys.argv[1:] + ['2000', '1'][len(sys.argv) - 1:]))
 sizes = [(640, 480), (800, 600), (1024, 768), (1152, 864), (1280, 720), (1280, 800), (1280, 1024), (1366, 768), (1440, 900), (1600, 900),
          (1600, 1200), (1680, 1050), (1920, 1080), (1920, 1200), (1920, 1440), (2048, 1152), (2560, 1080), (2560, 1440), (2560, 1600),
-         (2880, 1620), (2880, 1800), (3200, 1800), (3440, 1440), (3840, 1080), (3840, 1600), (3840, 2160)]
+         (2880, 1620), (2880, 1800), (3200, 1800), (3440, 1440), (3840, 1080), (3840, 1600), (3840, 2160), (5120, 1440), (5120, 2160)]
 rng, modes = random.Random(seed), []
 while len(modes) < count:
     w, h = rng.choice(sizes)
@@ -28,7 +28,7 @@ while len(modes) < count:
 
 
 def linux(mode):   # {(seg, dword): value} once the mode is lit, or None where DML refuses it
-    r = subprocess.run([build + '/pipegen', 'dplink', 'a', '0', '0', 'on', '3840', '2160', '0', '0', '0', '1', *map(str, mode)],
+    r = subprocess.run([build + '/pipegen', 'dplink', 'a', '0', '0', 'on', '5120' if mode[0] > 3840 else '3840', '2160', '0', '0', '0', '1', *map(str, mode)],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if r.returncode:
         assert 'mode not supported' in r.stderr, r.stderr
@@ -63,8 +63,11 @@ int main() {
 '''
 with tempfile.TemporaryDirectory() as d:
     open(d + '/m.cpp', 'w').write(DRIVER)
-    src = [f'{repo}/src/{n}.cpp' for n in ('pipe2', 'pipe', 'modes', 'edid', 'otgtiming', 'modeset', 'dptrain', 'dpphy', 'dsc', 'hpo', 'drr', 'audio')]
-    subprocess.run(['c++', '-std=c++17', '-w', '-O1', f'-I{repo}/src', f'-I{repo}/include', d + '/m.cpp', *src, '-o', d + '/m'], check=True)
+    names = ('pipe2', 'pipe', 'modes', 'edid', 'otgtiming', 'modeset', 'dptrain', 'dpphy', 'dsc', 'hpo', 'drr', 'audio')
+    kext = [os.path.join(at, f) for at, _, files in os.walk(repo + '/src/kext') for f in files]
+    src = [f for f in kext if os.path.basename(f)[:-4] in names and f.endswith('.cpp')]
+    include = ['-I' + at for at, _, _ in os.walk(repo + '/src/kext')]   # (as the Makefile's KEXT_INC)
+    subprocess.run(['c++', '-std=c++17', '-w', '-O1', *include, d + '/m.cpp', *src, '-o', d + '/m'], check=True)
     ours = subprocess.run([d + '/m'], input='\n'.join(' '.join(map(str, m)) for m in modes), capture_output=True, text=True, check=True).stdout.splitlines()
 with ThreadPoolExecutor() as pool:
     theirs = list(pool.map(linux, modes))

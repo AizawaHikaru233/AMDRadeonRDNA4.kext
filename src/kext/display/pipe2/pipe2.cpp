@@ -377,7 +377,7 @@ bool ruled(const Edid::DetailedTiming &t) {
 	const Config &c = cur->config;
 
 	return c.pipe == 0 && c.hpd == 1 && c.dp && isUhd(c) && !c.y420 && cur->nregs && !t.interlaced && t.hActive >= 640 &&
-	       t.hActive <= kUhdWidth && t.vActive >= 480 && t.vActive <= 2160 && t.hBlank >= 40 && t.vBlank >= 10 && t.vSyncOffset &&
+	       t.hActive <= kWideWidth && t.vActive >= 480 && t.vActive <= 2160 && t.hBlank >= 40 && t.vBlank >= 10 && t.vSyncOffset &&
 	       t.vBlank > t.vSyncOffset + t.vSyncWidth && t.pixelClockKHz >= 25000 && t.pixelClockKHz <= 1080000;
 }
 
@@ -434,10 +434,12 @@ uint32_t ruleValue(const Edid::DetailedTiming &t, uint32_t dword, uint32_t lit) 
 		return static_cast<uint32_t>(((pixels(97, dpp) + pixels(125, disp) + (1ull << 31)) >> 32) * kRefKHz / clk);
 	case 0x0654:   // HUBPREQ0_REF_FREQ_TO_PIX_FREQ
 		return static_cast<uint32_t>((kRefKHz << 19) / clk);
-	case 0x0652:   // HUBPREQ0_PER_LINE_DELIVERY, _PRE: whole 64-pixel requests and one more, on the 3840-pixel surface
+	case 0x0652:   // HUBPREQ0_PER_LINE_DELIVERY, _PRE: whole 64-pixel requests and one more, on a surface of 3840 or, for a wider mode, 5120 pixels
 	case 0x0651: {
 		const uint64_t swath = (t.hActive - 1u) / 64 * 64 + 128;
-		return static_cast<uint32_t>((swath < kUhdWidth ? swath : kUhdWidth) * kRefKHz / clk);
+		// ponytail: a 3840-wide mode on the 5120 surface gets 1.7 % less than Linux's value; the rule needs the surface's width if that shows
+		const uint64_t surface = t.hActive > kUhdWidth ? kWideWidth : kUhdWidth;
+		return static_cast<uint32_t>((swath < surface ? swath : surface) * kRefKHz / clk);
 	}
 	case 0x0621:   // HUBPREQ0_DCN_TTU_QOS_WM: four lines
 		return static_cast<uint32_t>(4 * ht * kRefKHz / clk) << 16;

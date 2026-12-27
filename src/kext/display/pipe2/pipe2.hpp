@@ -83,6 +83,7 @@ void useDsc(int variant = 1);   // rdna4-dscboot: 1 4K144 DSC, 2 4K60 DSC forced
 // Whether a table lights its pipe at 3840x2160; whether the connector on that
 // HPD pin has one.
 constexpr uint16_t kUhdWidth = 3840;
+constexpr uint16_t kWideWidth = 5120;   // the widest mode of one pipe: a 5120x1440 monitor (issue 193), on a surface as wide
 bool isUhd(const Config &c);
 bool hasUhdTable(uint8_t hpd);
 // Whether the connector on that HPD pin is a DisplayPort one (it has a
