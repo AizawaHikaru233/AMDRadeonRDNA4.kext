@@ -327,12 +327,32 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
 
 // Metal's unpack_<unorm|snorm><4x8|2x16|10a2>_to_float, unpack_unorm565_to_float and unpack_unorm4x8_srgb_to_float (an integer into float2
 // to float4, or half) and pack_float_to_<...> (back, rounded to nearest, a NaN as 0); null for the others. The first component is in the
-// lowest bits, the 565's too (as Apple's compiler for its AMD cards has it).
+// lowest bits, the 565's too (as Apple's compiler for its AMD cards has it). And reads of rg11b10f<T> and rgb9e5<T>, floats for all that AIR
+// calls them unorm: 11, 11 and 10 bits as a half's without its sign and lowest bits; three 9-bit integers times 2^(the top 5 bits - 24).
 static Value *packOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 	const bool unpack = op.consume_front("unpack.");
 
 	if (!unpack && !op.consume_front("pack."))
 		return nullptr;
+	if (unpack && (op == "unorm.rg11b10f" || op == "unorm.rgb9e5")) {
+		Value *bits = c->getArgOperand(0), *r = PoisonValue::get(c->getType());
+		auto *vt = dyn_cast<FixedVectorType>(c->getType());
+		if (!vt || vt->getNumElements() != 3 || !bits->getType()->isIntegerTy(32))
+			return nullptr;
+		const bool shared = op.ends_with("e5");
+		Value *scale = b.CreateBitCast(b.CreateShl(b.CreateAdd(b.CreateLShr(bits, 27), b.getInt32(127 - 24)), 23), b.getFloatTy());
+		for (unsigned k = 0; k < 3; k++) {
+			Value *v;
+			if (shared) {
+				v = b.CreateFMul(b.CreateUIToFP(b.CreateAnd(b.CreateLShr(bits, 9 * k), 0x1ff), b.getFloatTy()), scale);
+			} else {
+				Value *half = k < 2 ? b.CreateShl(b.CreateAnd(b.CreateLShr(bits, 11 * k), 0x7ff), 4) : b.CreateShl(b.CreateLShr(bits, 22), 5);
+				v = b.CreateBitCast(b.CreateTrunc(half, b.getInt16Ty()), b.getHalfTy());
+			}
+			r = b.CreateInsertElement(r, b.CreateFPCast(v, vt->getElementType()), k);
+		}
+		return r;
+	}
 
 	const bool srgb = op.consume_back(".srgb"), snorm = op.consume_front("snorm");
 
@@ -1452,15 +1472,20 @@ static Type *globalType(Type *t, std::map<Type *, Type *> &done) {
 	return r;
 }
 
-// Whether nothing does anything with the global at `v` but read it, directly or at an offset.
-static bool onlyLoaded(const Value &v) {
-	return all_of(v.users(), [](const User *u) { return isa<LoadInst>(u) || (isa<GEPOperator>(u) && onlyLoaded(*u)); });
+// Whether nothing writes to the global at `v`, as far as its address is followed: a load, a comparison, a place to keep the address in are fine.
+static bool neverWritten(const Value &v, SmallPtrSetImpl<const Value *> &seen) {
+	return all_of(v.users(), [&](const User *u) {
+		if (isa<GEPOperator>(u) || isa<SelectInst>(u) || isa<PHINode>(u))
+			return !seen.insert(u).second || neverWritten(*u, seen);
+		const auto *s = dyn_cast<StoreInst>(u);
+		return isa<LoadInst>(u) || isa<ICmpInst>(u) || isa<InsertValueInst>(u) || isa<ConstantAggregate>(u) || (s && s->getPointerOperand() != &v);
+	});
 }
 
 // Constant tables (an initialized global in AIR's constant address space: kitty's quad corners through AppleMetalOpenGLRenderer,
 // 2026-11-12): each load from one becomes the value, chosen by the index with selects when one index is not constant. A graphics
-// shader's code is copied out of its object without data or relocations, so a table cannot stay in memory. Up to 64 entries; any other
-// use stays (true) and is refused below.
+// shader's code is copied out of its object without data or relocations, so a table cannot stay in memory. Up to 64 entries, in a shader
+// also by several such indices (SPIRV-Cross's arrays of arrays); any other use stays (true) and is refused below.
 static bool lowerTables(Function &k) {
 	const DataLayout &dl = k.getParent()->getDataLayout();
 	SmallVector<GlobalVariable *, 4> tables;
@@ -1469,7 +1494,8 @@ static bool lowerTables(Function &k) {
 		if (g.getAddressSpace() == 2 && g.hasInitializer()) {
 			// one the compiler did not mark constant is one all the same when this module alone sees it and only loads it: Metal's
 			// __metal_implicit_attr_int_expr, an attribute's value from function constants (MPS's depthwise convolution, Geekbench)
-			if (!g.isConstant() && g.hasLocalLinkage() && !g.isExternallyInitialized() && onlyLoaded(g))
+			SmallPtrSet<const Value *, 8> seen;
+			if (!g.isConstant() && g.hasLocalLinkage() && !g.isExternallyInitialized() && neverWritten(g, seen))
 				g.setConstant(true);
 			if (g.isConstant())
 				tables.push_back(&g);
@@ -1487,68 +1513,77 @@ static bool lowerTables(Function &k) {
 			if ((gep ? gep->getFunction() : direct ? direct->getFunction() : nullptr) != &k)
 				continue;
 
-			// the dynamic index, if any: one at most
-			int dynamicAt = -1;
+			// the dynamic indices, if any: one at most in a kernel
+			SmallVector<unsigned, 2> dynamicAt;
 			bool ok = true;
 
 			if (gep)
-				for (unsigned i = 1; i < gep->getNumOperands() && ok; i++)
-					if (!isa<ConstantInt>(gep->getOperand(i))) {
-						ok = dynamicAt < 0;
-						dynamicAt = static_cast<int>(i);
-					}
+				for (unsigned i = 1; i < gep->getNumOperands(); i++)
+					if (!isa<ConstantInt>(gep->getOperand(i)))
+						dynamicAt.push_back(i);
+			ok = dynamicAt.size() < 2 || k.getCallingConv() != CallingConv::AMDGPU_KERNEL;
 
 			const SmallVector<User *, 8> loads(gep ? SmallVector<User *, 8>(gep->users()) : SmallVector<User *, 8>{direct});
 
 			for (User *lu : loads)
 				ok = ok && isa<LoadInst>(lu) && cast<LoadInst>(lu)->getPointerOperand() == (gep ? static_cast<Value *>(gep) : g);
 
-			// the elements the dynamic index chooses among: the array it indexes
-			uint64_t n = 1;
+			// the elements a dynamic index chooses among: the array it indexes
+			SmallVector<uint64_t, 2> counts;
+			uint64_t all = 1;
 
-			if (ok && dynamicAt == 1) {
-				// the index steps over the pointer itself (what the function pipeline of S8 leaves: getelementptr [4 x i8], @table, i): the
-				// entries are the table's size over the step. (Taken as an index into the step's own array it chose among 4 of 16 entries:
-				// iq4_nl, mxfp4, iq4_xs, nvfp4 wrong under S8.)
-				const uint64_t step = dl.getTypeAllocSize(gep->getSourceElementType()), whole = dl.getTypeAllocSize(g->getValueType());
+			for (unsigned at : dynamicAt) {
+				uint64_t n = 0;
+				if (at == 1) {
+					// the index steps over the pointer itself (what the function pipeline of S8 leaves: getelementptr [4 x i8], @table, i): the
+					// entries are the table's size over the step. (Taken as an index into the step's own array it chose among 4 of 16 entries:
+					// iq4_nl, mxfp4, iq4_xs, nvfp4 wrong under S8.)
+					const uint64_t step = dl.getTypeAllocSize(gep->getSourceElementType()), whole = dl.getTypeAllocSize(g->getValueType());
 
-				n = step && whole % step == 0 ? whole / step : 0;
-				ok = n && n <= 64;
-			} else if (ok && dynamicAt > 1) {
-				SmallVector<Value *, 4> head(gep->idx_begin(), gep->idx_begin() + (dynamicAt - 1));
-				auto *at = dyn_cast<ArrayType>(GetElementPtrInst::getIndexedType(gep->getSourceElementType(), head));
+					n = step && whole % step == 0 ? whole / step : 0;
+					ok &= n && n <= 64;
+				} else {
+					SmallVector<Value *, 4> head(gep->idx_begin(), gep->idx_begin() + (at - 1));
+					auto *array = dyn_cast<ArrayType>(GetElementPtrInst::getIndexedType(gep->getSourceElementType(), head));
 
-				n = at ? at->getNumElements() : 0;
-				ok = n && n <= 256;
+					n = array ? array->getNumElements() : 0;
+					ok &= n && n <= 256;
+				}
+				counts.push_back(n);
+				all *= n;
 			}
-			if (!ok)
+			if (!ok || (counts.size() > 1 && all > 64))
 				continue;
 
 			for (User *lu : loads) {
 				auto *l = cast<LoadInst>(lu);
-				auto element = [&](uint64_t i) -> Constant * {
+				IRBuilder<> b(l);
+				SmallVector<uint64_t, 2> chosen(counts.size());
+				std::function<Value *(unsigned)> entry = [&](unsigned d) -> Value * {   // the one at chosen[0 .. d - 1] and the indices after
+					if (d < counts.size()) {
+						Value *index = gep->getOperand(dynamicAt[d]), *v = nullptr;
+						for (uint64_t i = counts[d]; i-- > 0;) {
+							chosen[d] = i;
+							Value *e = entry(d + 1);
+							if (!e)
+								return nullptr;
+							v = v ? b.CreateSelect(b.CreateICmpEQ(index, ConstantInt::get(index->getType(), i)), e, v) : e;
+						}
+						return v;
+					}
 					if (!gep)
 						return ConstantFoldLoadFromConstPtr(g, l->getType(), dl);
 
 					SmallVector<Constant *, 4> idx;
 
-					for (unsigned o = 1; o < gep->getNumOperands(); o++)
-						idx.push_back(static_cast<int>(o) == dynamicAt ? ConstantInt::get(gep->getOperand(o)->getType(), i)
-						                                               : cast<Constant>(gep->getOperand(o)));
+					for (Use &o : gep->indices())
+						idx.push_back(dyn_cast<Constant>(o.get()));
+					for (unsigned k = 0; k < counts.size(); k++)
+						idx[dynamicAt[k] - 1] = ConstantInt::get(gep->getOperand(dynamicAt[k])->getType(), chosen[k]);
 					return ConstantFoldLoadFromConstPtr(ConstantExpr::getGetElementPtr(gep->getSourceElementType(), g, idx), l->getType(), dl);
 				};
-				Value *v = element(dynamicAt > 0 ? n - 1 : 0);
+				Value *v = entry(0);
 
-				if (dynamicAt > 0 && v) {
-					IRBuilder<> b(l);
-					Value *index = gep->getOperand(static_cast<unsigned>(dynamicAt));
-
-					for (uint64_t i = n - 1; i-- > 0 && v;) {
-						Constant *e = element(i);
-
-						v = e ? b.CreateSelect(b.CreateICmpEQ(index, ConstantInt::get(index->getType(), i)), e, v) : nullptr;
-					}
-				}
 				if (!v)
 					continue;
 				l->replaceAllUsesWith(v);
@@ -1605,6 +1640,47 @@ static void unrollLoops(Function &k) {
 	unroll.addPass(LoopUnrollPass(LoopUnrollOptions(3).setPartial(false).setRuntime(false).setPeeling(false)));
 	unroll.addPass(InstCombinePass());
 	unroll.run(k, fam);
+}
+
+// Loads of a shader through a select between a constant table and other memory, which may not be there when the table is chosen (RealityKit:
+// a setting's default where the address of the settings is null), as a load on each side of a branch: the table's is lowerTables()' then.
+static void loadsThroughSelects(Function &k) {
+	SmallVector<LoadInst *, 16> loads;
+	for (Instruction &i : instructions(k))
+		if (auto *l = dyn_cast<LoadInst>(&i); l && l->isSimple())
+			loads.push_back(l);
+	while (!loads.empty()) {
+		LoadInst *l = loads.pop_back_val();
+		auto *gep = dyn_cast<GetElementPtrInst>(l->getPointerOperand());
+		auto *s = dyn_cast<SelectInst>(gep ? gep->getPointerOperand() : l->getPointerOperand());
+		if (!s || s->getCondition()->getType()->isVectorTy() || none_of(s->operands(), [](const Use &u) { return isa<GlobalVariable>(getUnderlyingObject(u.get())); }))
+			continue;
+		Instruction *ends[2];
+		IRBuilder<> b(l);
+		SplitBlockAndInsertIfThenElse(b.CreateFreeze(s->getCondition()), l, &ends[0], &ends[1]);
+		b.SetInsertPoint(l);
+		PHINode *both = b.CreatePHI(l->getType(), 2);
+		for (unsigned side = 0; side < 2; side++) {
+			Value *from = s->getOperand(1 + side);
+			if (gep) {
+				Instruction *at = gep->clone();
+				at->setOperand(0, from);
+				at->insertBefore(ends[side]->getIterator());
+				from = at;
+			}
+			auto *one = cast<LoadInst>(l->clone());
+			one->setOperand(0, from);
+			one->insertBefore(ends[side]->getIterator());
+			both->addIncoming(one, ends[side]->getParent());
+			loads.push_back(one);
+		}
+		l->replaceAllUsesWith(both);
+		l->eraseFromParent();
+		if (gep && gep->use_empty())
+			gep->eraseFromParent();
+		if (s->use_empty())
+			s->eraseFromParent();
+	}
 }
 
 // An intersector's or a query's settings as rtlib.c takes them (RtHow in rtquery.h), from the call's nine words before its last one or two
@@ -1842,31 +1918,48 @@ static std::string legalize(Function &k) {
 	SmallVector<Instruction *, 32> gone;
 	// Constexpr samplers first: their state global (AIR's constant address space) becomes the S# constant of the call. Every sampling call's,
 	// depth ones too (MetalGraphicsPlayground's shadow lookups: air.sample_depth_2d refused as "a constant table", 2026-11-24).
-	std::map<CallInst *, Constant *> constSampler;
+	std::map<CallInst *, Value *> constSampler;
+	std::function<Value *(Value *, IRBuilder<> &)> literalSampler = [&](Value *v, IRBuilder<> &b) -> Value * {
+		if (auto *g = dyn_cast<GlobalVariable>(v->stripPointerCasts()); g && g->hasInitializer()) {
+			// The state word: an i64, or the first of an array of them (both seen from the Metal compiler).
+			auto *a = dyn_cast<ConstantDataArray>(g->getInitializer());
+			auto *one = dyn_cast<ConstantInt>(g->getInitializer());
+			if ((a && a->getNumElements() >= 1 && a->getElementType()->isIntegerTy(64)) || (one && one->getBitWidth() == 64))
+				return airSampler(ctx, a ? a->getElementAsInteger(0) : one->getZExtValue());
+		} else if (auto *e = dyn_cast<ConstantExpr>(v); e && e->getOpcode() == Instruction::IntToPtr) {
+			// older AIR's literal sampler (Cubase's blits): the state word itself as the pointer, bit 63 set
+			if (auto *word = dyn_cast<ConstantInt>(e->getOperand(0)); word && word->getBitWidth() == 64)
+				return airSampler(ctx, word->getZExtValue());
+		} else if (auto *s = dyn_cast<SelectInst>(v)) {   // one of two (linear or nearest: RealityKit's crop)
+			Value *one = literalSampler(s->getTrueValue(), b), *other = one ? literalSampler(s->getFalseValue(), b) : nullptr;
+			return other ? b.CreateSelect(s->getCondition(), one, other) : nullptr;
+		}
+		return nullptr;
+	};
+	SmallVector<WeakTrackingVH, 8> unused;   // the selects between samplers
 	for (Instruction &i : instructions(k))
 		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->arg_size() > 1 &&
 		                                        (c->getCalledFunction()->getName().starts_with("air.sample_") ||
 		                                         c->getCalledFunction()->getName().starts_with("air.calculate_") ||
-		                                         c->getCalledFunction()->getName().starts_with("air.gather_")))
-			if (auto *g = dyn_cast<GlobalVariable>(c->getArgOperand(1)->stripPointerCasts()); g && g->hasInitializer()) {
-				// The state word: an i64, or the first of an array of them (both seen from the Metal compiler).
-				auto *a = dyn_cast<ConstantDataArray>(g->getInitializer());
-				auto *one = dyn_cast<ConstantInt>(g->getInitializer());
-				if ((a && a->getNumElements() >= 1 && a->getElementType()->isIntegerTy(64)) || (one && one->getBitWidth() == 64)) {
-					constSampler[c] = airSampler(ctx, a ? a->getElementAsInteger(0) : one->getZExtValue());
-					c->setArgOperand(1, ConstantPointerNull::get(cast<PointerType>(c->getArgOperand(1)->getType())));
-				}
-			} else if (auto *e = dyn_cast<ConstantExpr>(c->getArgOperand(1)); e && e->getOpcode() == Instruction::IntToPtr) {
-				// older AIR's literal sampler (Cubase's blits): the state word itself as the pointer, bit 63 set
-				if (auto *word = dyn_cast<ConstantInt>(e->getOperand(0)); word && word->getBitWidth() == 64) {
-					constSampler[c] = airSampler(ctx, word->getZExtValue());
-					c->setArgOperand(1, ConstantPointerNull::get(cast<PointerType>(c->getArgOperand(1)->getType())));
-				}
+		                                         c->getCalledFunction()->getName().starts_with("air.gather_"))) {
+			IRBuilder<> b(c);
+			if (Value *literal = literalSampler(c->getArgOperand(1), b)) {
+				unused.push_back(c->getArgOperand(1));
+				constSampler[c] = literal;
+				c->setArgOperand(1, ConstantPointerNull::get(cast<PointerType>(c->getArgOperand(1)->getType())));
 			}
+		}
+	RecursivelyDeleteTriviallyDeadInstructionsPermissive(unused);
 	if (lowerTables(k)) {   // after the samplers: theirs are constant globals too
 		unrollLoops(k);
-		if (lowerTables(k) && k.getCallingConv() == CallingConv::AMDGPU_KERNEL)
-			tablesInMemory(k);
+		if (lowerTables(k)) {
+			if (k.getCallingConv() == CallingConv::AMDGPU_KERNEL) {
+				tablesInMemory(k);
+			} else {
+				loadsThroughSelects(k);
+				lowerTables(k);
+			}
+		}
 	}
 	std::map<Type *, Type *> globalTypes;
 	for (Instruction &i : instructions(k)) {
@@ -1973,8 +2066,13 @@ static std::string legalize(Function &k) {
 		const auto [op, type] = name.rsplit('.');   // e.g. "min.s" and "i32", "sqrt" and "f32", "wg" and "barrier"
 		// no intersection functions: rtlib.c's traversal takes none. A null texture: what MPS's depthwise convolution fills the slots of
 		// a texture array it does not use with.
+		// A null event: every event is one, as what makes others (simdgroup_async_copy) is refused, and waiting for them is nothing.
+		if (name == "wait_simdgroup_events") {
+			gone.push_back(c);
+			continue;
+		}
 		if (name == "get_null_intersection_function_table" || name.starts_with("get_null_texture") || name == "get_null_instance_acceleration_structure" ||
-		    name == "get_null_primitive_acceleration_structure") {
+		    name == "get_null_primitive_acceleration_structure" || name == "get_null_simdgroup_event") {
 			c->replaceAllUsesWith(ConstantPointerNull::get(cast<PointerType>(c->getType())));
 			gone.push_back(c);
 			continue;
@@ -2128,8 +2226,10 @@ static std::string legalize(Function &k) {
 			                 },
 			                 wrapTexel, r);
 		};
-		auto refused = [&]() {   // a write to another level; a sample's minimum LOD, run-time offset, or any offset into an array
+		auto refused = [&]() {   // a write to another level; a sample's minimum LOD, run-time offset, or any offset into an array; a gather's
 			const unsigned n = c->arg_size();
+			if (tex.starts_with("gather_") && !tex.contains("_cube"))   // (.., i1, offset, [component], access)
+				return n > 4 && !isa<Constant>(c->getArgOperand(n - (tex.contains("texture_") ? 3 : 2)));
 			if (tex.starts_with("write_texture_"))   // (.., value, level, access)
 				return n > 2 && !tex.contains("_buffer_") && !match(c->getArgOperand(n - 2), m_Zero());
 			if (!tex.starts_with("sample_") || tex.starts_with("sample_texture_2d.") || n < 7)
@@ -5294,7 +5394,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		                                                                  PointerType::get(ctx, 4)), Align(8));
 		// the element: per vertex, per instance (step rate 0: always the first), or constant
 		// The rate counts from the base instance: base + (instance - base) / rate.
-		Value *first = f->getArg(kBaseInstance);
+		Value *first = point ? static_cast<Value *>(b.getInt32(0)) : f->getArg(kBaseInstance);   // (a control point's is read in a function of its own)
 		Value *steps = b.CreateUDiv(b.CreateSub(instance, first), b.CreateSelect(b.CreateICmpEQ(rate, b.getInt32(0)), b.getInt32(1), rate));
 		Value *perInstance = b.CreateSelect(b.CreateICmpEQ(rate, b.getInt32(0)), b.getInt32(0), b.CreateAdd(first, steps));
 		Value *element = b.CreateSelect(b.CreateICmpEQ(step, b.getInt32(1)), vid, b.CreateSelect(b.CreateICmpEQ(step, b.getInt32(2)), perInstance,
