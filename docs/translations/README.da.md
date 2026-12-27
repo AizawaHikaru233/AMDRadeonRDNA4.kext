@@ -199,8 +199,8 @@ TFLOPS i FP16. Se *Compute-runtime* nedenfor.
 
 **Eksperimentelt, siden 0.5.10.** Apples [MLX](https://github.com/ml-explore/mlx), bygget til x86_64 med Metal-backenden slået til
 (én linje i dens `CMakeLists.txt`), kører på driverens Metal-enhed. Alle 72 operationer, som `test/mlx-ops.cpp` kontrollerer,
-giver de rigtige resultater, og tilfældige tal (`mx.random`) virker. En matrixmultiplikation på 4096x4096 kører med omkring 15
-TFLOPS i FP32 og, på kortets matrixenheder, med 63 TFLOPS i FP16.
+giver de rigtige resultater, og tilfældige tal (`mx.random`) virker. En matrixmultiplikation på 4096x4096 kører med omkring 28
+TFLOPS i FP32 og, på kortets matrixenheder, med 124 TFLOPS i FP16.
 
 Disse resultater gælder 0.6.0. I 0.5.11 kører FP32-multiplikationen med omkring 0.6 TFLOPS, og gentages den, kan kortet hænge.
 BF16 bruger også matrixenhederne, og kvantiserede matrixmultiplikationer er blandt de kontrollerede operationer. Indtil nu er kun
@@ -610,15 +610,15 @@ i fire af de seks stråletest.
 
 | MLX: Matrixprodukt | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 Kortet kørte MLX 0.34.0. M5 kørte MLX 0.32.1, som Homebrew bygger det, uden kernerne til M5's neurale acceleratorer; et build, der
-har dem, er ikke målt. Når en eller begge matricer er transponeret, kører FP32 med 7 til 18 TFLOPS på kortet.
+har dem, er ikke målt. Når en eller begge matricer er transponeret, kører FP32 med 14 til 31 TFLOPS på kortet.
 
 Programmerne er `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
 

@@ -202,7 +202,7 @@ unidades de matriz (WMMA) a 99 TFLOPS em FP16. Veja *Runtime de computação* ab
 **Experimental, desde a 0.5.10.** O [MLX](https://github.com/ml-explore/mlx) da Apple, compilado para x86_64 com o backend Metal
 ativado (uma linha do seu `CMakeLists.txt`), roda no dispositivo Metal do driver. Todas as 72 operações que `test/mlx-ops.cpp`
 verifica dão os resultados corretos, e os números aleatórios (`mx.random`) funcionam. Uma multiplicação de matrizes 4096x4096
-chega a cerca de 15 TFLOPS em FP32 e, nas unidades de matriz da placa, a 63 TFLOPS em FP16.
+chega a cerca de 28 TFLOPS em FP32 e, nas unidades de matriz da placa, a 124 TFLOPS em FP16.
 
 Estes resultados são da 0.6.0. Na 0.5.11 a multiplicação em FP32 roda a cerca de 0.6 TFLOPS, e repeti-la pode travar a placa. BF16
 também usa as unidades de matriz, e multiplicações de matrizes quantizadas estão entre as operações verificadas. Até agora só
@@ -612,15 +612,15 @@ estruturas de aceleração e em quatro dos seis testes de raios.
 
 | MLX: Produto de matrizes | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 A placa rodou o MLX 0.34.0. O M5 rodou o MLX 0.32.1 como o Homebrew o compila, sem os kernels para os aceleradores neurais do M5;
-uma compilação que os tenha não foi medida. Quando uma das matrizes ou ambas são transpostas, FP32 roda de 7 a 18 TFLOPS na placa.
+uma compilação que os tenha não foi medida. Quando uma das matrizes ou ambas são transpostas, FP32 roda de 14 a 31 TFLOPS na placa.
 
 Os programas são `test/metal-bench.m`, `test/ray-bench.m` e `test/mlx-matmul.cpp`.
 

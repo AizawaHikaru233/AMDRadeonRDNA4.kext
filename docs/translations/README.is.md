@@ -202,8 +202,8 @@ TFLOPS, fylkjaeiningarnar (WMMA) á 99 TFLOPS í FP16. Sjá *Keyrsluumhverfi fyr
 
 **Á tilraunastigi, frá 0.5.10.** [MLX](https://github.com/ml-explore/mlx) frá Apple, byggt fyrir x86_64 með Metal-bakendann virkan
 (ein lína í `CMakeLists.txt`), keyrir á Metal-tæki rekilsins. Allar 72 aðgerðirnar sem `test/mlx-ops.cpp` prófar gefa réttar
-niðurstöður og slembitölur (`mx.random`) virka. 4096x4096 fylkjamargföldun keyrir á um 15 TFLOPS í FP32 og, á fylkjaeiningum
-kortsins, á 63 TFLOPS í FP16.
+niðurstöður og slembitölur (`mx.random`) virka. 4096x4096 fylkjamargföldun keyrir á um 28 TFLOPS í FP32 og, á fylkjaeiningum
+kortsins, á 124 TFLOPS í FP16.
 
 Þessar niðurstöður eiga við 0.6.0. Í 0.5.11 keyrir FP32-margföldunin á um 0.6 TFLOPS og sé hún endurtekin getur kortið frosið.
 BF16 notar líka fylkjaeiningarnar og skammtaðar (quantized) fylkjamargfaldanir eru meðal aðgerðanna sem eru prófaðar. Hingað til
@@ -611,15 +611,15 @@ geislaprófunum sex.
 
 | MLX: Fylkjamargföldun | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 Kortið keyrði MLX 0.34.0. M5 keyrði MLX 0.32.1 eins og Homebrew byggir það, án kjarnanna fyrir taugahraðla M5; útgáfa sem hefur þá
-var ekki mæld. Þegar öðru fylkinu eða báðum er bylt keyrir FP32 á 7 til 18 TFLOPS á kortinu.
+var ekki mæld. Þegar öðru fylkinu eða báðum er bylt keyrir FP32 á 14 til 31 TFLOPS á kortinu.
 
 Forritin eru `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
 

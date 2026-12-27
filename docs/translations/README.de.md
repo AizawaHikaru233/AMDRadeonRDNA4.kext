@@ -202,7 +202,7 @@ Matrix-Einheiten (WMMA) mit 99 TFLOPS in FP16. Siehe *Compute-Laufzeit* weiter u
 **Experimentell, seit 0.5.10.** Apples [MLX](https://github.com/ml-explore/mlx), für x86_64 mit eingeschaltetem Metal-Backend
 gebaut (eine Zeile in seiner `CMakeLists.txt`), läuft auf dem Metal-Gerät des Treibers. Alle 72 Operationen, die
 `test/mlx-ops.cpp` prüft, liefern die richtigen Ergebnisse, und Zufallszahlen (`mx.random`) funktionieren. Eine
-4096x4096-Matrixmultiplikation läuft mit etwa 15 TFLOPS in FP32 und, auf den Matrixeinheiten der Karte, mit 63 TFLOPS in FP16.
+4096x4096-Matrixmultiplikation läuft mit etwa 28 TFLOPS in FP32 und, auf den Matrixeinheiten der Karte, mit 124 TFLOPS in FP16.
 
 Diese Ergebnisse gelten für 0.6.0. In 0.5.11 läuft die FP32-Multiplikation mit etwa 0.6 TFLOPS, und wiederholt man sie, kann die
 Karte hängen bleiben. Auch BF16 nutzt die Matrixeinheiten, und quantisierte Matrixmultiplikationen gehören zu den geprüften
@@ -612,16 +612,16 @@ Beschleunigungsstrukturen und in vier der sechs Strahlentests vorn.
 
 | MLX: Matrixprodukt | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 Auf der Karte lief MLX 0.34.0. Auf dem M5 lief MLX 0.32.1, wie Homebrew es baut, ohne die Kernel für die neuronalen Beschleuniger
 des M5; ein Build mit ihnen wurde nicht gemessen. Ist eine der Matrizen oder sind beide transponiert, läuft FP32 auf der Karte mit
-7 bis 18 TFLOPS.
+14 bis 31 TFLOPS.
 
 Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul.cpp`.
 

@@ -133,7 +133,7 @@ macOS の OpenGL 4.1 は Metal 上で動作します（`AppleMetalOpenGLRenderer
 
 ### 機械学習（MLX）
 
-**実験的機能（0.5.10 以降）。** Apple の [MLX](https://github.com/ml-explore/mlx) を、Metal バックエンドを有効にして（`CMakeLists.txt` の 1 行）x86_64 向けにビルドすると、ドライバーの Metal デバイス上で動作します。`test/mlx-ops.cpp` が検査する 72 の演算はすべて正しい結果になり、乱数（`mx.random`）も動作します。4096x4096 の行列乗算は FP32 で約 15 TFLOPS、カードの行列ユニットを使う FP16 で 63 TFLOPS です。
+**実験的機能（0.5.10 以降）。** Apple の [MLX](https://github.com/ml-explore/mlx) を、Metal バックエンドを有効にして（`CMakeLists.txt` の 1 行）x86_64 向けにビルドすると、ドライバーの Metal デバイス上で動作します。`test/mlx-ops.cpp` が検査する 72 の演算はすべて正しい結果になり、乱数（`mx.random`）も動作します。4096x4096 の行列乗算は FP32 で約 28 TFLOPS、カードの行列ユニットを使う FP16 で 124 TFLOPS です。
 
 これらの結果は 0.6.0 のものです。0.5.11 では FP32 の乗算は約 0.6 TFLOPS で、繰り返すとカードがハングすることがあります。BF16 も行列ユニットを使い、検査する演算には量子化された行列乗算も含まれます。これまでにテストしたのは個々の演算だけで、言語モデルのような完全なモデルはテストしていません。
 
@@ -443,14 +443,14 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 | MLX: 行列の積 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
-カードでは MLX 0.34.0 を実行しました。M5 では Homebrew がビルドした MLX 0.32.1 を実行しました。これには M5 のニューラルアクセラレータ用カーネルが含まれておらず、それを含むビルドは測定していません。行列の一方または両方が転置されている場合、FP32 はカードで 7〜18 TFLOPS です。
+カードでは MLX 0.34.0 を実行しました。M5 では Homebrew がビルドした MLX 0.32.1 を実行しました。これには M5 のニューラルアクセラレータ用カーネルが含まれておらず、それを含むビルドは測定していません。行列の一方または両方が転置されている場合、FP32 はカードで 14〜31 TFLOPS です。
 
 使用したプログラムは `test/metal-bench.m`、`test/ray-bench.m`、`test/mlx-matmul.cpp` です。
 

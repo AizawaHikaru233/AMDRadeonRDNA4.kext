@@ -133,7 +133,7 @@ macOS 的 OpenGL 4.1 运行在 Metal 之上（`AppleMetalOpenGLRenderer`），�
 
 ### 机器学习（MLX）
 
-**实验性功能，自 0.5.10 起。** Apple 的 [MLX](https://github.com/ml-explore/mlx) 在启用 Metal 后端（`CMakeLists.txt` 中的一行）并为 x86_64 构建后，可在驱动的 Metal 设备上运行。`test/mlx-ops.cpp` 检查的 72 种运算全部给出正确结果，随机数（`mx.random`）也可用。4096x4096 矩阵乘法在 FP32 下约为 15 TFLOPS，在 FP16 下使用显卡的矩阵单元可达 63 TFLOPS。
+**实验性功能，自 0.5.10 起。** Apple 的 [MLX](https://github.com/ml-explore/mlx) 在启用 Metal 后端（`CMakeLists.txt` 中的一行）并为 x86_64 构建后，可在驱动的 Metal 设备上运行。`test/mlx-ops.cpp` 检查的 72 种运算全部给出正确结果，随机数（`mx.random`）也可用。4096x4096 矩阵乘法在 FP32 下约为 28 TFLOPS，在 FP16 下使用显卡的矩阵单元可达 124 TFLOPS。
 
 以上结果针对 0.6.0。在 0.5.11 中，FP32 乘法约为 0.6 TFLOPS，反复运行可能使显卡挂起。BF16 同样使用矩阵单元，检查的运算中也包括量化矩阵乘法。目前只测试过单个运算，尚未测试语言模型之类的完整模型。
 
@@ -444,14 +444,14 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 | MLX: 矩阵乘积 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
-显卡运行的是 MLX 0.34.0。M5 运行的是 Homebrew 构建的 MLX 0.32.1，其中没有面向 M5 神经加速器的内核；未测量包含这些内核的构建。当一个或两个矩阵被转置时，FP32 在显卡上为 7 到 18 TFLOPS。
+显卡运行的是 MLX 0.34.0。M5 运行的是 Homebrew 构建的 MLX 0.32.1，其中没有面向 M5 神经加速器的内核；未测量包含这些内核的构建。当一个或两个矩阵被转置时，FP32 在显卡上为 14 到 31 TFLOPS。
 
 所用程序为 `test/metal-bench.m`、`test/ray-bench.m` 和 `test/mlx-matmul.cpp`。
 

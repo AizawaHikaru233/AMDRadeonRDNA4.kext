@@ -202,7 +202,7 @@ unidades matriciales (WMMA) a 99 TFLOPS en FP16. Ver *Entorno de ejecución de c
 **Experimental, desde la 0.5.10.** [MLX](https://github.com/ml-explore/mlx) de Apple, compilado para x86_64 con su backend de
 Metal activado (una línea de su `CMakeLists.txt`), funciona en el dispositivo Metal del controlador. Las 72 operaciones que
 comprueba `test/mlx-ops.cpp` dan los resultados correctos, y los números aleatorios (`mx.random`) funcionan. Una multiplicación de
-matrices de 4096x4096 alcanza unos 15 TFLOPS en FP32 y, en las unidades de matrices de la tarjeta, 63 TFLOPS en FP16.
+matrices de 4096x4096 alcanza unos 28 TFLOPS en FP32 y, en las unidades de matrices de la tarjeta, 124 TFLOPS en FP16.
 
 Estos resultados son de la 0.6.0. En la 0.5.11 la multiplicación en FP32 va a unos 0.6 TFLOPS, y repetirla puede colgar la
 tarjeta. BF16 también usa las unidades de matrices, y entre las operaciones comprobadas hay multiplicaciones de matrices
@@ -614,16 +614,16 @@ construcción de estructuras de aceleración y en cuatro de las seis pruebas de 
 
 | MLX: Producto de matrices | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 La tarjeta ejecutó MLX 0.34.0. El M5 ejecutó MLX 0.32.1 tal como lo compila Homebrew, sin los kernels para los aceleradores
-neuronales del M5; no se ha medido una compilación que los tenga. Cuando una o ambas matrices están transpuestas, FP32 va de 7 a
-18 TFLOPS en la tarjeta.
+neuronales del M5; no se ha medido una compilación que los tenga. Cuando una o ambas matrices están transpuestas, FP32 va de 14 a
+31 TFLOPS en la tarjeta.
 
 Los programas son `test/metal-bench.m`, `test/ray-bench.m` y `test/mlx-matmul.cpp`.
 

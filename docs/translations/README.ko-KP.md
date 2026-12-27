@@ -192,8 +192,8 @@ SGEMM은 10-12 TFLOPS, 행렬연산단위(WMMA)는 FP16에서 99 TFLOPS. 아래�
 ### 기계학습(MLX)
 
 **시험적기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 후단부를 켜고(`CMakeLists.txt`의 한 행) x86_64용으로 구축하면 구동프로그람의
-Metal 장치에서 동작한다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 옳은 결과를 내며 우연수(`mx.random`)도 동작한다. 4096x4096 행렬곱하기는 FP32에서 약 15 TFLOPS, 카드의
-행렬장치를 쓰는 FP16에서 63 TFLOPS로 실행된다.
+Metal 장치에서 동작한다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 옳은 결과를 내며 우연수(`mx.random`)도 동작한다. 4096x4096 행렬곱하기는 FP32에서 약 28 TFLOPS, 카드의
+행렬장치를 쓰는 FP16에서 124 TFLOPS로 실행된다.
 
 이 결과는 0.6.0의것이다. 0.5.11에서는 FP32 곱하기가 약 0.6 TFLOPS로 실행되며 그것을 반복하면 카드가 멎을수 있다. BF16도 행렬장치를 쓰며, 검사하는 연산에는 량자화된 행렬곱하기도 들어있다. 지금까지는
 개별적인 연산만 시험하였으며 언어모형과 같은 완전한 모형은 시험하지 않았다.
@@ -591,15 +591,15 @@ BSD-2-Clause-Patent이며 저장소의 나머지는 BSD-3-Clause이다.
 
 | MLX: 행렬곱하기 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 카드에서는 MLX 0.34.0을 실행하였다. M5에서는 Homebrew가 구축한 MLX 0.32.1을 실행하였는데 여기에는 M5의 신경망가속기용 핵심부가 없다. 그것이 있는 구축판은 측정하지 않았다. 행렬 하나 또는 둘 다 전치된
-경우 FP32는 카드에서 7~18 TFLOPS로 실행된다.
+경우 FP32는 카드에서 14~31 TFLOPS로 실행된다.
 
 사용한 프로그람은 `test/metal-bench.m`, `test/ray-bench.m`, `test/mlx-matmul.cpp`이다.
 

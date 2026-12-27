@@ -206,8 +206,8 @@ jednostki macierzowe (WMMA) 99 TFLOPS w FP16. Zobacz *Środowisko uruchomieniowe
 
 **Eksperymentalnie, od 0.5.10.** [MLX](https://github.com/ml-explore/mlx) firmy Apple, zbudowane dla x86_64 z włączonym backendem
 Metal (jedna linia w `CMakeLists.txt`), działa na urządzeniu Metal sterownika. Wszystkie 72 operacje, które sprawdza
-`test/mlx-ops.cpp`, dają poprawne wyniki, a liczby losowe (`mx.random`) działają. Mnożenie macierzy 4096x4096 osiąga około 15
-TFLOPS w FP32, a na jednostkach macierzowych karty 63 TFLOPS w FP16.
+`test/mlx-ops.cpp`, dają poprawne wyniki, a liczby losowe (`mx.random`) działają. Mnożenie macierzy 4096x4096 osiąga około 28
+TFLOPS w FP32, a na jednostkach macierzowych karty 124 TFLOPS w FP16.
 
 Te wyniki dotyczą wersji 0.6.0. W 0.5.11 mnożenie w FP32 działa z szybkością około 0.6 TFLOPS, a powtarzane może zawiesić kartę.
 BF16 też korzysta z jednostek macierzowych, a wśród sprawdzanych operacji są mnożenia macierzy skwantyzowanych. Dotąd testowano
@@ -626,15 +626,15 @@ przyspieszających i w czterech z sześciu testów promieni.
 
 | MLX: Iloczyn macierzy | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 Na karcie działało MLX 0.34.0. Na M5 działało MLX 0.32.1 w wersji budowanej przez Homebrew, bez programów dla akceleratorów
-neuronowych M5; wersji, która je ma, nie mierzono. Gdy jedna lub obie macierze są transponowane, FP32 osiąga na karcie od 7 do 18
+neuronowych M5; wersji, która je ma, nie mierzono. Gdy jedna lub obie macierze są transponowane, FP32 osiąga na karcie od 14 do 31
 TFLOPS.
 
 Programy to `test/metal-bench.m`, `test/ray-bench.m` i `test/mlx-matmul.cpp`.

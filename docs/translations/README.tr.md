@@ -199,8 +199,8 @@ birimleri (WMMA) FP16'da 99 TFLOPS. Aşağıdaki *Hesaplama çalışma zamanı* 
 
 **Deneysel, 0.5.10'dan beri.** Apple'ın [MLX](https://github.com/ml-explore/mlx) kitaplığı, Metal arka ucu açık olarak x86_64 için
 derlendiğinde (`CMakeLists.txt` dosyasında tek satır), sürücünün Metal aygıtında çalışır. `test/mlx-ops.cpp` ile denetlenen 72
-işlemin hepsi doğru sonuç verir ve rastgele sayılar (`mx.random`) çalışır. 4096x4096 matris çarpımı FP32'de yaklaşık 15 TFLOPS,
-kartın matris birimlerinde FP16'da 63 TFLOPS hızında çalışır.
+işlemin hepsi doğru sonuç verir ve rastgele sayılar (`mx.random`) çalışır. 4096x4096 matris çarpımı FP32'de yaklaşık 28 TFLOPS,
+kartın matris birimlerinde FP16'da 124 TFLOPS hızında çalışır.
 
 Bu sonuçlar 0.6.0 içindir. 0.5.11'de FP32 çarpımı yaklaşık 0.6 TFLOPS hızında çalışır ve art arda yinelenmesi kartı
 kilitleyebilir. BF16 da matris birimlerini kullanır; denetlenen işlemler arasında nicemlenmiş (quantized) matris çarpımları da
@@ -613,15 +613,15 @@ Aktarım hızları okunan ve yazılan baytları birlikte sayar. M5, çizim çağ
 
 | MLX: Matris çarpımı | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
 Kartta MLX 0.34.0 çalıştı. M5'te MLX 0.32.1, Homebrew'un derlediği haliyle, M5'in sinirsel hızlandırıcılarına yönelik çekirdekler
-olmadan çalıştı; bunları içeren bir derleme ölçülmedi. Matrislerden biri veya ikisi devrik olduğunda FP32 kartta 7 ile 18 TFLOPS
+olmadan çalıştı; bunları içeren bir derleme ölçülmedi. Matrislerden biri veya ikisi devrik olduğunda FP32 kartta 14 ile 31 TFLOPS
 arasında çalışır.
 
 Programlar: `test/metal-bench.m`, `test/ray-bench.m` ve `test/mlx-matmul.cpp`.

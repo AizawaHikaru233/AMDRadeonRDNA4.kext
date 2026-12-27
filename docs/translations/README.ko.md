@@ -133,7 +133,7 @@ macOS의 OpenGL 4.1은 Metal 위에서 동작하므로(`AppleMetalOpenGLRenderer
 
 ### 머신 러닝(MLX)
 
-**실험적 기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 백엔드를 켜고(`CMakeLists.txt`의 한 줄) x86_64용으로 빌드하면 드라이버의 Metal 장치에서 실행된다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 올바른 결과를 내며, 난수(`mx.random`)도 동작한다. 4096x4096 행렬 곱셈은 FP32에서 약 15 TFLOPS, 카드의 행렬 유닛을 쓰는 FP16에서 63 TFLOPS로 실행된다.
+**실험적 기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 백엔드를 켜고(`CMakeLists.txt`의 한 줄) x86_64용으로 빌드하면 드라이버의 Metal 장치에서 실행된다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 올바른 결과를 내며, 난수(`mx.random`)도 동작한다. 4096x4096 행렬 곱셈은 FP32에서 약 28 TFLOPS, 카드의 행렬 유닛을 쓰는 FP16에서 124 TFLOPS로 실행된다.
 
 이 결과는 0.6.0 기준이다. 0.5.11에서는 FP32 곱셈이 약 0.6 TFLOPS로 실행되고, 반복하면 카드가 멈출 수 있다. BF16도 행렬 유닛을 쓰며, 검사하는 연산에는 양자화된 행렬 곱셈도 포함된다. 지금까지는 개별 연산만 테스트했으며, 언어 모델 같은 완전한 모델은 테스트하지 않았다.
 
@@ -444,14 +444,14 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 | MLX: 행렬 곱 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.0 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.1 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 27.9 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.9 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.4 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.5 TFLOPS | 3.1 TFLOPS |
 
-카드에서는 MLX 0.34.0을 실행했다. M5에서는 Homebrew가 빌드한 MLX 0.32.1을 실행했는데, 여기에는 M5의 신경망 가속기용 커널이 없다. 그 커널이 있는 빌드는 측정하지 않았다. 행렬 하나 또는 둘 다 전치된 경우 FP32는 카드에서 7~18 TFLOPS로 실행된다.
+카드에서는 MLX 0.34.0을 실행했다. M5에서는 Homebrew가 빌드한 MLX 0.32.1을 실행했는데, 여기에는 M5의 신경망 가속기용 커널이 없다. 그 커널이 있는 빌드는 측정하지 않았다. 행렬 하나 또는 둘 다 전치된 경우 FP32는 카드에서 14~31 TFLOPS로 실행된다.
 
 사용한 프로그램은 `test/metal-bench.m`, `test/ray-bench.m`, `test/mlx-matmul.cpp`이다.
 
