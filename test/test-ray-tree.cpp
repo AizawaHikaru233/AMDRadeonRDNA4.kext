@@ -58,9 +58,9 @@ int main()
 	int cases = 0, wrong = 0;
 	srand48(7);
 	const uint32_t counts[] = { 0, 1, 2, 3, 4, 5, 6, 7, 9, 17, 100, 1000, 20000 };
-	for (int scene = 0; scene < 6; scene++)
+	for (int scene = 0; scene < 7; scene++)
 		for (uint32_t count : counts) {
-			// scattered; a sheet (flat); all in one place; far from the origin; long needles; many alike
+			// scattered; a sheet (flat); all in one place; far from the origin; long needles; many alike; some not finite
 			std::vector<RtTri> tris(count);
 			for (uint32_t i = 0; i < count; i++) {
 				RtTri &t = tris[i];
@@ -70,6 +70,8 @@ int main()
 					for (int a = 0; a < 3; a++)
 						t.v[3 * v + a] = (scene == 2 || (scene == 5 && i % 3) ? 0.1f : c[a]) + (scene == 1 && a == 1 ? 0 : scene == 4 && a ? rnd(-0.01f, 0.01f) : rnd(-size, size)) + (scene == 3 ? 5000 : 0);
 				t.prim = i, t.geom = i % 5, t.flags = (i % 7 ? 0 : 1) | (i % 2 ? 0 : (i + 1) << kRtDataShift);
+				if (scene == 6 && i % 3 == 0)
+					t.v[lrand48() % 9] = i % 2 ? NAN : INFINITY, rtPlaceable(&t);
 			}
 			std::vector<RtTri> all = tris;
 			for (RtTri &t : all)
@@ -215,6 +217,32 @@ int main()
 		free(memory[0]), free(memory[1]);
 		for (void *p : part)
 			free(p);
+	}
+	// boxes, some without an end or with a NaN, and the world's boxes of instances of them: each in one leaf, and nothing beside the tree
+	for (int world = 0; world < 2; world++) {
+		std::vector<RtTri> boxes(1000);
+		for (uint32_t i = 0; i < boxes.size(); i++) {
+			RtTri &t = boxes[i];
+			for (int a = 0; a < 3; a++)
+				t.v[a] = t.v[6 + a] = rnd(-1, 1), t.v[3 + a] = t.v[a] + 0.1f;
+			t.prim = i, t.flags = kRtBox;
+			if (i % 4 == 0)
+				t.v[0] = t.v[6] = -INFINITY, t.v[4] = INFINITY;
+			if (i % 4 == 1 && !world)
+				t.v[lrand48() % 9] = NAN;
+			rtPlaceable(&t);
+			const float m[3][4] = { { 1000, 0, 0, 1 }, { 0, 1000, 0, 2 }, { 0, 0, 1000, 3 } };
+			if (world)
+				t = rtWorldBox(m, t.v, i);
+		}
+		std::vector<RtNode> two(2 * boxes.size() + 1);
+		rtBuild(boxes.data(), 0, (uint32_t)boxes.size(), two.data(), 0, 0, 1, 1);
+		std::vector<bool> seen(boxes.size());
+		for (const RtTri &t : boxes)
+			seen[t.prim] = true;
+		cases++;
+		if (std::count(seen.begin(), seen.end(), false) || !(two[0].lo[0] >= -1e37f && two[0].hi[1] <= 1e37f))
+			wrong++, printf("%s boxes that are not finite: not all in the tree, or it has no end\n", world ? "the world's" : "own");
 	}
 	if (!again)   // (scene 2's rays meet everything: more than the stack holds)
 		wrong++, printf("no walk went back up: the way through the parents is not tested\n");
