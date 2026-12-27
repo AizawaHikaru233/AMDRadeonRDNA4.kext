@@ -158,7 +158,10 @@ static bool foldGroups(uint32_t g[3])
 {
 	if (g[1] <= 65535u && g[2] <= 65535u)
 		return true;
-	const uint64_t x = (uint64_t)g[0] * ((g[1] + 65534u) / 65535u) * ((g[2] + 65534u) / 65535u);
+	const uint64_t chunks = (((uint64_t)g[1] + 65534u) / 65535u) * (((uint64_t)g[2] + 65534u) / 65535u);
+	if (chunks > 0xffffffffull)
+		return false;
+	const uint64_t x = g[0] * chunks;
 	if (x > 0xffffffffull)
 		return false;
 	g[0] = (uint32_t)x, g[1] = MIN(g[1], 65535u), g[2] = MIN(g[2], 65535u);
