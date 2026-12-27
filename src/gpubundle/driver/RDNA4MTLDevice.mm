@@ -1561,6 +1561,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 @implementation RDNA4MTLBuffer {
 	RDNA4MTLDevice *_device;
 	rdna4_buffer_t _buf;
+	uint64_t _lead;   // the caller's memory starts this far into the first page of _buf
 	void *_cpu;
 	std::vector<rdna4_buffer_t> _large;   // a large buffer's pieces (largeAlloc): _buf is all of it, at the first one's address
 	BOOL _watchedPieces;                  // they are the kext's memory (piecesAlloc)
@@ -1676,8 +1677,13 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 		return self;
 	}
 	const StatTime timed { kStatAllocUs };
-	statAdd(kStatAllocs, 1), statAdd(kStatImports, 1), statAdd(kStatImportBytes, bytes);
-	const kern_return_t kr = ((uintptr_t)pointer & 4095) ? kIOReturnBadArgument : importCallers(device.gpu, pointer, bytes, &_buf, _large, &_readOnly);
+	// Memory that does not start on a page (llama.cpp's tensors in malloc's): the pages it lies in are mapped, and the GPU's address is its
+	// own byte in them. A copy in its place never brought back what the GPU wrote.
+	_lead = (uintptr_t)pointer & 4095;
+	void *const page = (uint8_t *)pointer - _lead;
+	const uint64_t span = ((length ?: 1) + _lead + 4095) & ~4095ull;
+	statAdd(kStatAllocs, 1), statAdd(kStatImports, 1), statAdd(kStatImportBytes, span);
+	const kern_return_t kr = importCallers(device.gpu, page, span, &_buf, _large, &_readOnly);
 	_imported = !kr;
 	if (_imported && !isWindowServer()) {
 		std::lock_guard<std::mutex> hold(gCardLock);
@@ -2044,7 +2050,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	if (_unseen && calledByApp(__builtin_return_address(0)))
 		[self seen];
 	[self ensureImported];
-	return _buf.gpu;
+	return _buf.gpu + _lead;
 }
 - (const rdna4_buffer_t *)runtimeBuffer { [self ensureImported]; return &_buf; }
 - (MTLResourceOptions)resourceOptions { return _options; }
@@ -4273,7 +4279,8 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	}
 	_type = MTLTextureType2D;
 	_overBuffer = buffer, _overOffset = offset, _overRowBytes = bpr;
-	if ((offset & 255) || (bpr & 127) || bpr % _fm->bpp) {   // where the hardware cannot read it in place (Core Animation's at offset 32): a copy
+	// where the hardware cannot read it in place (Core Animation's at offset 32, or the caller's memory that does not start on 256): a copy
+	if (((buffer.gpuAddress + offset) & 255) || (bpr & 127) || bpr % _fm->bpp) {
 		_surfaceRows = (const uint8_t *)cpuOf(buffer) + offset;
 		_surfaceRowBytes = bpr;
 		_rowBytes = (d.width * _fm->bpp + 255) & ~(NSUInteger)255;
