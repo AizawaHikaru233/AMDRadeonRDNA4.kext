@@ -822,6 +822,7 @@ struct LaneTables {
 	ScalarEvolution &se;
 	UniformityInfo &same;
 	DominatorTree &dt;
+	LoopInfo &loops;
 	std::map<std::pair<Value *, unsigned>, Constant *> known;   // values made of the lane's number and constants only, by lane
 	std::map<LoadInst *, std::array<const SCEV *, 32>> seen;
 
@@ -852,13 +853,27 @@ struct LaneTables {
 	}
 	struct Fix : SCEVRewriteVisitor<Fix> {
 		LaneTables &t;
+		LoadInst *user;
 		unsigned lane;
 		bool shared = true;
-		Fix(LaneTables &t, unsigned lane) : SCEVRewriteVisitor(t.se), t(t), lane(lane) {}
+		Fix(LaneTables &t, LoadInst *user, unsigned lane) : SCEVRewriteVisitor(t.se), t(t), user(user), lane(lane) {}
+		// what a loop left behind is the wave's only if all lanes left it together
+		void leaves(const Loop *l) {
+			SmallVector<BasicBlock *, 4> exits;
+			for (; l && !l->contains(user); l = l->getParentLoop())
+				l->getExitingBlocks(exits);
+			shared &= none_of(exits, [&](BasicBlock *b) { return t.same.hasDivergentTerminator(*b); });
+		}
+		const SCEV *visitAddRecExpr(const SCEVAddRecExpr *r) {
+			leaves(r->getLoop());
+			return SCEVRewriteVisitor<Fix>::visitAddRecExpr(r);
+		}
 		const SCEV *visitUnknown(const SCEVUnknown *u) {
 			if (Constant *c = u->getType()->isIntegerTy() ? t.at(u->getValue(), lane) : nullptr)
 				return SE.getConstant(cast<ConstantInt>(c));
 			shared &= t.same.isUniformAtDef(u->getValue());
+			if (auto *i = dyn_cast<Instruction>(u->getValue()))
+				leaves(t.loops.getLoopFor(i->getParent()));
 			return u;
 		}
 	};
@@ -866,7 +881,7 @@ struct LaneTables {
 		const auto [it, fresh] = seen.insert({l, {}});
 		if (fresh)
 			for (unsigned lane = 0; lane < 32; lane++) {
-				Fix f(*this, lane);
+				Fix f(*this, l, lane);
 				const SCEV *a = f.visit(se.getSCEV(l->getPointerOperand()));
 				if (!f.shared || isa<SCEVCouldNotCompute>(a)) {
 					it->second = {};
@@ -989,7 +1004,7 @@ static bool matrixUnitsLoop(ArrayRef<CallInst *> marks, bool straight, FunctionA
 		return false;
 
 	LaneTables tables {k, fam.getResult<ScalarEvolutionAnalysis>(k), fam.getResult<UniformityInfoAnalysis>(k),
-	                   fam.getResult<DominatorTreeAnalysis>(k), {}, {}};
+	                   fam.getResult<DominatorTreeAnalysis>(k), fam.getResult<LoopAnalysis>(k), {}, {}};
 	IRBuilder<> b(k.getContext());
 	Type *i32 = b.getInt32Ty(), *small = nullptr;
 	// a lane's two elements of a tile as one dword of the type they were widened from; null when they were not
