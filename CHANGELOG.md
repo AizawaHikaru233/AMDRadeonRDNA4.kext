@@ -15,6 +15,18 @@ otherwise). The newest version is on top. How versions and branches work is in `
   cleared; the driver cleared it a second time from the CPU, over PCIe, or left that to the next command buffer. 200 new 4K textures made
   one wait 0.9 s. Now only small memory used again is cleared so. RX 9070 XT: a private buffer of 16 MB 3.9 to 0.8 ms, a managed
   4096x4096 texture 14 to 6 ms, writing all of it 16 to 5 ms. `test/new-memory-probe.m`: 0 of 696 cases wrong.
+- **An app's own memory need not start on a page** (#194, by @shaderforge). `newBufferWithBytesNoCopy:` over other memory gave a copy, so what the
+  card wrote never reached the app; llama.cpp reads its results that way. `test/nocopy-unaligned-probe.m`: 0 of 7 cases wrong, 5 before.
+- **`RDNA4_APPLE_FAMILY=N`** (#195, by @shaderforge) in a program's environment: the device also answers Apple GPU families 1 to N, which
+  llama.cpp and whisper.cpp ask for before they use their fastest kernels. Off by default; only for programs that compute and do not draw.
+- **Many small texture copies are up to eight times faster on the card** (#196, by @shaderforge). A blit encoder's copies run side by side where they
+  touch nothing in common. RX 9070 XT, 510 copies of 64x64 pixels: 1.09 to 0.13 ms. `test/blit-regions-probe.m`: 0 of 35 cases wrong.
+- **Kernels that call Apple's own backend are refused instead of hanging the card** (#197, by @shaderforge), some of MetalFX and MPSNeuralNetwork
+  among them; MPSNDArray's running sums now work. `test/buffer-array-probe.m`: 0 of 20 cases wrong.
+- **Kernels whose helper functions have large arrays need less scratch memory** (#198, by @shaderforge), as a ray tracer's traversal stack does:
+  arrays never in use at the same time share a place. `test/array-lifetime-probe.m`: 0 of 7 cases wrong, one refused before.
+- **Shared buffers over 256 MiB are usually made faster** (#199, by @shaderforge). RX 9070 XT, 320 MiB: 116 to 78 ms, with gaps in the
+  process's addresses 179 to 44. `test/large-alloc-bench.m` measures.
 - **Drawing fills pixels at the card's full rate, up to four times what it was.** Private render targets lay in the card's memory row by row,
   which the hardware writes at a quarter of its speed; those of 64 KiB and more are now kept in tiles, with the card's binning on.
   RX 9070 XT, 4096x4096, in billions of pixels a second: RGBA8 99 to 399, blended with an alpha equation of its own 49 to 209, RGBA16Float
