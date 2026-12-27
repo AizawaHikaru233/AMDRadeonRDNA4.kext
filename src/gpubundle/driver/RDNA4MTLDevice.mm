@@ -6671,6 +6671,23 @@ static NSArray<id<MTLFunction>> *linkedFunctions(MTLLinkedFunctions *linked)
 	return all;
 }
 
+// Stands among a pipeline's linked functions before those that new...PipelineStateWithAdditionalBinaryFunctions: added. They are not in the
+// tag, so that the first pipeline's tables and handles are the new one's too. To the translator an entry "+" without data (linkFunctions).
+@interface RDNA4AddedFunctions : NSObject <MTLFunction>
+@end
+@implementation RDNA4AddedFunctions
+@synthesize label;
+- (id<MTLDevice>)device { return nil; }
+- (NSString *)name { return @"+"; }
+- (MTLFunctionType)functionType { return MTLFunctionTypeVisible; }
+- (NSData *)bitcodeData { return [NSData data]; }
+RDNA4_ANSWER_MISSING
+@end
+static NSArray<id<MTLFunction>> *functionsWith(NSArray<id<MTLFunction>> *linked, NSArray<id<MTLFunction>> *added)
+{
+	return added.count ? [[linked ?: @[] arrayByAddingObject:[RDNA4AddedFunctions new]] arrayByAddingObjectsFromArray:added] : linked;
+}
+
 // A function as its pipeline's kernel calls it: its number there, for tables with the same tag (rdna4mtlc.h)
 @interface RDNA4MTLFunctionHandle : NSObject <MTLFunctionHandle>
 @property (readonly) uint32_t number, tag;
@@ -6694,8 +6711,11 @@ RDNA4_ANSWER_MISSING
 static uint32_t tableTag(NSArray<id<MTLFunction>> *linked)
 {
 	uint32_t tag = RDNA4_MTLC_TABLE_TAG;
-	for (id<MTLFunction> f in linked)
+	for (id<MTLFunction> f in linked) {
+		if ([(id)f isKindOfClass:[RDNA4AddedFunctions class]])
+			break;
 		tag = rdna4_mtlc_table_tag(tag, f.name.UTF8String);
+	}
 	return tag;
 }
 // The handle of the linked function that is `function`, or is called `name`; nil: there is none
@@ -7346,7 +7366,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 - (id<MTLComputePipelineState>)newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error
 {
 	MTLLinkedFunctions *all = [MTLLinkedFunctions linkedFunctions];
-	all.functions = [_linked ?: @[] arrayByAddingObjectsFromArray:functions];
+	all.functions = functionsWith(_linked, functions);
 	RDNA4MTLComputePipeline *state = [_device computePipelineWithFunction:_function linked:linkedFunctions(all) preloaded:_libraries
 	                                                               stageIn:_stageIn error:error];
 	state.supportIndirectCommandBuffers = self.supportIndirectCommandBuffers;
@@ -8588,12 +8608,19 @@ static BOOL integerFormat(MTLPixelFormat f)
 				vertexBlob = blob;
 		}
 	});
+	struct Joined {   // (before a return too: a thread not waited for ends the app)
+		std::thread &thread;
+		~Joined() { if (thread.joinable()) thread.join(); }
+	} joined{ahead};
+	BOOL tables[2];   // the stage links functions to call through tables: its app gets the error, not a pipeline that draws nothing
 	for (int k = 1; k >= 0; k--) {   // (the fragment function first: whether it reads its primitive's id)
 		uint32_t unused;
 		NSData *blob = nil;
 		_names = [NSString stringWithFormat:@"%@ / %@", fn[0].name, fn[1].name];
 		const BOOL notRun = k && _rasterizationOff;
-		NSArray *linked = _linked[k] = notRun ? nil : k ? linkedFunctions(desc.fragmentLinkedFunctions) : vertexLinked;
+		MTLLinkedFunctions *given = notRun ? nil : k ? desc.fragmentLinkedFunctions : desc.vertexLinkedFunctions;
+		NSArray *linked = _linked[k] = notRun ? nil : k ? linkedFunctions(given) : vertexLinked;
+		tables[k] = given.functions.count || given.binaryFunctions.count;
 		NSData *stage = notRun ? nil : k ? glStageData(desc, k) : vertexStage;
 		if (!k && readsPrimitiveId(_blob[1]) && !([fn[0] isKindOfClass:[RDNA4VertexVariant class]])) {
 			fn[0] = [[RDNA4VertexVariant alloc] initWithFunction:fn[0] stage:stage as:@":primitive-id"];
@@ -8608,6 +8635,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 		NSError *why = blob ? nil : translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
 		if (why)   // once more: the helper may have been out of memory or busy
 			why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
+		if (why && tables[k])
+			return why;
 		if (why) {
 			// A pipeline whose draws are left out, not none: Core Animation aborts WindowServer when one fails to build (the session
 			// logged out when TkfhBvcmXc_Iclr did not translate, 2026-11-20). Stand-in shaders (s_endpgm) keep the rest of the setup whole.
@@ -8625,6 +8654,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 		// Code too long for its slot: left out like a shader that did not translate, not an error, as Core Animation aborts WindowServer
 		// when a pipeline fails to build (its Xgc fragment shader, 546520 bytes of code, 2026-12-06).
 		if (_blob[k].length >= 4 * kHead && h[0] == kRgfxMagic && h[1] == (uint32_t)k + 1 && h[2] > room[k]) {
+			if (tables[k])
+				return rdna4Error([NSString stringWithFormat:@"%@: %u bytes of code with its linked functions, %u at most", fn[k].name, h[2], room[k]], 0);
 			RLOG(@"RDNA4MTL: %@: its draws are left out: the %s shader's %u bytes do not fit its slot of %u", _names, k ? "fragment" : "vertex",
 			     h[2], room[k]);
 			_broken = YES;
@@ -8804,12 +8835,12 @@ static BOOL integerFormat(MTLPixelFormat f)
 		return nil;
 	}
 	MTLLinkedFunctions *vertex = [MTLLinkedFunctions linkedFunctions], *fragment = [MTLLinkedFunctions linkedFunctions];
-	vertex.functions = [_linked[0] ?: @[] arrayByAddingObjectsFromArray:more.vertexAdditionalBinaryFunctions ?: @[]];
-	fragment.functions = [_linked[1] ?: @[] arrayByAddingObjectsFromArray:more.fragmentAdditionalBinaryFunctions ?: @[]];
+	vertex.functions = functionsWith(_linked[0], more.vertexAdditionalBinaryFunctions);
+	fragment.functions = functionsWith(_linked[1], more.fragmentAdditionalBinaryFunctions);
 	all.vertexLinkedFunctions = vertex, all.fragmentLinkedFunctions = fragment;
 	return [_device newRenderPipelineStateWithDescriptor:all error:error];
 }
-- (NSArray<id<MTLFunction>> *)linkedInto:(MTLRenderStages)stage   // (a mesh function is run by a kernel, which has only its private ones)
+- (NSArray<id<MTLFunction>> *)linkedInto:(MTLRenderStages)stage   // (a mesh or object function's: its kernel's, RDNA4MTLMeshPipeline)
 {
 	return stage == MTLRenderStageVertex ? _linked[0] : stage == MTLRenderStageFragment ? _linked[1] : nil;
 }
@@ -16820,7 +16851,7 @@ static NSString *functionKey(id<MTLFunction> function, NSData *stage, unsigned a
 {
 	if (function.device != _device)
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement, [NSString stringWithFormat:@"%@: a function of another device", function.name]);
-	if (linked.functions.count || linked.privateFunctions.count)
+	if (linkedFunctions(linked).count)
 		return refused(error, MTLBinaryArchiveErrorUnexpectedElement,
 		               [NSString stringWithFormat:@"%@: a function with linked functions is not archived", function.name]);
 	if ([(id)function respondsToSelector:sel_registerName("importedSymbols")] && [[(id)function valueForKey:@"importedSymbols"] count])
@@ -16919,7 +16950,7 @@ static BOOL inArchives(NSArray<id<MTLBinaryArchive>> *archives, id<MTLFunction> 
 {
 	if (!function)
 		return YES;
-	NSString *key = archives.count && !linked.functions.count && !linked.privateFunctions.count ? functionKey(function, stage, alpha, colours) : nil;
+	NSString *key = archives.count && !linkedFunctions(linked).count ? functionKey(function, stage, alpha, colours) : nil;
 	for (id<MTLBinaryArchive> a in key ? archives : nil)
 		if ([(id)a isKindOfClass:[RDNA4MTLBinaryArchive class]] && [(RDNA4MTLBinaryArchive *)a holds:key])
 			return YES;
