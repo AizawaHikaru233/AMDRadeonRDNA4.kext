@@ -6387,59 +6387,47 @@ static bool loadsPointers(const Function *f, SmallPtrSetImpl<const Function *> &
 	return false;
 }
 
-// A GEMM of MLX's that gemmlib.c does better, by its name (steel_gemm_fused_<nt><nt>_<type>_<type>_bm.._bn.._bk.._wm2_wn2_has_batch_..):
-// `air`'s body replaced with a call of gemmlib.c's. False, nothing changed, for any other function, one with batch dimensions of its own,
-// or one whose arguments are not those of the MLX that gemmlib.c was written for (0.29 to 0.32; its parameters' sizes too).
-// RDNA4_AIR2AMDGPU_GEMMLIB=0: never.
-static bool knownGemm(Module &m, Function *air, StringRef name, const MDNode *args) {
-	static const char *const env = getenv("RDNA4_AIR2AMDGPU_GEMMLIB");
-	StringRef rest = name;
-	if ((env && !strcmp(env, "0")) || !rest.consume_front("steel_gemm_fused_") || rest.size() < 3)
-		return false;
-	const bool ta = rest[0] == 't', tb = rest[1] == 't';
-	rest = rest.drop_front(2);
-	const bool bf16 = rest.starts_with("_bfloat16_bfloat16_");
-	if (!rest.consume_front(bf16 ? "_bfloat16_bfloat16_" : "_float16_float16_"))
-		return false;
-	const char *entry = rest.starts_with("bm64_bn64_bk16_wm2_wn2_") ? "rdna4_gemm16_64" : rest.starts_with("bm32_bn32_bk16_wm2_wn2_") ? "rdna4_gemm16_32" : nullptr;
-	if (!entry || !rest.contains("_has_batch_n_"))
-		return false;
+// A kernel's arguments by what they are, for gemmlib.c's in its place: buffers by their index, with the size of what they point to
+struct GemmArguments {
+	Argument *buffers[16] = {}, *lane = nullptr, *wave = nullptr, *group = nullptr;
+	int64_t bytes[16] = {};
 
-	// The arguments by what they are
-	Argument *buffers[8] = {}, *lane = nullptr, *wave = nullptr, *group = nullptr;
-	for (const MDOperand &op : args->operands()) {
-		const auto *a = cast<MDNode>(op);
-		const unsigned index = static_cast<unsigned>(mdInt(a, 0));
-		const std::string kind = mdString(a, 1);
-		if (index >= air->arg_size())
-			return false;
-		Argument *arg = air->getArg(index);
-		if (kind == "air.thread_index_in_simdgroup")
-			lane = arg;
-		else if (kind == "air.simdgroup_index_in_threadgroup")
-			wave = arg;
-		else if (kind == "air.threadgroup_position_in_grid")
-			group = arg;
-		if (kind != "air.buffer")
-			continue;
-		int at = -1;
-		int64_t bytes = 0;
-		for (unsigned k = 2; k + 1 < a->getNumOperands(); k++) {
-			if (mdString(a, k) == "air.location_index")
-				at = static_cast<int>(mdInt(a, k + 1));
-			else if (mdString(a, k) == "air.arg_type_size")
-				bytes = mdInt(a, k + 1);
+	bool find(Function *air, const MDNode *args) {
+		for (const MDOperand &op : args->operands()) {
+			const auto *a = cast<MDNode>(op);
+			const unsigned index = static_cast<unsigned>(mdInt(a, 0));
+			const std::string kind = mdString(a, 1);
+			if (index >= air->arg_size())
+				return false;
+			Argument *arg = air->getArg(index);
+			if (kind == "air.thread_index_in_simdgroup")
+				lane = arg;
+			else if (kind == "air.simdgroup_index_in_threadgroup")
+				wave = arg;
+			else if (kind == "air.threadgroup_position_in_grid")
+				group = arg;
+			if (kind != "air.buffer")
+				continue;
+			int at = -1;
+			int64_t size = 0;
+			for (unsigned k = 2; k + 1 < a->getNumOperands(); k++) {
+				if (mdString(a, k) == "air.location_index")
+					at = static_cast<int>(mdInt(a, k + 1));
+				else if (mdString(a, k) == "air.arg_type_size")
+					size = mdInt(a, k + 1);
+			}
+			if (at < 0 || at > 15)
+				return false;
+			buffers[at] = arg, bytes[at] = size;
 		}
-		if (at < 0 || at > 7 || (at == 4 && bytes != 72) || (at == 5 && bytes != 24))   // GEMMParams, GEMMAddMMParams
-			return false;
-		buffers[at] = arg;
+		Type *i32 = Type::getInt32Ty(air->getContext());
+		return lane && wave && group && lane->getType() == i32 && wave->getType() == i32 && group->getType() == FixedVectorType::get(i32, 3);
 	}
-	const bool add = buffers[2] && buffers[5];
-	Type *i32 = Type::getInt32Ty(m.getContext());
-	if (!buffers[0] || !buffers[1] || !buffers[3] || !buffers[4] || buffers[6] || (buffers[2] && !add) || !lane || !wave || !group ||
-	    lane->getType() != i32 || wave->getType() != i32 || group->getType() != FixedVectorType::get(i32, 3))
-		return false;
+};
 
+// `air`'s body replaced with a call of gemmlib.c's `entry`: `first` (made by it, in the new body), the group's place, the lane, the wave, `last`
+static bool callGemmlib(Module &m, Function *air, const char *entry, const GemmArguments &a, function_ref<void(IRBuilder<> &, SmallVectorImpl<Value *> &)> first,
+                        ArrayRef<int> last) {
 	SMDiagnostic diag;
 	std::unique_ptr<Module> lib = parseIR(MemoryBufferRef(StringRef(reinterpret_cast<const char *>(kGemmlib), sizeof(kGemmlib)), "gemmlib"), diag, m.getContext());
 	if (!lib)
@@ -6447,19 +6435,85 @@ static bool knownGemm(Module &m, Function *air, StringRef name, const MDNode *ar
 	air->deleteBody();
 	air->setLinkage(GlobalValue::ExternalLinkage);
 	IRBuilder<> b(BasicBlock::Create(m.getContext(), "", air));
-	PointerType *global = PointerType::get(m.getContext(), 1);
-	SmallVector<Value *, 14> call;
-	for (unsigned k : {0u, 1u, 2u, 3u, 4u, 5u})
-		call.push_back(!buffers[k] ? static_cast<Value *>(ConstantPointerNull::get(global)) : b.CreateAddrSpaceCast(buffers[k], global));
+	SmallVector<Value *, 20> call;
+	first(b, call);
 	for (unsigned k = 0; k < 3; k++)
-		call.push_back(b.CreateExtractElement(group, k));
-	call.append({lane, wave, b.getInt32(ta), b.getInt32(tb), b.getInt32(bf16)});
+		call.push_back(b.CreateExtractElement(a.group, k));
+	call.append({a.lane, a.wave});
+	for (int v : last)
+		call.push_back(b.getInt32(v));
 	Function *f = Function::Create(cast<Function>(lib->getFunction(entry))->getFunctionType(), GlobalValue::ExternalLinkage, entry, m);
 	b.CreateCall(f, call);
 	b.CreateRetVoid();
 	lib->setTargetTriple(m.getTargetTriple());
 	lib->setDataLayout(m.getDataLayout());
 	return !Linker::linkModules(m, std::move(lib), Linker::LinkOnlyNeeded);
+}
+
+// MLX's product with a matrix quantized to 4 or 8 bits (affine_qmm_t_[splitk_]<type>_t_gs_<group>_b_<bits>[_hgs_0]_alN_.._batch_0[_bm_32_bn_32]):
+// on the matrix units too, where MLX's own is plain multiply-adds. As knownGemm(), which asks it.
+static bool knownQuantized(Module &m, Function *air, StringRef rest, const MDNode *args) {
+	const bool split = rest.consume_front("splitk_"), bf16 = rest.consume_front("bfloat16_t_gs_");
+	int size = 0, bits = 0;
+	if ((!bf16 && !rest.consume_front("float16_t_gs_")) || rest.consumeInteger(10, size) || !rest.consume_front("_b_") || rest.consumeInteger(10, bits) ||
+	    (size != 32 && size != 64 && size != 128) || (bits != 4 && bits != 8))
+		return false;
+	rest.consume_front("_hgs_0");   // (a global scale, and block sizes: since MLX 0.33)
+	rest.consume_back("_bm_32_bn_32");
+	if (!is_contained({"_alN_true_batch_0", "_alN_false_batch_0", "_alN_1_batch_0", "_alN_0_batch_0", "_alN_true", "_alN_false"}, rest))
+		return false;
+	GemmArguments a;
+	if (!a.find(air, args))
+		return false;
+	for (unsigned k = 0; k < (split ? 10 : 8); k++)   // w, scales, biases, x, y (a part's sums are floats); K, N, M; depths a part, their distance
+		if (!a.buffers[k] || a.bytes[k] != (k == 0 || k > 4 || (k == 4 && split) ? 4 : 2))
+			return false;
+	return callGemmlib(m, air, "rdna4_qmm", a, [&](IRBuilder<> &b, SmallVectorImpl<Value *> &call) {
+		for (unsigned k = 0; k < 5; k++)
+			call.push_back(b.CreateAddrSpaceCast(a.buffers[k], PointerType::get(m.getContext(), 1)));
+		for (unsigned k = 5; k < 10; k++)
+			call.push_back(k < 8 || split ? static_cast<Value *>(b.CreateLoad(b.getInt32Ty(), a.buffers[k])) : b.getInt32(0));
+	}, {split, size, bits, bf16});
+}
+
+// A GEMM of MLX's that gemmlib.c does better, by its name (steel_gemm_fused_<nt><nt>_<type>_<type>_bm.._bn.._bk.._wm2_wn2_has_batch_..):
+// `air`'s body replaced with a call of gemmlib.c's. False, nothing changed, for any other function, one with batch dimensions of its own,
+// or one whose arguments are not those of the MLX that gemmlib.c was written for (0.29 to 0.32; its parameters' sizes too).
+// RDNA4_AIR2AMDGPU_GEMMLIB=0: never.
+static bool knownGemm(Module &m, Function *air, StringRef name, const MDNode *args) {
+	static const char *const env = getenv("RDNA4_AIR2AMDGPU_GEMMLIB");
+	StringRef rest = name;
+	if (env && !strcmp(env, "0"))
+		return false;
+	if (rest.consume_front("affine_qmm_t_"))
+		return knownQuantized(m, air, rest, args);
+	if (!rest.consume_front("steel_gemm_fused_") || rest.size() < 3)
+		return false;
+	const bool ta = rest[0] == 't', tb = rest[1] == 't';
+	rest = rest.drop_front(2);
+	const bool bf16 = rest.starts_with("_bfloat16_bfloat16_"), f32 = rest.starts_with("_float32_float32_");
+	if (!rest.consume_front(bf16 ? "_bfloat16_bfloat16_" : f32 ? "_float32_float32_" : "_float16_float16_"))
+		return false;
+	const char *entry = rest.starts_with("bm64_bn64_bk16_wm2_wn2_") ? (f32 ? "rdna4_gemm32_64" : "rdna4_gemm16_64")
+	                    : rest.starts_with("bm32_bn32_bk16_wm2_wn2_") ? (f32 ? "rdna4_gemm32_32" : "rdna4_gemm16_32") : nullptr;
+	if (!entry || !rest.contains("_has_batch_n_"))
+		return false;
+
+	GemmArguments a;
+	if (!a.find(air, args))
+		return false;
+	const bool add = a.buffers[2] && a.buffers[5];
+	if (!a.buffers[0] || !a.buffers[1] || !a.buffers[3] || !a.buffers[4] || a.buffers[6] || a.buffers[7] || (a.buffers[2] && !add) ||
+	    a.bytes[4] != 72 || (a.buffers[5] && a.bytes[5] != 24))   // GEMMParams, GEMMAddMMParams
+		return false;
+	SmallVector<int, 3> last = {ta, tb};
+	if (!f32)
+		last.push_back(bf16);
+	return callGemmlib(m, air, entry, a, [&](IRBuilder<> &b, SmallVectorImpl<Value *> &call) {
+		PointerType *global = PointerType::get(m.getContext(), 1);
+		for (unsigned k = 0; k < 6; k++)
+			call.push_back(!a.buffers[k] ? static_cast<Value *>(ConstantPointerNull::get(global)) : b.CreateAddrSpaceCast(a.buffers[k], global));
+	}, last);
 }
 
 #include "mesh.hpp"

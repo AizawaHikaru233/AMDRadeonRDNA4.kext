@@ -296,6 +296,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **An app with very many compute pipelines no longer fails when the card's room for code is used up.** The kext called that out of memory
   instead of out of room, and the driver, which unloads its oldest pipelines for the second, gave up. Read from the code, not seen in
   an app.
+- **MLX's 32-bit matrix multiplies run up to 2.8 times faster, its 16-bit ones up to 1.6 times.** A kernel of our own now takes the 32-bit ones
+  as well (`src/gpubundle/mlx/gemmlib.c`): the first matrix in scalar registers, the second shared once a group, no shuffle for every four
+  multiply-adds. Both kernels now start the groups that share a part of the larger matrix together, and the ones with work on every part of the card.
+  RX 9070 XT, TFLOP/s before and after, plain and transposed: float32 1024^3 7-8 -> 9, 2048^3 13-18 -> 22-25, 4096^3 11-15 -> 21-25, a
+  512-token batch through a layer of 14336 9 -> 25; float16 4096^3 62-70 -> 76-98. All of `test/mlx-ops.cpp`'s 72 operations are right,
+  `test/gemmlib-probe.c`: 0 of 640 products wrong, `test/mlx-chain.cpp` (each product's input just written by the kernel before): 0 of 32.
+- **MLX reads a prompt with a quantized model four times faster.** Products with weights of 4 or 8 bits, which such models are made of, ran on
+  plain multiply-adds; they now use the card's matrix units (`src/gpubundle/mlx/gemmlib.c`). RX 9070 XT, 32 layers of 4096x4096 in 4 bits on
+  512 tokens: 47 -> 11 ms (Apple M5: 198), on 32 tokens 4.9 -> 3.5; in 8 bits 47 -> 12 and 10 -> 4.1. One token at a time is as before (0.6).
+  `test/mlx-quantized.cpp`: 0 of 132 cases wrong.
 - **MLX's half-precision matrix multiplies run up to five times faster on the card.** The translator recognises MLX's own kernels for
   float16 and bfloat16 by name and arguments and puts ours in their place (`src/gpubundle/mlx/gemmlib.c`): bigger blocks on the matrix
   units, half the barriers, and the next step fetched while this one is multiplied. A 4096^3 product takes 1.05 ms on an RX 9070 XT,
