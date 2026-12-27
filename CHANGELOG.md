@@ -306,6 +306,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
   plain multiply-adds; they now use the card's matrix units (`src/gpubundle/mlx/gemmlib.c`). RX 9070 XT, 32 layers of 4096x4096 in 4 bits on
   512 tokens: 47 -> 11 ms (Apple M5: 198), on 32 tokens 4.9 -> 3.5; in 8 bits 47 -> 12 and 10 -> 4.1. One token at a time is as before (0.6).
   `test/mlx-quantized.cpp`: 0 of 132 cases wrong.
+- **Kernels that say how large their groups get are compiled for that.** `max_total_threads_per_threadgroup` gives each thread of a small group
+  up to twice the registers. MLX, which says it everywhere: 3x3 convolutions 19 -> 4.8 ms and 5x5 ones 52 -> 6.8 (M5: 6.9 and 18), attention of
+  512 tokens over 2048 5.3 -> 2.5 (M5: 6.5).
 - **MLX's half-precision matrix multiplies run up to five times faster on the card.** The translator recognises MLX's own kernels for
   float16 and bfloat16 by name and arguments and puts ours in their place (`src/gpubundle/mlx/gemmlib.c`): bigger blocks on the matrix
   units, half the barriers, and the next step fetched while this one is multiplied. A 4096^3 product takes 1.05 ms on an RX 9070 XT,

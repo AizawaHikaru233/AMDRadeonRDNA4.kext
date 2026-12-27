@@ -6855,7 +6855,12 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	Function *kernel = Function::Create(FunctionType::get(Type::getVoidTy(ctx), params, false), GlobalValue::ExternalLinkage, name.substr(0, 63),
 	                                    m.get());
 	kernel->setCallingConv(CallingConv::AMDGPU_KERNEL);
-	kernel->addFnAttr("amdgpu-flat-work-group-size", known ? "128,128" : "1,1024");   // (128: all 256 registers for each wave)
+	// The largest group: Metal's 1024, or what the kernel says of itself (max_total_threads_per_threadgroup), which gives each wave of a small
+	// one all 256 registers (MLX's convolution spilled with 192). Only for a driver that keeps larger groups from it (RDNA4_AIR2AMDGPU_GROUPS)
+	unsigned largest = 1024;
+	if (getenv("RDNA4_AIR2AMDGPU_GROUPS"))
+		air->getFnAttribute("max-work-group-size").getValueAsString().getAsInteger(10, largest);
+	kernel->addFnAttr("amdgpu-flat-work-group-size", known ? "128,128" : (Twine("1,") + Twine(largest >= 1 && largest <= 1024 ? largest : 1024)).str());
 	kernel->addFnAttr("rdna4-size-x-arg", std::to_string(nBuffers));   // threads_per_threadgroup.x (ldsRowShare)
 	const char *wavesEnv = getenv("RDNA4_AIR2AMDGPU_WAVES");
 	if (wavesEnv && wavesEnv[0] && strcmp(wavesEnv, "0"))
