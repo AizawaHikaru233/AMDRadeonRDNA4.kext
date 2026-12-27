@@ -1748,10 +1748,17 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 		rdna4_buffer_t pooledSyncHost = {};
 		const bool wantManagedCpu = (sm == MTLStorageModeManaged);
 		const uint64_t passedFence = [device vramFencePassed];
-		kern_return_t kr = (wantManagedCpu ? vramPoolTake(device.gpu, bytes, passedFence, &_buf, &pooledCpu, &pooledSyncHost)
-		                                   : vramPoolTake(device.gpu, bytes, passedFence, &_buf))
-		                       ? KERN_SUCCESS
-		                       : rdna4_alloc(device.gpu, bytes, &_buf);
+		bool pooled = wantManagedCpu ? vramPoolTake(device.gpu, bytes, passedFence, &_buf, &pooledCpu, &pooledSyncHost)
+		                             : vramPoolTake(device.gpu, bytes, passedFence, &_buf);
+		// Only pooled memory has to be cleared: the kext's is zero (allocLocked, by the copy engine). It was written again from here, over
+		// PCIe, for six times what the allocation takes: 3.7 ms for 16 MB (2026-12-27). So a large pooled one is given back for a new one
+		// (a managed one keeps its pooled CPU side): the zeros of 64 new 4K textures were 4 GB for the next command buffer to upload.
+		if (pooled && zeroed && bytes > (1 << 20)) {
+			rdna4_free(device.gpu, &_buf);
+			_buf = {};
+			pooled = false;
+		}
+		kern_return_t kr = pooled ? KERN_SUCCESS : rdna4_alloc(device.gpu, bytes, &_buf);
 		if (outOfMemory(kr) && dropKept(device.gpu))
 			kr = rdna4_alloc(device.gpu, bytes, &_buf);
 		if (kr == KERN_SUCCESS && wantManagedCpu) {
@@ -1773,8 +1780,15 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 				}
 			}
 		}
-		const BOOL deferZero = zeroed && wantManagedCpu && deferredVramUploadOn() && length <= kPieceMax && (length & 3) == 0 && device.gfx;
-		if (kr == KERN_SUCCESS && zeroed && !deferZero) {
+		if (kr != KERN_SUCCESS && pooledCpu) {
+			if (pooledSyncHost.handle)
+				rdna4_free(device.gpu, &pooledSyncHost);
+			vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(pooledCpu), bytes);
+		}
+		if (kr == KERN_SUCCESS && zeroed && !pooled)
+			[device invalidateComputeL2];
+		const BOOL deferZero = pooled && zeroed && wantManagedCpu && deferredVramUploadOn() && length <= kPieceMax && (length & 3) == 0 && device.gfx;
+		if (kr == KERN_SUCCESS && zeroed && pooled && !deferZero) {
 			static const uint8_t kZeros[256 * 1024] = {};
 			for (uint64_t off = 0; off < bytes && kr == KERN_SUCCESS; off += sizeof kZeros)
 				kr = rdna4_write(device.gpu, &_buf, off, kZeros, MIN((uint64_t)sizeof kZeros, bytes - off));

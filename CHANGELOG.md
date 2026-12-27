@@ -11,6 +11,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   16 lights in a loop: 59 to 17, a kernel: 38 to 20, 64 pipelines asked for at once: 450 to 120-200. A translator that crashes still costs
   only its own function. `RDNA4_TRANSLATOR_PIPE=0` in a program's environment: one for each function, as before. `test/translator-pipe.py`: the same bytes both
   ways for 151 functions; `test/pipeline-bench.m` measures.
+- **New buffers and textures are made up to five times sooner, without a stall after many of them.** The kext gives out memory that the card has
+  cleared; the driver cleared it a second time from the CPU, over PCIe, or left that to the next command buffer. 200 new 4K textures made
+  one wait 0.9 s. Now only small memory used again is cleared so. RX 9070 XT: a private buffer of 16 MB 3.9 to 0.8 ms, a managed
+  4096x4096 texture 14 to 6 ms, writing all of it 16 to 5 ms. `test/new-memory-probe.m`: 0 of 696 cases wrong.
 - **Drawing fills pixels at the card's full rate, up to four times what it was.** Private render targets lay in the card's memory row by row,
   which the hardware writes at a quarter of its speed; those of 64 KiB and more are now kept in tiles, with the card's binning on.
   RX 9070 XT, 4096x4096, in billions of pixels a second: RGBA8 99 to 399, blended with an alpha equation of its own 49 to 209, RGBA16Float
