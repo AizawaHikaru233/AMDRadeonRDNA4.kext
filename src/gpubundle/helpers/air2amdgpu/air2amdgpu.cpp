@@ -95,6 +95,7 @@
 #include <grp.h>
 #include <map>
 #include <string>
+#include <poll.h>
 #include <unistd.h>
 #include <vector>
 
@@ -7271,7 +7272,76 @@ static int serve() {
 	}
 }
 
+// One function of a file into another; what it is on stdout: "<name> <buffers> <written>"
+static int translateFile(const char *from, const char *name, const char *to) {
+	auto input = MemoryBuffer::getFile(from);
+	if (!input)
+		return fail("cannot read " + std::string(from));
+	Kernel k {};
+	const std::string why = translate((*input)->getBuffer(), name, k);
+	if (!why.empty())
+		return fail(why);
+	std::error_code ec;
+	raw_fd_ostream out(to, ec, sys::fs::OF_None);
+	if (ec)
+		return fail("cannot write " + std::string(to) + ": " + ec.message());
+	out << k.hsaco;
+	outs() << name << " " << k.buffers << " " << k.written << "\n";
+	return 0;
+}
+
+// --pipe: the Metal driver's translator for one function after another, as starting this program takes as long as translating a small
+// shader. A request on stdin: u32 bytes, then strings that each end in a 0: the input, the function, the output, and the settings that
+// differ from function to function, all of them ("NAME=value", or "NAME" for one that is not set). The answer: what a run for that one
+// function prints, then a 0. It exits when the app is gone, after kIdleMs without a request, or when it cannot translate another; a
+// translation that crashes ends it, and the driver runs the function on its own.
+static int servePipe() {
+	constexpr int kIdleMs = 10000;
+	constexpr uint32_t kMostBytes = 1 << 20;
+	const auto readAll = [](void *to, size_t bytes) {
+		for (char *at = static_cast<char *>(to); bytes;) {
+			pollfd wait = {STDIN_FILENO, POLLIN, 0};
+			const int ready = poll(&wait, 1, kIdleMs);
+			const ssize_t got = ready > 0 ? read(STDIN_FILENO, at, bytes) : ready;
+			if (got < 0 && errno == EINTR)
+				continue;
+			if (got <= 0)
+				return false;
+			at += got, bytes -= got;
+		}
+		return true;
+	};
+	while (!gLldSpent) {
+		uint32_t bytes = 0;
+		if (!readAll(&bytes, sizeof bytes) || !bytes || bytes > kMostBytes)
+			break;
+		std::string request(bytes, 0);
+		if (!readAll(request.data(), bytes) || request.back())
+			break;
+		std::vector<char *> words;
+		for (size_t at = 0; at < bytes; at += strlen(&request[at]) + 1)
+			words.push_back(&request[at]);
+		if (words.size() < 3)
+			break;
+		for (size_t i = 3; i < words.size(); i++) {
+			char *const value = strchr(words[i], '=');
+			if (value)
+				*value = 0, setenv(words[i], value + 1, 1);
+			else
+				unsetenv(words[i]);
+		}
+		translateFile(words[0], words[1], words[2]);
+		outs() << '\0';
+		outs().flush();
+	}
+	return 0;
+}
+
 int main(int argc, char **argv) {
+	const bool piped = argc == 2 && StringRef(argv[1]) == "--pipe";
+	if (piped)   // not the app's child: an app that waits for all of its children would wait for this one
+		if (const pid_t child = fork())
+			_exit(child < 0);
 	InitializeAllTargets();
 	InitializeAllTargetMCs();
 	InitializeAllAsmPrinters();
@@ -7282,21 +7352,10 @@ int main(int argc, char **argv) {
 	cl::ParseCommandLineOptions(2, llvmArgs);
 	if (argc == 2 && StringRef(argv[1]) == "--serve")
 		return serve();
+	if (piped)
+		return servePipe();
 	gHighLevels = argc == 5 && StringRef(argv[4]) == "levels-high";
 	if (argc != 4 && !gHighLevels)
-		return fail("usage: air2amdgpu <kernel.air|.metallib> <kernel name> <out.hsaco>  |  air2amdgpu --serve");
-	auto input = MemoryBuffer::getFile(argv[1]);
-	if (!input)
-		return fail("cannot read " + std::string(argv[1]));
-	Kernel k {};
-	const std::string why = translate((*input)->getBuffer(), argv[2], k);
-	if (!why.empty())
-		return fail(why);
-	std::error_code ec;
-	raw_fd_ostream out(argv[3], ec, sys::fs::OF_None);
-	if (ec)
-		return fail("cannot write " + std::string(argv[3]) + ": " + ec.message());
-	out << k.hsaco;
-	outs() << argv[2] << " " << k.buffers << " " << k.written << "\n";
-	return 0;
+		return fail("usage: air2amdgpu <kernel.air|.metallib> <kernel name> <out.hsaco>  |  air2amdgpu --serve  |  air2amdgpu --pipe");
+	return translateFile(argv[1], argv[2], argv[3]);
 }

@@ -215,7 +215,8 @@ games under Wine), `Localizable.xcstrings` (the translations), `check.swift` (ru
 | `*-test.cpp`, `test-*` | The other host tests, one subject each, run by `make test`. |
 | `check-isa.sh` | Every shader word the kext runs, against LLVM's assembler. |
 | `ref/` | The tables taken from Linux that the tests compare against. |
-| `*-probe.*`, `fillrate.m`, `metal-bench.m`, `mlx-*.cpp` | Programs for the card, one Metal, OpenGL or OpenCL feature each; the first comment says how to build and run one. |
+| `*-probe.*`, `fillrate.m`, `metal-bench.m`, `pipeline-bench.m`, `mlx-*.cpp` | Programs for the card, one Metal, OpenGL or OpenCL feature each; the first comment says how to build and run one. |
+| `translator-pipe.py` | The translator kept for one function after another against one started for each: the same code, and the time. |
 | `native/` | The first native-Metal checks (`docs/native-metal-spike.md`), run by `mtlprobe native`. |
 | `vulkan/` | The Vulkan driver's test programs (`n48nprobe`, `vkprobe`, `swapprobe`, `winprobe`, `coopprobe`, the FSR 4 probes) and `build-app.sh` (Khronos's `vkcube`, `make vkcube`). |
 | `video/` | Decoding and encoding through VideoToolbox and ImageIO, to compare with a CPU decode. |

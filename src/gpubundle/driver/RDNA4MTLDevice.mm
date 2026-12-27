@@ -76,7 +76,10 @@
 #include <unordered_set>
 #include <algorithm>
 #include <map>
+#include <fcntl.h>
+#include <poll.h>
 #include <spawn.h>
+#include <thread>
 #include <mach/mach.h>   // (posix_spawnattr_setexceptionports_np)
 #include <sys/wait.h>
 #include <crt_externs.h>
@@ -6339,6 +6342,135 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 	return why;
 }
 
+// Starts the translator, what it prints into fds[1]. Without the app's exception ports: a translator that crashes is a function that did not
+// translate, not the app's crash. A child inherits its parent's task exception ports, and a game's crash handler (Crashpad) took each
+// translator abort for the game's own and the game quit seconds later (2026-12-04).
+static bool startTool(const char *const *argv, char *const *environment, int input, const int fds[2], short flags, pid_t *pid)
+{
+	posix_spawn_file_actions_t actions;
+	posix_spawnattr_t attr;
+	posix_spawn_file_actions_init(&actions);
+	if (input >= 0)
+		posix_spawn_file_actions_adddup2(&actions, input, 0);
+	posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
+	posix_spawn_file_actions_adddup2(&actions, fds[1], 2);
+	posix_spawn_file_actions_addclose(&actions, fds[0]);
+	posix_spawnattr_init(&attr);
+	posix_spawnattr_setflags(&attr, flags);
+	posix_spawnattr_setexceptionports_np(&attr, EXC_MASK_ALL, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
+	const bool started = !posix_spawn(pid, argv[0], &actions, &attr, (char *const *)argv, environment);
+	posix_spawnattr_destroy(&attr);
+	posix_spawn_file_actions_destroy(&actions);
+	return started;
+}
+
+// The translators that wait for their next function (air2amdgpu.cpp servePipe): starting one took as long as translating a small shader, so
+// a new pipeline took 50 ms (2026-12-27). Each thread that translates takes one, or starts one, and puts it back.
+struct Translator { int in, out; };
+static std::mutex &gTranslatorsLock = *new std::mutex;   // (never destroyed: diagEnv)
+static std::vector<Translator> &gTranslators = *new std::vector<Translator>;
+static pid_t gTranslatorsOf;   // the process they work for: not a child it forked, which has the same pipes
+
+static bool startTranslator(const char *tool, Translator &t)
+{
+	int in[2], out[2];
+	if (pipe(in))
+		return false;
+	if (pipe(out)) {
+		close(in[0]), close(in[1]);
+		return false;
+	}
+	for (int fd : { in[0], in[1], out[0], out[1] })
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+	fcntl(in[1], F_SETNOSIGPIPE, 1);
+	const char *const argv[] = { tool, "--pipe", NULL };
+	pid_t pid = 0;
+	// (POSIX_SPAWN_CLOEXEC_DEFAULT: it outlives the call, and would hold every file and pipe the app has open)
+	const bool started = startTool(argv, *_NSGetEnviron(), in[0], out, POSIX_SPAWN_CLOEXEC_DEFAULT, &pid);
+	close(in[0]), close(out[1]);
+	if (started)
+		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}   // (it leaves its own child to do the work)
+	t = { in[1], out[0] };
+	if (!started)
+		close(t.in), close(t.out);
+	return started;
+}
+
+// What the translator says to `request` (servePipe has the form); nil: none to be had, or it ended before its answer was whole
+static NSData *askTranslator(const char *tool, const std::string &request)
+{
+	static const char *const pipes = getenv("RDNA4_TRANSLATOR_PIPE");   // (diagnostic: 0 starts one for each function, as before)
+	if (pipes && !atoi(pipes))
+		return nil;
+	Translator t = { -1, -1 };
+	{
+		std::lock_guard<std::mutex> hold(gTranslatorsLock);
+		if (gTranslatorsOf != getpid())
+			gTranslators.clear(), gTranslatorsOf = getpid();
+		while (!gTranslators.empty() && t.in < 0) {
+			t = gTranslators.back();
+			gTranslators.pop_back();
+			pollfd gone = { t.out, POLLIN, 0 };
+			if (poll(&gone, 1, 0))   // (nothing to read yet, so: it exited after its idle time)
+				close(t.in), close(t.out), t.in = -1;
+		}
+	}
+	if (t.in < 0 && !startTranslator(tool, t))
+		return nil;
+	const uint32_t bytes = (uint32_t)request.size();
+	const std::string whole = std::string((const char *)&bytes, sizeof bytes) + request;
+	bool ok = true;
+	for (size_t at = 0; ok && at < whole.size();) {
+		const ssize_t put = write(t.in, whole.data() + at, whole.size() - at);
+		if (put > 0)
+			at += (size_t)put;
+		else
+			ok = put < 0 && errno == EINTR;
+	}
+	NSMutableData *said = [NSMutableData data];
+	char chunk[4096];
+	while (ok && (!said.length || ((const char *)said.bytes)[said.length - 1])) {
+		const ssize_t got = read(t.out, chunk, sizeof chunk);
+		if (got > 0)
+			[said appendBytes:chunk length:(NSUInteger)got];
+		else
+			ok = got < 0 && errno == EINTR;
+	}
+	if (!ok) {
+		close(t.in), close(t.out);
+		return nil;
+	}
+	said.length--;
+	std::lock_guard<std::mutex> hold(gTranslatorsLock);
+	gTranslators.push_back(t);
+	return said;
+}
+
+// What a translator started for one function alone says, with `added` in its environment, and its exit status; nil: it could not be started
+static NSData *runTranslator(const char *const *argv, std::vector<std::string> &added, int *status)
+{
+	std::vector<char *> environment;
+	for (char **e = *_NSGetEnviron(); *e; e++)
+		environment.push_back(*e);
+	for (std::string &one : added)
+		environment.push_back(one.data());
+	environment.push_back(NULL);
+	int fds[2];
+	pid_t pid = 0;
+	if (pipe(fds))
+		return nil;
+	const bool started = startTool(argv, environment.data(), -1, fds, 0, &pid);
+	close(fds[1]);
+	NSMutableData *said = [NSMutableData data];
+	char chunk[4096];
+	for (ssize_t got; started && ((got = read(fds[0], chunk, sizeof chunk)) > 0 || (got < 0 && errno == EINTR));)
+		if (got > 0)
+			[said appendBytes:chunk length:(NSUInteger)got];
+	close(fds[0]);
+	while (started && waitpid(pid, status, 0) < 0 && errno == EINTR) {}
+	return started ? said : nil;
+}
+
 // (ponytail: translated through the kext, for a sandboxed process, a function is not told `alpha`)
 static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
                                      unsigned colours)
@@ -6402,66 +6534,41 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 	}
 	// posix_spawn and waitpid, not NSTask: -waitUntilExit runs the calling thread's run loop while it waits, and on an app's main thread
 	// that ran the app's own sources, which came back into OpenGL under the context's lock (kitty hung for good, 2026-11-21)
-	int fds[2];
-	pid_t pid = 0;
-	posix_spawn_file_actions_t actions;
 	// (no "levels-high": this driver records levels of textures 0-15 only, so a shader that reads textures 16-30 samples level 0)
 	const char *argv[] = { tool.fileSystemRepresentation, input.fileSystemRepresentation, function.name.UTF8String, out.fileSystemRepresentation,
 		                   NULL };
-	bool started = !pipe(fds);
-	if (started) {
-		posix_spawn_file_actions_init(&actions);
-		posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
-		posix_spawn_file_actions_adddup2(&actions, fds[1], 2);
-		posix_spawn_file_actions_addclose(&actions, fds[0]);
-		static char scratchOk[] = "RDNA4_ALLOW_SCRATCH=1";   // (translatorEnv)
-		static char drawScratch[] = "RDNA4_DRAW_SCRATCH=1";   // (gfxScratch; it only turns refusals into translations, so no part of the cache's key)
-		static char toOne[] = "RDNA4_AIR2AMDGPU_ALPHA=o", inZ[] = "RDNA4_AIR2AMDGPU_ALPHA=z", both[] = "RDNA4_AIR2AMDGPU_ALPHA=oz";
-		const unsigned env = translatorEnv(stage, alpha, device.gpu, colours);
-		char together[32];
-		snprintf(together, sizeof together, "RDNA4_AIR2AMDGPU_MRT=%u", MAX(env >> 16, 1u));
-		const bool withMrt = env & 1, withScratch = env & 2;
-		std::vector<char *> environment;
-		for (char **e = *_NSGetEnviron(); *e; e++)
-			environment.push_back(*e);
-		environment.push_back(drawScratch);
-		if (withMrt)
-			environment.push_back(together);
-		if (withScratch)
-			environment.push_back(scratchOk);
-		if (alpha & 3)
-			environment.push_back((alpha & 3) == kAlphaToOne ? toOne : (alpha & 3) == kAlphaInZ ? inZ : both);
-		static char smaller[] = "RDNA4_AIR2AMDGPU_GROUPS=512";
-		if (!(alpha & kLargeGroups))
-			environment.push_back(smaller);
-		environment.push_back(NULL);
-		// Without the app's exception ports: a translator that crashes is a function that did not translate, not the app's crash. A
-		// child inherits its parent's task exception ports, and a game's crash handler (Crashpad) took each translator abort
-		// for the game's own and the game quit seconds later (2026-12-04).
-		posix_spawnattr_t attr;
-		posix_spawnattr_init(&attr);
-		posix_spawnattr_setexceptionports_np(&attr, EXC_MASK_ALL, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
-		started = !posix_spawn(&pid, argv[0], &actions, &attr, (char *const *)argv, environment.data());
-		posix_spawnattr_destroy(&attr);
-		posix_spawn_file_actions_destroy(&actions);
-		close(fds[1]);
-		if (!started)
-			close(fds[0]);
+	const unsigned env = translatorEnv(stage, alpha, device.gpu, colours);
+	const std::string together = std::to_string(MAX(env >> 16, 1u));
+	const struct { const char *name, *value; } settings[] = {
+		{ "RDNA4_DRAW_SCRATCH", "1" },   // (gfxScratch; it only turns refusals into translations, so no part of the cache's key)
+		{ "RDNA4_AIR2AMDGPU_MRT", env & 1 ? together.c_str() : NULL },
+		{ "RDNA4_ALLOW_SCRATCH", env & 2 ? "1" : NULL },   // (translatorEnv)
+		{ "RDNA4_AIR2AMDGPU_ALPHA", (alpha & 3) == kAlphaToOne ? "o" : (alpha & 3) == kAlphaInZ ? "z" : alpha & 3 ? "oz" : NULL },
+		{ "RDNA4_AIR2AMDGPU_GROUPS", alpha & kLargeGroups ? NULL : "512" },
+	};
+	std::string request;
+	std::vector<std::string> added;
+	for (int k = 1; k < 4; k++)
+		request.append(argv[k]).push_back(0);
+	for (const auto &one : settings) {
+		if (getenv(one.name))   // (the app's own environment has it: that holds)
+			continue;
+		request.append(one.name);
+		if (one.value)
+			added.push_back(std::string(one.name) + "=" + one.value), request.append("=").append(one.value);
+		request.push_back(0);
 	}
-	if (!started) {   // not allowed to (a sandbox): through the kext
-		NSError *why = translateByKext(device.gpu, air ?: [NSData dataWithContentsOfFile:input], function.name, blob, buffers);
-		if (scratch)
-			[NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
-		return why;
-	}
-	NSMutableData *said = [NSMutableData data];
-	char chunk[4096];
-	for (ssize_t got; (got = read(fds[0], chunk, sizeof chunk)) > 0 || (got < 0 && errno == EINTR);)
-		if (got > 0)
-			[said appendBytes:chunk length:(NSUInteger)got];
-	close(fds[0]);
 	int status = 0;
-	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+	NSData *said = askTranslator(argv[0], request);
+	if (!said) {   // one for this function alone
+		said = runTranslator(argv, added, &status);
+		if (!said) {   // not allowed to (a sandbox): through the kext
+			NSError *why = translateByKext(device.gpu, air ?: [NSData dataWithContentsOfFile:input], function.name, blob, buffers);
+			if (scratch)
+				[NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
+			return why;
+		}
+	}
 	static std::atomic<int> kept;
 	if (scratch && getenv("RDNA4_KEEP_AIR"))   // (diagnostic: the AIR translated, kept in the app's temporary directory, numbered)
 		[NSFileManager.defaultManager moveItemAtPath:scratch toPath:[scratch stringByAppendingFormat:@".%d", kept++] error:nil];
@@ -8417,20 +8524,38 @@ static BOOL integerFormat(MTLPixelFormat f)
 			_dynamicAttributes |= 1u << i;
 		memcpy(_attributeRecords[i], rec, sizeof rec);
 	}
+	// The vertex function on a thread of its own meanwhile: a new pipeline takes as long as the slower of the two. (Not on a dispatch
+	// queue: an app that makes pipelines on all of its threads would wait there for a thread.)
+	const id<MTLFunction> vertex = fn[0];
+	NSArray *const vertexLinked = linkedFunctions(desc.vertexLinkedFunctions);
+	NSData *const vertexStage = glStageData(desc, 0);
+	__block NSData *vertexBlob = nil;
+	std::thread ahead(^{
+		@autoreleasepool {
+			NSData *blob = nil;
+			uint32_t unused;
+			if (!translateFunction(vertex, vertexLinked, vertexStage, 0, &blob, &unused))
+				vertexBlob = blob;
+		}
+	});
 	for (int k = 1; k >= 0; k--) {   // (the fragment function first: whether it reads its primitive's id)
 		uint32_t unused;
 		NSData *blob = nil;
 		_names = [NSString stringWithFormat:@"%@ / %@", fn[0].name, fn[1].name];
 		const BOOL notRun = k && _rasterizationOff;
-		NSArray *linked = _linked[k] = notRun ? nil : linkedFunctions(k ? desc.fragmentLinkedFunctions : desc.vertexLinkedFunctions);
-		NSData *stage = notRun ? nil : glStageData(desc, k);
+		NSArray *linked = _linked[k] = notRun ? nil : k ? linkedFunctions(desc.fragmentLinkedFunctions) : vertexLinked;
+		NSData *stage = notRun ? nil : k ? glStageData(desc, k) : vertexStage;
 		if (!k && readsPrimitiveId(_blob[1]) && !([fn[0] isKindOfClass:[RDNA4VertexVariant class]])) {
 			fn[0] = [[RDNA4VertexVariant alloc] initWithFunction:fn[0] stage:stage as:@":primitive-id"];
 			_primitiveId = YES;
 		}
 		const unsigned alpha = k && !notRun ? alphaOf(desc) : 0;
 		const unsigned colours = k && !notRun ? severalColours(desc) : 0;
-		NSError *why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
+		if (!k) {
+			ahead.join();
+			blob = fn[0] == vertex ? vertexBlob : nil;
+		}
+		NSError *why = blob ? nil : translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
 		if (why)   // once more: the helper may have been out of memory or busy
 			why = translateFunction(fn[k], linked, stage, alpha, &blob, &unused, colours);
 		if (why) {

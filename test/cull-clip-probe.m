@@ -2,7 +2,7 @@
 // Metal pipeline, checked on the card. A triangle that is clockwise or counter-clockwise on screen is drawn with every cull mode and
 // front-face winding, at ndc z -0.25 and 0.5, once as Metal and once as OpenGL (48 cases), on a viewport of positive height as a window's
 // drawable has. The OpenGL pipeline gets the viewport's depth range as that renderer hands it over (znear 0.5, zfar 1) and is expected to
-// cull as asked and to keep clip depth -w..w. The Metal pipeline culls nothing, as before, and clips depth below 0. It prints one line
+// keep clip depth -w..w; the Metal pipeline clips depth below 0. Both cull as asked. It prints one line
 // per wrong case and "N of 48 cases wrong"; exit 0 when none is.
 //
 //   clang -fobjc-arc -O1 test/cull-clip-probe.m -framework Foundation -framework Metal -framework IOKit -o /tmp/cull-clip-probe
@@ -71,8 +71,8 @@ int main(void) { @autoreleasepool {
             uint8_t px[4] = {0};
             [colour getBytes:px bytesPerRow:256 fromRegion:MTLRegionMake2D(32, 32, 1, 1) mipmapLevel:0];
             const int front = cw != ccwFront;
-            // Metal's draws here: nothing culled (as before this change), z below 0 clipped. OpenGL's: culled as asked, -w..w kept.
-            const int want = gl ? !((cull == 1 && front) || (cull == 2 && !front)) : !zi;
+            // Culled as asked; Metal's clipped at z below 0, OpenGL's kept from -w to w
+            const int want = !((cull == 1 && front) || (cull == 2 && !front)) && (gl || !zi);
             n++;
             if ((px[0] > 128) != want) { failed++; printf("FAIL %s cull %d, %s front, drawn %s on screen, z %g: %s\n", gl ? "OpenGL" : "Metal", cull, ccwFront ? "CCW" : "CW", cw ? "CW" : "CCW", params[0], want ? "missing" : "drawn"); }
         }
