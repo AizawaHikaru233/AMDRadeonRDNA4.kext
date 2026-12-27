@@ -392,9 +392,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   translated through the kext. `RDNA4_MRT=0`: as before. `test/multi-target-probe.m`: 0 of 78 cases wrong (14 before).
 - **Cube maps and shadow cascades drawn in one pass are up to four times faster** (#192, by @shaderforge). A draw whose vertex function picks
   the layer or the viewport ran once for each; it is now one draw. RX 9070 XT: a cube map 0.90 to 0.23 ms, four shadow cascades 1.09 to
-  0.41. Primitives in overlapping viewports blend in their order. Multisampled layers, several attachments and fragment functions that
-  read their target or write memory are still a draw a layer. `RDNA4_LAYERDRAWS=0`: as before. `test/layered-draw-probe.m`: 0 of 53
+  0.41. Primitives in overlapping viewports blend in their order. Multisampled layers and fragment functions that read their target or
+  write memory are still a draw a layer. `RDNA4_LAYERDRAWS=0`: as before. `test/layered-draw-probe.m`: 0 of 53
   cases wrong (2 before).
+- **Layered passes with several colour attachments take one draw as well**: each of them now gets its slices, where such a draw still ran once a
+  layer. RX 9070 XT, 20 draws of 21600 vertices to the six faces of a cube map into four attachments with depth: 1590 to 930 us on the card.
+  `test/multi-target-probe.m` has nine more cases (layers of eight attachments that differ, a mip level, attachments missing, masked or of
+  different sizes): 0 of 87 wrong. Mesh pipelines into several attachments are translated once instead of twice.
 - **Kernels can take a `[[stage_in]]`** (#188, by @shaderforge), with `[[grid_size]]`, `[[grid_origin]]`, step functions, index buffers and
   strides, in indirect command buffers too; they got no pipeline. MoltenVK runs the vertex stage before tessellation this way.
   `test/compute-stage-in-probe.m`: 0 of 20 cases wrong.
