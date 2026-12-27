@@ -15827,6 +15827,70 @@ enum { kLogRingHead = 20 };
 		antiLagPace(self);
 }
 
+- (void)becomeScheduled
+{
+	surfacesWritten(_writtenSurfaces);
+	_scheduledUs = nowUs();
+	_status = MTLCommandBufferStatusScheduled;
+	if (--gUnscheduled <= 0) {
+		std::lock_guard<std::mutex> hold(gScheduledLock);
+
+		gAllScheduled.notify_all();
+	}
+	dispatch_group_leave(_scheduledGroup);
+	NSArray<MTLCommandBufferHandler> *scheduled = [_scheduled copy];
+	// given up once run, as the completed ones: a handler holding its command buffer (iTerm2's) kept it, its set*Bytes buffers and
+	// its ops alive for good, 52 small buffers a frame, until the client's buffer quota ran out and iTerm2 crashed (2026-11-21)
+	[_scheduled removeAllObjects];
+	if (scheduled.count)
+		dispatch_async(_queue.handlers, ^{
+			for (MTLCommandBufferHandler h in scheduled)
+				h(self);
+		});
+}
+// Its work done and its error known: its signals, its drawables, its handlers
+- (void)becomeDone
+{
+	letGoLater(_ops);
+	_ops = nil;
+	for (id<MTLDrawable> d in _drawables)
+		[d present];
+	[_drawables removeAllObjects];
+	[self leavesInPlace];
+	for (NSArray *s in _signals)
+		eventSignal(s[0], [s[1] unsignedLongLongValue]);
+	[_signals removeAllObjects];
+	_status = _error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
+
+	if (--gUndone <= 0) {
+		std::lock_guard<std::mutex> hold(gScheduledLock);
+
+		gAllScheduled.notify_all();
+	}
+
+	statAdd(kStatBuffers, 1);
+	statReport();
+	// the handlers on the queue's handler queue, in order (one that waits for the app's main thread must not stop the GPU work behind
+	// it), then waitUntilCompleted returns, as Metal's does
+	NSArray<MTLCommandBufferHandler> *completed = [_completed copy];
+	[_completed removeAllObjects];
+	[self dropSlot];   // (before the handlers: one of them may take a new command buffer)
+	const uint64_t inFlightId = _inFlightId;
+	if (completed.count) {
+		dispatch_async(_queue.handlers, ^{
+			for (MTLCommandBufferHandler h in completed)
+				h(self);
+			[self letGo];
+			dispatch_group_leave(_done);
+			noteDoneCb(inFlightId);
+		});
+	} else {
+		[self letGo];
+		dispatch_group_leave(_done);
+		noteDoneCb(inFlightId);
+	}
+}
+
 // Its steps on the device's work queue (the queue calls it in enqueue order).
 - (void)submit
 {
@@ -15849,7 +15913,6 @@ enum { kLogRingHead = 20 };
 		const uint64_t started = nowUs();
 		self->_startedUs = started;
 		statAdd(kStatWaitUs, started - self->_committedUs);
-		dispatch_queue_t handlers = self->_queue.handlers;
 		NSError *why = nil;
 		uint64_t slowest = 0, slowestAt = 0;   // its longest step (a command buffer of 200 ms or more is logged: the pointer stood at times)
 		// (RDNA4_DRAWTIME) the work queue's timeline of command buffers 300 to 305: where it waited (MetalQuake, 2026-11-24)
@@ -15945,26 +16008,7 @@ enum { kLogRingHead = 20 };
 		}
 		if (tl)
 			RLOG(@"RDNA4MTL timeline: cb %u submitted at +%.2f ms", cbNumber, (nowUs() - started) / 1e3);
-		void (^scheduledNow)(void) = ^{
-			surfacesWritten(self->_writtenSurfaces);
-			self->_scheduledUs = nowUs();
-			self->_status = MTLCommandBufferStatusScheduled;
-			if (--gUnscheduled <= 0) {
-				std::lock_guard<std::mutex> hold(gScheduledLock);
-
-				gAllScheduled.notify_all();
-			}
-			dispatch_group_leave(self->_scheduledGroup);
-			NSArray<MTLCommandBufferHandler> *scheduled = [self->_scheduled copy];
-			// given up once run, as the completed ones: a handler holding its command buffer (iTerm2's) kept it, its set*Bytes buffers and
-			// its ops alive for good, 52 small buffers a frame, until the client's buffer quota ran out and iTerm2 crashed (2026-11-21)
-			[self->_scheduled removeAllObjects];
-			if (scheduled.count)
-				dispatch_async(handlers, ^{
-					for (MTLCommandBufferHandler h in scheduled)
-						h(self);
-				});
-		};
+		void (^scheduledNow)(void) = ^{ [self becomeScheduled]; };
 		// A buffer that drew into shadows (surfaces the card cannot draw in place) or a held surface another process reads
 		// right away (e.g. a screenshot IOSurface when WindowServer/capture IPC waits on waitUntilScheduled, or an unshared
 		// app drawable) is scheduled only once its pixels are back in the surface's host memory, so readers never race the
@@ -16036,44 +16080,7 @@ enum { kLogRingHead = 20 };
 			RTRACE(60, @"command buffer %@: %lu steps, %lu draws, %lu drawables%@%@", self.label ?: @"-", (unsigned long)self->_ops.count,
 			       (unsigned long)self->_draws.count, (unsigned long)self->_drawables.count, self->_error ? @": " : @"",
 			       self->_error.localizedDescription ?: @"");
-			letGoLater(self->_ops);
-			self->_ops = nil;
-			for (id<MTLDrawable> d in self->_drawables)
-				[d present];
-			[self->_drawables removeAllObjects];
-			[self leavesInPlace];
-			for (NSArray *s in self->_signals)
-				eventSignal(s[0], [s[1] unsignedLongLongValue]);
-			[self->_signals removeAllObjects];
-			self->_status = self->_error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
-
-			if (--gUndone <= 0) {
-				std::lock_guard<std::mutex> hold(gScheduledLock);
-
-				gAllScheduled.notify_all();
-			}
-
-			statAdd(kStatBuffers, 1);
-			statReport();
-			// the handlers on the queue's handler queue, in order (one that waits for the app's main thread must not stop the GPU work behind
-			// it), then waitUntilCompleted returns, as Metal's does
-			NSArray<MTLCommandBufferHandler> *completed = [self->_completed copy];
-			[self->_completed removeAllObjects];
-			[self dropSlot];   // (before the handlers: one of them may take a new command buffer)
-			const uint64_t inFlightId = self->_inFlightId;
-			if (completed.count) {
-				dispatch_async(handlers, ^{
-					for (MTLCommandBufferHandler h in completed)
-						h(self);
-					[self letGo];
-					dispatch_group_leave(self->_done);
-					noteDoneCb(inFlightId);
-				});
-			} else {
-				[self letGo];
-				dispatch_group_leave(self->_done);
-				noteDoneCb(inFlightId);
-			}
+			[self becomeDone];
 			// (on the work queue: an overlapped command buffer ends on the finishing queue, and the write-back writes the gfx ring)
 			// Not in an app that never made a held surface: a thread switch and a 100 ms timer a command buffer, for nothing.
 			if (heldOn() || (appHeld() && gHeldAlive))
