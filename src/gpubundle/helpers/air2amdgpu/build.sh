@@ -19,10 +19,10 @@ mkdir -p "$B"
 # rtlib.c (ray queries) and gemmlib.c (matrix multiplies) as gfx1201 bitcode, embedded in air2amdgpu.cpp: <name>.h beside the .c, committed
 # like src/kext/pvgpu/mtlkernels.h. Only when the .c changed: the bitcode differs between clang builds (23.1.1 and 23.1.7 give different bytes), so
 # regenerating it on every build left the committed header modified on every machine but one (`touch` the .c forces it).
-library() {   # <path without .c> <optimisation>
+library() {   # <path without .c> <optimisation flags>
 	local n; n=$(basename "$1")
 	[ ! -f "$1.h" ] || [ "$1.c" -nt "$1.h" ] || return 0
-	"$LLVM/bin/clang" -x c -target amdgcn-amd-amdhsa -mcpu=gfx1201 "$2" -Wno-everything -nogpulib -ffreestanding -emit-llvm -c "$1.c" -o "$B/$n.bc"
+	"$LLVM/bin/clang" -x c -target amdgcn-amd-amdhsa -mcpu=gfx1201 $2 -Wno-everything -nogpulib -ffreestanding -emit-llvm -c "$1.c" -o "$B/$n.bc"
 	python3 - "$B/$n.bc" "$1.h" "$1" <<'PY'
 import sys
 binf, out, src = sys.argv[1:]
@@ -34,7 +34,7 @@ open(out, 'w').write('\n'.join([f'// {name}.h: {src}.c as gfx1201 bitcode, gener
 PY
 }
 library src/gpubundle/helpers/air2amdgpu/rtlib -O2
-library src/gpubundle/mlx/gemmlib -O1
+library src/gpubundle/mlx/gemmlib "-O1 -Xclang -disable-llvm-passes"   # (optimised once inlined, its variant known: a tenth of the size)
 
 # LLVM and lld for x86_64 with only the AMDGPU backend, static libraries, in Build/llvm (once).
 LLVM_VERSION=23.1.1

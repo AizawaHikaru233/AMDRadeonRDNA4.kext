@@ -39,7 +39,8 @@ enum { kMtlcNext = 0, kMtlcDeliver = 1 };
 
 /* A visible function table's memory: 64-bit words, the first {u32 entries, u32 tag}, then for each entry the number of its function (1 .. in
  * the order the pipeline's linked functions were given to the translator; 0: none). The kernel calls only through a table that has its own
- * tag, which is made of the linked functions' names: from RDNA4_MTLC_TABLE_TAG, one after the other, each with its terminating zero. */
+ * tag, which is made of the linked functions' names: from RDNA4_MTLC_TABLE_TAG, one after the other, each with its terminating zero. Those
+ * of functions added to a finished pipeline are not in it: the new pipeline calls through the old one's tables too. */
 #define RDNA4_MTLC_TABLE_TAG 0x811c9dc5u
 static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
 {

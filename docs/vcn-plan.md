@@ -1,6 +1,9 @@
 # Hardware video decode and encode (VCN), plan
 
-Status, 2026-11-29: step 0 is done. On the card, the kext starts VCN 5 (`rdna4-vcn=1`, src/kext/vcn/vcn.cpp), the MM hub translates
+Status, 2026-12-27: done and on by default: decoding H.264, HEVC, VP9 and AV1 and encoding H.264, HEVC and AV1 through VideoToolbox
+(the README's *Hardware video*). What follows is the plan and its first runs.
+
+Earlier status, 2026-11-29: step 0 is done. On the card, the kext starts VCN 5 (`rdna4-vcn=1`, src/kext/vcn/vcn.cpp), the MM hub translates
 client address spaces for it, the Vulkan interface has a video queue (ABI 1.10), and RADV's Vulkan Video decodes H.264
 through it (mesa-patches/0011): an 8-frame 1280x720 clip decoded by `ffmpeg -hwaccel vulkan` (tools/build/ffmpeg-vulkan.sh)
 gives the same bytes as the CPU decode. Next: step 1, picking the route to VideoToolbox. Goal: VideoToolbox's hardware decode (H.264,

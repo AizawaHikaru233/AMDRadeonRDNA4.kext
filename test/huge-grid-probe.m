@@ -1,5 +1,6 @@
 // Compute grids of more than 65535 threadgroups in Y or Z, which the hardware's 16-bit group ids do not reach (foldGroups in
 // RDNA4MTLDevice.mm, undone in the kernel by air2amdgpu.cpp), and ones just under: every thread must see its own position once.
+// Indirect grids of far too many threadgroups must fail their command buffer, not run nothing and complete.
 // clang -fobjc-arc test/huge-grid-probe.m -framework Metal -framework Foundation -framework CoreGraphics
 #import <Metal/Metal.h>
 
@@ -35,7 +36,19 @@ int main(void)
 			bad += wrong != 0;
 			printf("%lu x %lu x %lu: %zu of %lu threads wrong\n", n.width, n.height, n.depth, wrong, total.width);
 		}
-		printf("huge-grid: %d of %zu grids wrong\n", bad, sizeof cases / sizeof *cases);
+		const uint32_t most = 0xffffffffu, tooMany[][3] = { { most, most, 1 }, { most, 1, most }, { 1, most, most }, { most, most, most } };
+		for (size_t i = 0; i < sizeof tooMany / sizeof *tooMany; i++) {
+			id<MTLBuffer> v = [dev newBufferWithLength:4096 options:0], counts = [dev newBufferWithBytes:tooMany[i] length:sizeof tooMany[i] options:0];
+			id<MTLCommandBuffer> cb = [[dev newCommandQueue] commandBuffer];
+			id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+			[e setComputePipelineState:at], [e setBuffer:v offset:0 atIndex:0];
+			[e dispatchThreadgroupsWithIndirectBuffer:counts indirectBufferOffset:0 threadsPerThreadgroup:MTLSizeMake(1, 1, 1)], [e endEncoding];
+			[cb commit], [cb waitUntilCompleted];
+			const bool failed = cb.status == MTLCommandBufferStatusError;
+			bad += !failed;
+			printf("%u x %u x %u threadgroups: %s\n", tooMany[i][0], tooMany[i][1], tooMany[i][2], failed ? "refused" : "NOT refused");
+		}
+		printf("huge-grid: %d of %zu grids wrong\n", bad, sizeof cases / sizeof *cases + sizeof tooMany / sizeof *tooMany);
 		return bad != 0;
 	}
 }

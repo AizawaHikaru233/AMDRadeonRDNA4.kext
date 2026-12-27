@@ -134,6 +134,7 @@ HDMI's own programming is in `display/modeset.cpp` and `display/pipe2/`.
 | `n48n.{hpp,cpp}` | The kernel half of the Vulkan driver's interface: one client's buffers, mappings, contexts, submitted work (what a command buffer may be, sequences, waits, when work counts as lost) and the display it may show pictures on. Freestanding, host-tested, and run under the real driver with `test/n48n-host/`. |
 | `n48nkext.cpp` | That engine on the card, a user client on the compute service and on the accelerator: buffers from the runtime's heaps and from system memory, the client's page table, its work on the graphics, video and JPEG queues, its pictures on a display (`docs/vulkan-port.md`, `docs/todo-vulkantest.md`). |
 | `clientwork.hpp`, `hostrefusals.hpp` | When clients last had work, for the power profile; repeated refusals summed up into one log line. Host-tested. |
+| `gfxwait.hpp` | When a late graphics fence means a hang, and whose: the waiting client's work or another's in front of it. Host-tested. |
 | `gputimeline.{hpp,cpp}` | A timeline of the runtime's graphics submissions and of the waits for its lock (`docs/gpu-parallel-plan.md`; read with `tools/rig/gpu-timeline.py`). Host-tested. |
 
 ### `gpuvm/`: the GPU's memory
@@ -189,7 +190,7 @@ built one in place. What ships it is `tools/package/`.
 |------|---------|
 | `driver/` | The Metal driver: `RDNA4MTLDevice.mm` (device, resources, encoders, pipelines, OpenGL's side), `RDNA4Mesh.hpp` and `RDNA4MeshGrid.h` (mesh pipelines), `RDNA4Patches.h` (tessellation), `RDNA4RayTree.h` (the tree rays walk), `RDNA4XR.h` (extended-range formats), `RDNA4FXTemporal.mm` (MetalFX's temporal scaler on FSR 3.1). |
 | `metal/` | The driver's own Metal functions: `rdna4.metal`, and `fsr3.metal` beside FSR 3.1's passes (`tools/gen/build-fsr3.sh`). |
-| `mlx/` | `gemmlib.c`: matrix multiplies on gfx12's matrix units, which the translator puts in place of MLX's own kernels; `gemmlib.h` is its bitcode. |
+| `mlx/` | `gemmlib.c`: matrix multiplies (16-bit on gfx12's matrix units, 32-bit on its plain ones), which the translator puts in place of MLX's own kernels; `gemmlib.h` is its bitcode. |
 | `include/`, `lib/` | `librdna4`, the C library over the kext's user client (buffers, programs, dispatches, Present and Restore), shipped as `AMDRadeonRDNA4.framework`. |
 | `vcn/` | Video on the card. `RDNA4VkVideo` (decoding through RADV's Vulkan Video) and `RDNA4Encoder` (H.264, HEVC, AV1), which all codecs share, and `RDNA4VA.mm`, the driver AppleGVA opens (`docs/avd-interface.md`). |
 | `vcn/av1/`, `vcn/avc/`, `vcn/hevc/`, `vcn/vp9/`, `vcn/jpeg/` | Each codec's parser and decoder. HEVC has no parser: AppleGVA hands it parsed. |
@@ -215,7 +216,8 @@ games under Wine), `Localizable.xcstrings` (the translations), `check.swift` (ru
 | `*-test.cpp`, `test-*` | The other host tests, one subject each, run by `make test`. |
 | `check-isa.sh` | Every shader word the kext runs, against LLVM's assembler. |
 | `ref/` | The tables taken from Linux that the tests compare against. |
-| `*-probe.*`, `fillrate.m`, `metal-bench.m`, `mlx-*.cpp` | Programs for the card, one Metal, OpenGL or OpenCL feature each; the first comment says how to build and run one. |
+| `*-probe.*`, `fillrate.m`, `metal-bench.m`, `pipeline-bench.m`, `mlx-*.cpp` | Programs for the card, one Metal, OpenGL or OpenCL feature each; the first comment says how to build and run one. |
+| `translator-pipe.py` | The translator kept for one function after another against one started for each: the same code, and the time. |
 | `native/` | The first native-Metal checks (`docs/native-metal-spike.md`), run by `mtlprobe native`. |
 | `vulkan/` | The Vulkan driver's test programs (`n48nprobe`, `vkprobe`, `swapprobe`, `winprobe`, `coopprobe`, the FSR 4 probes) and `build-app.sh` (Khronos's `vkcube`, `make vkcube`). |
 | `video/` | Decoding and encoding through VideoToolbox and ImageIO, to compare with a CPU decode. |

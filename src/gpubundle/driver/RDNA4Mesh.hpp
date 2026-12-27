@@ -74,10 +74,10 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 
 	if (!mesh || mesh.device != device || (object && object.device != device))
 		refuse(@"it needs a mesh function, and its functions made by this device");
-	if (!why && (kernel = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:mesh linked:meshLinked.privateFunctions large:NO stageIn:nil error:&why]) &&
+	if (!why && (kernel = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:mesh linked:linkedFunctions(meshLinked) large:NO stageIn:nil error:&why]) &&
 	    (![kernel meshNote:&note] || !note.stride || note.corners < 1 || !note.primitives || note.stride > kMeshArena))
 		refuse(@"its mesh function is none");
-	if (!why && object && (objects = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:object linked:objectLinked.privateFunctions large:NO stageIn:nil error:&why]) &&
+	if (!why && object && (objects = [[RDNA4MTLComputePipeline alloc] initWithDevice:device function:object linked:linkedFunctions(objectLinked) large:NO stageIn:nil error:&why]) &&
 	    (![objects meshNote:&objectNote] || objectNote.stride))
 		refuse(@"its object function is none");
 	if (!why && note.payload && !object)
@@ -116,7 +116,7 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 		r.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
 		why = translateFunction(r.vertexFunction, linkedFunctions(meshLinked), nil, 0, &blob, &unused);
 		if (!why && r.fragmentFunction)
-			why = translateFunction(r.fragmentFunction, linkedFunctions(fragmentLinked), nil, alphaOf(r), &blob, &unused);
+			why = translateFunction(r.fragmentFunction, linkedFunctions(fragmentLinked), nil, alphaOf(r), &blob, &unused, severalColours(r));
 	}
 	if (!why && (self = [super initWithDevice:device descriptor:r error:&why]) && self.broken)
 		refuse(@"its draw's shaders do not fit");
@@ -130,6 +130,27 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 	_rasterizes = d.rasterizationEnabled;
 	_maxGroups = groups, _maxMeshThreads = meshThreads, _maxObjectThreads = objectThreads;
 	return self;
+}
+
+// The kernel that runs `stage`; nil: a stage of the draw
+- (RDNA4MTLComputePipeline *)kernelOf:(MTLRenderStages)stage
+{
+	return stage == MTLRenderStageMesh ? _mesh : stage == MTLRenderStageObject ? _object : nil;
+}
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function stage:(MTLRenderStages)stage
+{
+	RDNA4MTLComputePipeline *kernel = [self kernelOf:stage];
+	return kernel ? [kernel functionHandleWithFunction:function] : [super functionHandleWithFunction:function stage:stage];
+}
+- (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)name stage:(MTLRenderStages)stage
+{
+	RDNA4MTLComputePipeline *kernel = [self kernelOf:stage];
+	return kernel ? [kernel functionHandleWithName:name] : [super functionHandleWithName:name stage:stage];
+}
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor stage:(MTLRenderStages)stage
+{
+	RDNA4MTLComputePipeline *kernel = [self kernelOf:stage];
+	return kernel ? [kernel newVisibleFunctionTableWithDescriptor:descriptor] : [super newVisibleFunctionTableWithDescriptor:descriptor stage:stage];
 }
 
 - (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return _maxGroups; }

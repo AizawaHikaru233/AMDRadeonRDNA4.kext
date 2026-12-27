@@ -26,6 +26,7 @@ bundle)
 	t=lib/Mesa/src/gallium/auxiliary/tessellator/tessellator.cpp   # compiled into the driver
 	sed '/\*\//q' $t | sed -e '1d;$d' -e 's/^    //' > "$d/Microsoft-tessellator"
 	grep -q "Copyright (c) Microsoft" "$d/Microsoft-tessellator" || die "no MIT notice in $t"
+	put lib/FidelityFX-FSR/license.txt "$d/FidelityFX-FSR"   # FSR 1 (MIT): fsr1_codeobj.h is compiled into the driver
 	if [ -e "$b/Contents/Frameworks/libvulkan_radeon.dylib" ]; then
 		m=Build/radv-build/mesa
 		put "$m/docs/license.rst" "$d/Mesa-license.rst"

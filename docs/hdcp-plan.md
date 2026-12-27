@@ -12,7 +12,11 @@ It does not make protected video play on macOS: FairPlay stops at the
 decoder's key exchange, before the link matters (see the README's
 "Known issues"). It is the link half only.
 
-Opt-in: `rdna4-hdcp=1`. Off by default.
+On by default since 2026-12-27: every lit DisplayPort monitor that has HDCP
+gets an encrypted link by itself. `rdna4-hdcp=0` turns it off;
+`rdna4-hdcp=2` loads the applications but leaves the handshakes to
+`debug.rdna4_hdcp`, and adds a `GET_SRM`. Any non-zero boot-arg also logs what
+each monitor supports.
 
 ## Milestones
 
@@ -35,7 +39,7 @@ Opt-in: `rdna4-hdcp=1`. Off by default.
    check every 2 s, and teardown on unplug, mode change and sleep.
 
    **Status (2026-12-22): works on both DP displays, alone and together.**
-   The test path is `sysctl debug.rdna4_hdcp=<aux>` (needs `rdna4-hdcp=1`;
+   The test path is `sysctl debug.rdna4_hdcp=<aux>` (not with `rdna4-hdcp=0`;
    `-1-aux` ends the session; reading gives the protection level, or the
    failed step as a negative number, -9 = first part). Until then the first
    part failed in the TA although the DIG's engine said R0 and R0' match
@@ -45,7 +49,7 @@ Opt-in: `rdna4-hdcp=1`. Off by default.
    HDCP clock gates, `HDCP_INTERRUPT_DEST`, the auth interrupt masks, Bcaps
    forms, the load order, the PSP loading the DMCUB firmware. An HDCP soft
    reset (DIG_BE_CLK_CNTL bit 6) before the session makes CREATE_SESSION
-   fail. The link check every 2 s and teardown are not written.
+   fail. The link check and teardown: see "By itself".
 4. **HDCP 2.x** (`hdcp2_execution.c`): written for a DP sink that is no
    repeater (`sysctl debug.rdna4_hdcp=8+aux`, `16+aux` reads the open
    session's level). On the Samsung (2026-12-17, RxCaps 02 00 02) every
@@ -130,8 +134,38 @@ firmware consumes it. Alone it changed nothing; whether the working handshake
 needs it was not tried (`rdna4-hdcpihc=0`: not sent).
 
 Not done or not run: HDMI (a lit HDMI pipe is not reported to DTM, so a
-DisplayPort display beside one would probably still fail), a handshake after
-a system sleep or a mode switch.
+DisplayPort display beside one would probably still fail).
+
+## By itself (2026-12-27)
+
+`RDNA4Device::hdcpTick`, a thread call every 2 s from the first SMU start on:
+for each lit DisplayPort pipe it checks the open session (Bstatus or RxStatus:
+link failure, reauthentication request; the application's protection level) or
+starts one: HDCP 2.2 for the first three attempts if the monitor has it, then
+1.4. After five attempts, amdgpu's limit, the display is left alone until its
+link comes up again.
+
+A link that goes down under encryption must not come back with the card still
+encrypting and the monitor no longer decrypting. So everything that takes a
+DisplayPort link down or trains it is inside an `HdcpHold` (`applyMode`,
+`switchDisplayPower`, `retrainBootLink`, `runSecondPipePart`): the session ends
+first, a handshake under way gives up, and none starts until the hold is gone. A
+change of the hot-plug pin restarts the session too. AUX transfers now take a
+lock, as the handshake's come from a thread of their own.
+
+A system sleep loses the applications: `powerWillSleep` refuses further
+commands to them, and the wake loads them again.
+
+Card run, RX 9070 XT, macOS Tahoe 26.6.2, Samsung (AUX0, HDCP 2.2) and Lenovo
+(AUX1, HDCP 1.4): both links at level 1 after the start and after a system
+sleep, within 2 s of a display wake, within 4 s of a mode switch of the Samsung
+(to 3840x2160 at 60 Hz and back to 5120x2880 at 144 Hz with DSC), and again after
+a simulated unplug of the Lenovo (`debug.rdna4_hpdmask`), every handshake on the
+first attempt. The level is what the application reports; the picture was looked
+at after a start only, normal on both.
+
+Left: HDMI (and a DisplayPort display beside a lit HDMI one, which DTM is not
+told about: not run), repeaters, DP 2.1's 128b/132b links, telling macOS.
 
 ## What is where
 

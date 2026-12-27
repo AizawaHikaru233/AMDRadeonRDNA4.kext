@@ -1156,6 +1156,8 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 		// come back without the link or the DPCD settings it had (card, 2026-11-26).
 		h->hpdBack = present && h->connected;
 		HLOG(h, "hotplug: HPD%u went %s", h->hpdPin, present ? "high" : "low");
+		if (Pipe2::config().dp)
+			dev.hdcpRestart(dev.xp().aux);
 		h->hpdSeen = present;
 		h->hpdSame = 0;
 	} else {
@@ -1255,6 +1257,7 @@ void bootDpPoll(OSObject *, IOTimerEventSource *timer) {
 	const bool present = dev.bootSinkPresent();
 	if (present != bootDp.seen) {
 		FBLOG("dptrain: the boot display's HPD pin went %s", present ? "high" : "low");
+		dev.hdcpRestart(dev.bootAux());
 		bootDp.returned = present;
 		bootDp.seen = present;
 		bootDp.same = 0;
@@ -3296,7 +3299,7 @@ PluginConfiguration ADDPR(config) {
 	bootargDebug, 1,     // debug args
 	nullptr, 0,          // beta args
 	KernelVersion::BigSur,
-	// Darwin 26 = macOS 27 (the 0.6.0 milestone, docs/lilu-independence.md section 7): our vendored Lilu headers end at
+	// Darwin 26 = macOS 27 (not run yet, docs/lilu-independence.md section 7): our vendored Lilu headers end at
 	// Tahoe (25). Lilu checks its own bound as well, so a Lilu without Darwin 26 still needs -lilubetaall there.
 	static_cast<KernelVersion>(26),
 	pluginStart,

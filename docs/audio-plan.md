@@ -1,6 +1,9 @@
 # Audio over HDMI and DisplayPort, plan
 
-Status, 2026-11-27: with `rdna4-audio=1` macOS lists each DisplayPort display as a sound output (2 channels, 48 kHz),
+Status, 2026-12-27: on by default over DisplayPort since 2026-11-28 (`rdna4-audio=0` turns it off); not over HDMI. What follows is
+the plan and its first runs.
+
+Earlier status, 2026-11-27: with `rdna4-audio=1` macOS lists each DisplayPort display as a sound output (2 channels, 48 kHz),
 and sound plays through the Samsung (heard); the Lenovo's is not listened to yet. The route found so far is Apple's own GPU-audio driver,
 AppleGFXHDA, which still ships on Tahoe (AppleHDA itself is gone; the rig's onboard audio runs on SimpleHDA).
 

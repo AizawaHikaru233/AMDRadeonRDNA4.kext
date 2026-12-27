@@ -46,7 +46,7 @@ macOS에는 RDNA 3나 RDNA 4용 드라이버가 없다. Apple의 AMD 지원은 R
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**지원, 사용자가 실행.** 드라이버 자체 가속기 위에서 Metal과 OpenGL로 구동되는 데스크톱: Sequoia 15.8.2에서 4K 디스플레이 3대(기여자, PR 45, 61, 119, 125), Tahoe 26.7.3에서 DisplayPort 디스플레이 2대와 240 Hz 5K 디스플레이(issue #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**지원, 사용자가 실행.** 리비전 `0xC2` 카드에서 Tahoe 26.7.2 기준 0.4.0부터 데스크톱이 Metal로 카드에서 합성된다(issue #10). Sequoia 15.8.3에서는 0.5.4로 가속 데스크톱이 동작하지만, Weather.app이 Metal Performance Shaders 커널을 컴파일하다가 중단된다(issue #108, 미해결). 48개의 컴퓨트 유닛이 보고된다.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**지원, 기여자가 실행.** Proxmox VM에서 Sequoia 15.8.1로 패스스루: 3440x1440에서 드라이버 자체 가속기 위의 데스크톱, Metal 게임, 모드 전환, 부트 디스플레이의 원래 주사율(PR 46-49, 55, 56). 짧은 수직 블랭크를 위한 메모리 클럭 고정과 VM용 GFXOFF 가드는 PR 54(미병합)에 있다. 베어 메탈에서는 아직 실행해 보지 않았다.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**실험적: 사용자 환경에서만 실행됨.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 디스플레이 2대, issue #34)에서는 초기화(bring-up) 전체가 완료되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 Hz와 240 Hz의 HDMI. Intel iGPU가 있는 머신의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 디스플레이를 설정하는 도중에 중단된다(미해결). 다른 사용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 Hz와 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). kext에는 이 카드 전용 펌웨어 세트(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)가 들어 있으며, 카드가 보고하는 GC 버전에 따라 선택된다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 레지스터 베이스와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고, 셰이더 엔진 2개와 컴퓨트 유닛 32개이며, 이 카드 VBIOS의 디스플레이 경로(DisplayPort 2개, HDMI 1개)를 호스트 테스트가 파싱하고, kext의 삼각형 및 컬러 삼각형 스트림이 올바르게 그려진다. kext는 또한 이 카드의 VBIOS와 펌웨어로 에뮬레이터에서 모든 초기화 단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해 보지 않았다.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**실험적: 사용자 환경에서만 실행됨.** RX 9060 XT 8 GB(Tahoe 26.6.2, HDMI 디스플레이 2대, issue #34)에서는 초기화(bring-up) 전체가 완료되고 WindowServer가 카드에서 합성한다: Liquid Glass, Metal, 144 Hz와 240 Hz의 HDMI. Intel iGPU가 있는 머신의 RX 9060 XT 16 GB(Tahoe 26.7.2, issue #42)에서는 초기화는 끝나지만 WindowServer가 디스플레이를 설정하는 도중에 중단된다(미해결). 다른 사용자의 RX 9060 XT는 DisplayPort로 MSI MP243X를 75 Hz와 100 Hz로 구동한다(Tahoe 26.7.4, issue #127). 또 다른 RX 9060 XT 16 GB는 0.5.11에서 가속으로 동작한다(issue #162). kext에는 이 카드 전용 펌웨어 세트(PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0)가 들어 있으며, 카드가 보고하는 GC 버전에 따라 선택된다. Linux에서 RX 9060 XT 16 GB로 측정한 결과: 레지스터 베이스와 `GB_ADDR_CONFIG`는 RX 9070 XT와 같고, 셰이더 엔진 2개와 컴퓨트 유닛 32개이며, 이 카드 VBIOS의 디스플레이 경로(DisplayPort 2개, HDMI 1개)를 호스트 테스트가 파싱하고, kext의 삼각형 및 컬러 삼각형 스트림이 올바르게 그려진다. kext는 또한 이 카드의 VBIOS와 펌웨어로 에뮬레이터에서 모든 초기화 단계를 통과한다(PR 17). 여기서는 Navi 44 카드에서 실행해 보지 않았다.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>RX 9060 XT와 같으며 테스트되지 않았다. 현재로서는 RX 9060 XT(컴퓨트 유닛 32개)로 이름이 붙고 집계된다.</sub> |
 
 카드마다 다른 정보(VRAM 크기, 셰이더 엔진, 디스플레이 경로, 컴퓨트 풀의 위치)는 가정하지 않고 카드에서 읽는다(`src/kext/amdgpu/sku.hpp`에는 이름과 컴퓨트 유닛 수만 있다). `lib/linux-firmware/amdgpu/`에 두 칩의 펌웨어 세트가 모두 있으면 하나의 kext에 둘 다 들어간다(`tools/build/fetch-firmware.sh`가 둘 다 받아 온다). 빌드에 해당 펌웨어 세트가 없는 카드는 펌웨어 단계에서 그 사실을 알리는 메시지와 함께 멈춘다.
@@ -57,9 +57,9 @@ Linux에서 RX 9060 XT의 디스플레이 엔진 레지스터를 차례로 읽�
 
 | macOS | 상태 |
 |---|---|
-| <sub>macOS 27(x86_64 커널, 예: Liberator)</sub> | <sub>**아직 실행하지 않음**(0.6.0의 목표). kext는 Darwin 26을 받아들인다. Lilu 자체는 이를 지원하는 Lilu 릴리스가 나올 때까지 여기서 `-lilubetaall`이 필요하다.</sub> |
+| <sub>macOS 27(x86_64 커널, 예: Liberator)</sub> | <sub>**아직 실행하지 않음**. kext는 Darwin 26을 받아들인다. Lilu 자체는 이를 지원하는 Lilu 릴리스가 나올 때까지 여기서 `-lilubetaall`이 필요하다.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**테스트됨**: 주 테스트 시스템. *기능*에 있는 모든 것이 여기서 동작하며, Metal, OpenGL, Vulkan도 포함된다.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**사용자 보고**: 드라이버 가속기 위의 데스크톱이 RX 9070 XT(26.7.3, issue #23, #40 및 한 기여자의 PR), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 동작한다. RX 9060 XT의 디스플레이(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해 보지 않았다.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**사용자 보고**: 드라이버 가속기 위의 데스크톱이 RX 9070 XT(26.7.3, issue #23, #40 및 한 기여자의 PR), RX 9070(26.7.3, issue #106, #124), RX 9070 GRE(26.7.2, issue #10)에서 동작한다. RX 9060 XT의 디스플레이(26.7.4, issue #127)와 초기화(26.7.2, issue #42). 여기서는 실행해 보지 않았다.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 이후</sub> | <sub>**테스트 필요.** 디스플레이와 컴퓨트는 26.6.2에서처럼 동작할 것이다. 카드에서의 OpenGL은 Tahoe 26.6.2의 렌더러가 필요하다(kext가 로드될 때 이를 패치하며, 다른 버전은 소프트웨어로 남는다). 또한 드라이버의 IOSurface 조회는 26.6.2의 IOSurface 내부 구조를 따른다.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>기여자(Jan Claußen)가 RX 9070에서 **테스트함**: 4K 디스플레이 3대(2대는 패시브 DP++ 어댑터 경유)로 드라이버 자체 가속기 위의 데스크톱, 핫플러그, 드라이버 Metal 장치 위의 OpenGL 창(kitty). GL 앱(Mixxx)의 프레임 페이싱, 비디오 배경화면, 하드웨어 비디오(PR 45). 그 머신에서는 시스템 잠자기를 쓸 수 없다(`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**사용자 보고**: Proxmox VM에서 15.8.1로 패스스루한 AI PRO R9700(기여자, PR 46-49, 54-56)과 15.8.3의 RX 9070 GRE(issue #108). 둘 다 드라이버 가속기 위의 데스크톱으로 동작한다. 여기서는 실행해 보지 않았다.</sub> |
@@ -91,9 +91,9 @@ macOS 26에서는 Lilu **1.7.1 이상**이 필요하다(그보다 오래된 Lilu
 
 - 데스크톱: WindowServer가 카드에서 합성하고, 카드의 디스플레이 엔진이 스캔아웃한다. 로그인 창, Dock, 흐림 효과가 있는 Liquid Glass, 앱 창, 애니메이션 배경화면.
 - 컴퓨트(간접 디스패치 포함)와 블릿(blit). 모든 형태의 드로우(인덱스, 인스턴스, 간접, 프리미티브 재시작), 버텍스 디스크립터(동적 스트라이드 포함), 최대 8개의 컬러 어태치먼트, 블렌딩(듀얼 소스 블렌딩 포함), 깊이 및 스텐실 테스트, 2x, 4x와 8x 멀티샘플링, sRGB, 밉 레벨이 있는 텍스처, 텍스처 뷰와 배열, 3D 텍스처, IOSurface.
-- **레이 트레이싱**: 가속 구조(프리미티브와 인스턴스)와 셰이더 내 레이 쿼리. MetalQuake의 레이 트레이싱 그림자.
-- 3D 게임: 4K 디스플레이의 HDR에서 초당 약 150프레임으로 실행되는 MetalQuake.
-- 메시 셰이더와 오브젝트 셰이더, 테셀레이션, 간접 명령 버퍼(CPU나 셰이더가 인코딩), 오클루전 쿼리, 래스터 순서 그룹, 배치 힙, BC 압축 텍스처, GPU 타임스탬프.
+- **레이 트레이싱**: 가속 구조(삼각형, 바운딩 박스, 인스턴스)와 셰이더 내 레이 쿼리 및 교차 함수. 카드의 레이 가속기에서 실행된다. MetalQuake의 레이 트레이싱 그림자.
+- 3D 게임: 4K 디스플레이의 HDR에서 초당 약 160프레임으로 실행되는 MetalQuake.
+- 메시 셰이더와 오브젝트 셰이더, 테셀레이션, 함수 포인터, 동적 라이브러리, 바이너리 아카이브, 간접 명령 버퍼(CPU나 셰이더가 인코딩), 오클루전 쿼리, 래스터 순서 그룹, 배치 힙, 8x MSAA, BC 압축 텍스처, GPU 타임스탬프.
 - Safari와 Chrome의 WebGL(Safari의 샌드박스된 GPU 프로세스가 번들을 로드하도록 `rdna4-webkitgpu`가 허용하며, 기본으로 켜져 있다).
 - `tools/metal/m1/mtlprobe.m`으로 확인한다(`mtlprobe all`).
 
@@ -105,8 +105,8 @@ macOS의 OpenGL 4.1은 Metal 위에서 동작하므로(`AppleMetalOpenGLRenderer
 
 ### Vulkan
 
-- Metal 위의 **MoltenVK를 통해**: Vulkan 앱과 게임이 일반 Mac에서처럼 실행된다(3840x2160에서 약 82 fps의 vkQuake). 드라이버 자체 Metal 장치에는 Metal 인자 버퍼가 있으므로 MoltenVK가 수정 없이 동작한다. 인자 버퍼가 없는 Apple의 반가상화 드라이버에서는 `src/gpubundle/vulkan/moltenvk/install.sh`(사용자당 한 번)로 이를 끈다.
-- Mesa의 Vulkan 드라이버인 **RADV**를 macOS용으로 빌드(`make mesa`, `src/gpubundle/vulkan/`): Metal 없이 카드에서 Vulkan을 실행하며, 창에서도 동작하고(`VK_EXT_metal_surface`), 최대 여섯 프로그램을 동시에 실행한다. Khronos 로더를 쓰는 프로그램은 드라이버 번들의 매니페스트(아래 참고)를 통해 이를 찾는다. `src/gpubundle/vulkan/radv-app.sh`는 MoltenVK로 빌드된 앱의 사본을 만들어 RADV에서 실행되게 한다(3840x2160에서 약 87 fps의 vkQuake).
+- Metal 위의 **MoltenVK를 통해**: Vulkan 앱과 게임이 일반 Mac에서처럼 실행된다. 드라이버 자체 Metal 장치에는 Metal 인자 버퍼가 있으므로 MoltenVK가 수정 없이 동작한다. 인자 버퍼가 없는 Apple의 반가상화 드라이버에서는 `src/gpubundle/vulkan/moltenvk/install.sh`(사용자당 한 번)로 이를 끈다.
+- Mesa의 Vulkan 드라이버인 **RADV**를 macOS용으로 빌드(`make mesa`, `src/gpubundle/vulkan/`): Metal 없이 카드에서 Vulkan을 실행하며, 창에서도 동작하고(`VK_EXT_metal_surface`), 최대 여섯 프로그램을 동시에 실행한다. Khronos 로더를 쓰는 프로그램은 드라이버 번들의 매니페스트(아래 참고)를 통해 이를 찾는다. `src/gpubundle/vulkan/radv-app.sh`는 MoltenVK로 빌드된 앱의 사본을 만들어 RADV에서 실행되게 한다.
 
 ### 비디오
 
@@ -133,9 +133,9 @@ macOS의 OpenGL 4.1은 Metal 위에서 동작하므로(`AppleMetalOpenGLRenderer
 
 ### 머신 러닝(MLX)
 
-**실험적 기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 백엔드를 켜고(`CMakeLists.txt`의 한 줄) x86_64용으로 빌드하면 드라이버의 Metal 장치에서 실행된다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 올바른 결과를 내며, 난수(`mx.random`)도 동작한다. 4096x4096 행렬 곱셈은 FP32에서 약 15 TFLOPS, 카드의 행렬 유닛을 쓰는 FP16에서 63 TFLOPS로 실행된다.
+**실험적 기능, 0.5.10부터.** Apple의 [MLX](https://github.com/ml-explore/mlx)를 Metal 백엔드를 켜고(`CMakeLists.txt`의 한 줄) x86_64용으로 빌드하면 드라이버의 Metal 장치에서 실행된다. `test/mlx-ops.cpp`가 검사하는 72개 연산은 모두 올바른 결과를 내며, 난수(`mx.random`)도 동작한다. 4096x4096 행렬 곱셈은 FP32에서 약 28 TFLOPS, 카드의 행렬 유닛을 쓰는 FP16에서 124 TFLOPS로 실행된다.
 
-이 결과는 0.6.0 기준이다. 0.5.11에서는 FP32 곱셈이 약 0.6 TFLOPS로 실행되고, 반복하면 카드가 멈출 수 있다. BF16도 행렬 유닛을 쓰며, 검사하는 연산에는 양자화된 행렬 곱셈도 포함된다. 지금까지는 개별 연산만 테스트했으며, 언어 모델 같은 완전한 모델은 테스트하지 않았다.
+BF16도 행렬 유닛을 쓰며, 검사하는 연산에는 양자화된 행렬 곱셈도 포함된다. 지금까지는 개별 연산만 테스트했으며, 언어 모델 같은 완전한 모델은 테스트하지 않았다.
 
 ### 전원
 
@@ -289,6 +289,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-hdr=0` | HDR 모드를 쓰지 않는다. |
 | `rdna4-audio=0` | DisplayPort 오디오를 쓰지 않는다(카드의 오디오 기능은 macOS에 맡긴다). |
 | `rdna4-gfxoff=0` | 유휴 시 그래픽 블록의 전원을 끄지 않는다(GFXOFF, 화면이 정지해 있는 동안 약 3 W 절감). |
+| `rdna4-hdcp=0` | HDCP를 쓰지 않는다. DisplayPort 모니터와의 링크는 암호화되지 않는다. |
 | `rdna4-nosleep=1` | 디스플레이 잠자기가 아무것도 하지 않는다(화면이 켜진 채로 있다). |
 | `rdna4-rot180=1` | 거꾸로 장착된 패널을 위해 부트 디스플레이의 스캔아웃을 180도 돌려 읽고(HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) 하드웨어 커서도 함께 뒤집는다(기본값은 꺼짐; `sysctl debug.rdna4_rot180=0/1`로 실행 중에 전환). |
 | `rdna4-noedid=1` | EDID를 읽지 않는다(DDC에서 오동작하는 모니터용). |
@@ -413,45 +414,45 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 ## 성능
 
-2026-12-26에 0.6.0이 될 `next` 브랜치로, Resizable BAR를 켠 RX 9070 XT, Ryzen 7 9700X, macOS Tahoe 26.6.2에서 측정했다. 각 수치는 세 번 실행한 결과의 중앙값이다.
+2026-12-27에 0.6.0으로, Resizable BAR를 켠 RX 9070 XT, Ryzen 7 9700X, macOS Tahoe 26.6.2에서 측정했다. 각 수치는 세 번 실행한 결과의 중앙값이다.
 
 **이 프로젝트의 테스트에서는 Apple M5 Mac을 기준으로 삼는다**(8코어 GPU, 16 GB, macOS 26.5.2). `test/`의 Metal 테스트를 이 Mac에서도 실행하고, 카드의 결과를 Apple 자체 드라이버의 결과와 대조한다. 표에는 비교를 위해 그 속도도 함께 실었다. 하나는 데스크톱 그래픽 카드이고 다른 하나는 프로세서에 내장된 GPU이므로, 두 드라이버가 아니라 두 기기를 비교한 것이다.
 
 | 테스트 | RX 9070 XT | Apple M5 |
 |---|---|---|
 | FP32 곱셈-덧셈 | 40 TFLOPS | 3.0 TFLOPS |
-| 4 MiB 버퍼를 읽고 쓰는 커널 | 3250 GB/s | 299 GB/s |
-| 256 MiB 버퍼를 읽고 쓰는 커널 | 573 GB/s | 130 GB/s |
-| 4 MiB 버퍼 복사 | 2200 GB/s | 300 GB/s |
-| 256 MiB 버퍼 복사 | 571 GB/s | 133 GB/s |
-| 드로 콜 1000회 | 1.07 ms | 0.25 ms |
-| 드로 콜 10000회 | 11.1 ms | 0.77 ms |
-| 삼각형 131072개의 가속 구조 생성 | 25 ms | 3.9 ms |
-| 삼각형 131072개로 된 언덕을 향한 광선, 카메라에서 | 6660 백만 개/s | 3950 백만 개/s |
-| 삼각형 131072개로 된 언덕을 향한 광선, 무작위 방향 | 2090 백만 개/s | 2650 백만 개/s |
-| 흩어진 삼각형 131072개를 향한 광선, 카메라에서 | 875 백만 개/s | 1570 백만 개/s |
-| 흩어진 삼각형 131072개를 향한 광선, 무작위 방향 | 463 백만 개/s | 340 백만 개/s |
-| 메시 사본 2000개를 향한 광선, 카메라에서 | 1130 백만 개/s | 1960 백만 개/s |
-| 메시 사본 2000개를 향한 광선, 무작위 방향 | 719 백만 개/s | 1040 백만 개/s |
+| 4 MiB 버퍼를 읽고 쓰는 커널 | 3230 GB/s | 299 GB/s |
+| 256 MiB 버퍼를 읽고 쓰는 커널 | 575 GB/s | 130 GB/s |
+| 4 MiB 버퍼 복사 | 2220 GB/s | 300 GB/s |
+| 256 MiB 버퍼 복사 | 574 GB/s | 133 GB/s |
+| 드로 콜 1000회 | 1.11 ms | 0.25 ms |
+| 드로 콜 10000회 | 11.2 ms | 0.77 ms |
+| 삼각형 131072개의 가속 구조 생성 | 23 ms | 3.9 ms |
+| 삼각형 131072개로 된 언덕을 향한 광선, 카메라에서 | 6700 백만 개/s | 3950 백만 개/s |
+| 삼각형 131072개로 된 언덕을 향한 광선, 무작위 방향 | 2080 백만 개/s | 2650 백만 개/s |
+| 흩어진 삼각형 131072개를 향한 광선, 카메라에서 | 878 백만 개/s | 1570 백만 개/s |
+| 흩어진 삼각형 131072개를 향한 광선, 무작위 방향 | 514 백만 개/s | 340 백만 개/s |
+| 메시 사본 2000개를 향한 광선, 카메라에서 | 1530 백만 개/s | 1960 백만 개/s |
+| 메시 사본 2000개를 향한 광선, 무작위 방향 | 721 백만 개/s | 1040 백만 개/s |
 
 전송 속도는 읽은 바이트와 쓴 바이트를 모두 센 값이다. 드로 콜, 가속 구조 생성, 그리고 광선 테스트 여섯 개 중 네 개에서는 M5가 앞선다.
 
 | 카드에서 실행한 게임 | 결과 |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, Vulkan 패스 트레이싱, 1920x1080, 계산은 1280x720 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Vulkan 패스 트레이싱, 1920x1080, 계산은 1280x720 | 118.0 fps |
 
 | MLX: 행렬 곱 | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
-카드에서는 MLX 0.34.0을 실행했다. M5에서는 Homebrew가 빌드한 MLX 0.32.1을 실행했는데, 여기에는 M5의 신경망 가속기용 커널이 없다. 그 커널이 있는 빌드는 측정하지 않았다. 행렬 하나 또는 둘 다 전치된 경우 FP32는 카드에서 7~18 TFLOPS로 실행된다.
+카드에서는 MLX 0.34.0을 실행했다. M5에서는 Homebrew가 빌드한 MLX 0.32.1을 실행했는데, 여기에는 M5의 신경망 가속기용 커널이 없다. 그 커널이 있는 빌드는 측정하지 않았다. 행렬 하나 또는 둘 다 전치된 경우 FP32는 카드에서 14~31 TFLOPS로 실행된다.
 
 사용한 프로그램은 `test/metal-bench.m`, `test/ray-bench.m`, `test/mlx-matmul.cpp`이다.
 
@@ -477,7 +478,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Chromium과 Electron 창에 이전 화면의 64픽셀 블록이 가끔 나타난다(issue #114).
 - 브라우저의 비디오에서 프레임이 누락될 수 있으며, 디스플레이가 하나일 때 확인되었다(issue #112). 보고자에게는 `rdna4-headvbl=1`이 도움이 되었다.
 - 키 프레임 사이에서 크기가 바뀌는 VP9나 AV1 스트림(참조 스케일링)은 디코딩되지 않으며, AV1 super-resolution도 마찬가지다. 키 프레임에서의 크기 변경은 따라간다.
-- HDCP: 보호된 콘텐츠(Apple TV 앱의 구매 및 대여 콘텐츠, Safari의 DRM 스트림)는 재생되지 않는다. `rdna4-hdcp=1`은 테스트로 DisplayPort에서 HDCP 1.4와 2.2 핸드셰이크를 실행한다(`debug.rdna4_hdcp`, [docs/hdcp-plan.md](../hdcp-plan.md)). 이때 링크는 암호화된다. 어차피 FairPlay가 드라이버 자체의 비디오 디코딩을 받아들일 가능성은 낮다(issue #109).
+- HDCP: 보호된 콘텐츠(Apple TV 앱의 구매 및 대여 콘텐츠, Safari의 DRM 스트림)는 재생되지 않는다. DisplayPort 모니터와의 링크는 모니터가 지원하면 HDCP 2.2 또는 1.4로 암호화된다(`rdna4-hdcp=0`으로 끈다, [docs/hdcp-plan.md](../hdcp-plan.md)). HDMI에는 HDCP가 없다. 어차피 FairPlay가 드라이버 자체의 비디오 디코딩을 받아들일 가능성은 낮다(issue #109).
 
 ### 머신과 카드
 
@@ -486,6 +487,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 - Navi 44 카드(RX 9060 XT, RX 9060)는 사용자 머신에서만 실행되었다. 그중 하나에서는 WindowServer가 디스플레이를 설정하는 도중에 멈춘다(issue #42).
 - Sequoia 15.8.3의 RX 9070 GRE에서는 Weather.app이 열리자마자 종료된다(issue #108).
 - VM에 패스스루한 경우(Proxmox, VFIO), macOS가 종료되거나 재부팅된 뒤 VM이 다시 시작되면 카드 때문에 호스트가 멈출 수 있다(issue #130).
+- 한 RX 9070 XT(Tahoe 26.7.5)에서는 Resizable BAR를 켜면 Metal이 시작되지 않고, 끄면 4K 디스플레이가 깜박인다. 원인은 아직 알 수 없다(issue #201).
 
 ## 라이선스
 

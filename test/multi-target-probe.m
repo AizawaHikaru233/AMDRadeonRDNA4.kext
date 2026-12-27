@@ -191,6 +191,16 @@ static const Case kCases[] = {
 	{ "an attachment in the gap, left alone", 5, 7, { RGBA8, RGBA8, RGBA16F }, 24 },
 	{ "raster order groups", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 24, kOrdered | kOneDraw },
 	{ "at the depth the pass cleared to, less: drawn into none", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 8, kFlatDepth | kOnClear, .depth = LESS },
+	// layers and several attachments: one draw
+	{ "eight that differ, six layers", 255, 255, { RGBA8, RGBA16F, R32U, BSRGB, RGB10A2, R8, RGBA32F, RG16F }, 60, kOneDraw, .layers = 6 },
+	{ "three layers, one draw, less", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 48, kOneDraw, .layers = 3, .slice = 1, .depth = LESS },
+	{ "three layers of level 1, one draw", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 24, kOneDraw, .layers = 3, .slice = 1, .level = 1 },
+	{ "three layers, the first missing, blended", 7, 6, { 0, RGBA8, RGBA16F }, 24, kOneDraw, .layers = 3, .blend = { { 0 }, OVER } },
+	{ "three layers, the first masked off", 7, 7, { RGBA8, RGBA8, RGBA8 }, 24, kOneDraw, .layers = 3, .masks = { 1 } },
+	{ "three layers, outputs 0 and 4", 17, 17, { RGBA8, 0, 0, 0, RGBA16F }, 24, kOneDraw, .layers = 3 },
+	{ "three layers, 256 x 200", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 24, .layers = 3, .width = 256, .height = 200 },
+	{ "three layers, pipelines by turns", 7, 7, { RGBA8, RGBA16F, RGBA8 }, 48, .taken = { 7, 1, 6, 7 }, .layers = 3 },
+	{ "three layers, attachments that differ in size", 3, 3, { RGBA8, RGBA8 }, 24, kWider, .layers = 3 },
 };
 enum { kCaseCount = sizeof kCases / sizeof kCases[0], kSpecial = 4, kLate = 2, kAll = kSpecial + kCaseCount + kLate };
 
@@ -427,6 +437,8 @@ static void run(const Case *c)
 		d.usage = MTLTextureUsageRenderTarget, d.storageMode = MTLStorageModePrivate;
 		if (samples > 1)
 			d.textureType = MTLTextureType2DMultisample, d.sampleCount = (NSUInteger)samples;
+		if (c->layers)
+			d.textureType = MTLTextureType2DArray, d.arrayLength = (NSUInteger)layers;
 		depth = [gDevice newTextureWithDescriptor:d];
 	}
 
@@ -450,11 +462,11 @@ static void run(const Case *c)
 			for (size_t i = 0; i < plane * (size_t)layers; i++)
 				pixels[k][i] = kept(&kFormats[c->formats[k]], (int)(i & 3), colourOf(&kFormats[c->formats[k]], clearOf(k, (int)(i & 3))));
 		}
-	double *depths = malloc(plane / 4 * sizeof(double));
+	double *depths = malloc(plane / 4 * (size_t)layers * sizeof(double));
 	uint32_t *counts = calloc((size_t)w * (size_t)h, 4);
 	uint64_t passed = 0;
 	for (int pass = 0; pass < passes; pass++) {
-		for (size_t i = 0; i < plane / 4; i++)
+		for (size_t i = 0; i < plane / 4 * (size_t)layers; i++)
 			depths[i] = c->flags & kOnClear ? 0.5 : 1;
 		for (int i = 0; i < quads; i++) {
 			const int left = c->flags & kViewports && q[i].view ? span : 0;
@@ -468,10 +480,11 @@ static void run(const Case *c)
 						continue;
 					const double z = c->flags & kDepthOut ? q[i].z * 0.5 + (x & 7) / 32.0 : q[i].z;
 					if (c->depth) {
-						if (c->depth == LESS ? z >= depths[at] : z > depths[at])
+						double *const depthAt = &depths[plane / 4 * q[i].layer + at];
+						if (c->depth == LESS ? z >= *depthAt : z > *depthAt)
 							continue;
 						if (!(c->flags & kNoDepthWrite))
-							depths[at] = z;
+							*depthAt = z;
 					}
 					passed += (uint64_t)samples;
 					double was[4] = {}, second[4];

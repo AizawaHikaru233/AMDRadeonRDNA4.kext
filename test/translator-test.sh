@@ -124,5 +124,26 @@ check backend refused "LLVM"
 printf 'no bitcode' > "$T/garbage.ll"
 check garbage refused .
 
+# one of Apple's own backend intrinsics (MPS's Winograd convolutions): nothing defines it, and a call of it would jump to address 0
+kernel undefined 3<<'LL'
+declare float @llvm.agx2.nothing.f32(float)
+define internal float @f(float %x) {
+  %y = call float @llvm.agx2.nothing.f32(float %x)
+  ret float %y
+}
+LL
+check undefined refused "llvm.agx2.nothing.f32 is not supported yet"
+
+# another, which only pauses (MPS's running sums)
+kernel yield 3<<'LL'
+declare void @llvm.agx3.yield(i16)
+define internal float @f(float %x) {
+  call void @llvm.agx3.yield(i16 3)
+  ret float %x
+}
+LL
+check yield ok
+grep -q agx3 "$T/yield.out" && echo "translator-test: FAIL: yield: still a call" && fail=1
+
 [ $fail = 0 ] && echo "translator-test: ok"
 exit $fail

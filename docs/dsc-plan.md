@@ -1,6 +1,9 @@
 # Display Stream Compression (DSC), plan
 
-Status, 2026-11-26: steps 1-3 done on the host; on the card DSC WORKS at 3840x2160@60 (forced on), 3840x2160@144 shows noise (below). The rig's Samsung reports DPCD 1.2 / HBR2 (17.3 Gbit/s) over
+Status, 2026-12-27: done, and on by default on a DisplayPort boot display: 3840x2160 at 120, 144 and 240 Hz (the README's *Known
+issues* has the limits). What follows is the plan and its first runs.
+
+Earlier status, 2026-11-26: steps 1-3 done on the host; on the card DSC WORKS at 3840x2160@60 (forced on), 3840x2160@144 shows noise (below). The rig's Samsung reports DPCD 1.2 / HBR2 (17.3 Gbit/s) over
 DisplayPort and has no DP 1.4 setting, though its EDID lists 3840x2160@120 (1188 MHz): it cannot take DSC, so nothing here
 can run on the card until someone with a DP 1.4 DSC monitor tries it.
 

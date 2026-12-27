@@ -368,6 +368,7 @@ public:
 	bool coldGopArbKnown { false };
 	void takeExtraDown();
 	bool consoleMcAddress(uint64_t &mc);
+	void followConsole();   // fbPhysBase, where BAR0 was moved since the firmware lit the display
 	void logBootLink(const char *when);
 	const char *auxWhy { "" };   // why the last AUX transaction gave no reply, and the status it ended with
 	uint32_t    auxSts { 0 };
@@ -478,9 +479,13 @@ private:
 
 	// DP AUX software engine and DC_I2C hardware engine (EDID).
 	uint32_t auxDword(uint8_t inst, uint32_t reg) const;
+	IOLock *auxLock { nullptr };   // one AUX transfer at a time: HDCP's come from a thread of their own
 	int auxTransaction(uint8_t inst, uint8_t action, uint32_t address,
 	                   const uint8_t *data, uint8_t len,
 	                   uint8_t *reply, uint8_t replyCap, uint8_t *replyBytes);
+	int auxTransactionLocked(uint8_t inst, uint8_t action, uint32_t address,
+	                         const uint8_t *data, uint8_t len,
+	                         uint8_t *reply, uint8_t replyCap, uint8_t *replyBytes);
 	bool readEDID(uint8_t inst, uint8_t *edid, size_t count, uint8_t start, uint8_t segment = 0);
 	void readMoreEdidBlocks(uint8_t inst, uint8_t blocks);
 	bool readEDIDI2C(uint8_t line, uint8_t *edid, size_t count, uint8_t start);
@@ -501,11 +506,37 @@ private:
 	void probeEDID();
 	void probeHdcp(size_t connector, bool viaAux, uint8_t inst);
 public:
-	int  hdcp1Start(uint8_t aux);   // debug.rdna4_hdcp
+	int  hdcpCommand(int what);      // debug.rdna4_hdcp
+	// A new session for the DisplayPort display on AUX `aux`: its old one ends now, hdcpTick starts the next.
+	void hdcpRestart(uint8_t aux);
+	uint8_t bootAux() const { return sinkAuxValid ? sinkAuxInst : Pipe::kNone; }
+	// Around everything that takes a DisplayPort link down or trains it: a link that comes back with the card still
+	// encrypting and the monitor no longer decrypting shows noise. The session ends first, a handshake under way gives
+	// up, and none starts until the last hold is gone.
+	struct HdcpHold {
+		RDNA4Device &dev;
+		HdcpHold(RDNA4Device &d, uint8_t aux) : dev(d) { OSIncrementAtomic(&dev.hdcpHeld); dev.hdcpRestart(aux); }
+		~HdcpHold() { OSDecrementAtomic(&dev.hdcpHeld); }
+		HdcpHold(const HdcpHold &) = delete;
+		HdcpHold &operator=(const HdcpHold &) = delete;
+	};
+private:
+	static constexpr uint8_t kHdcpTries = 5;   // amdgpu's MAX_NUM_OF_ATTEMPTS
+	volatile SInt32 hdcpHeld { 0 };
+	IOLock *hdcpLock { nullptr };              // the sessions below, and the applications' shared buffers
+	thread_call_t hdcpCall { nullptr };
+	uint8_t hdcpTried[8] {}, hdcpWait[8] {}, hdcpGood[8] {};   // by AUX index: attempts, ticks to wait, good checks in a row
+	static void hdcpTick(thread_call_param_t self, thread_call_param_t);
+	void hdcpBegin();
+	void hdcpFollow(uint8_t aux);
+	bool hdcpLinkGood(uint8_t aux);
+	bool hdcpSleep(uint32_t ms);
+	void hdcpForget();
+	int  hdcp1Start(uint8_t aux);
 	int  hdcp2Start(uint8_t aux);
 	void hdcpStop(uint8_t aux);
 	int  hdcpLevel(uint8_t aux);
-private:
+	void hdcpLit(uint8_t (&otgOf)[8]) const;
 	int  hdcpAddDisplay(uint8_t aux, uint8_t &dig, uint8_t &link);
 	bool hdcpTopology(uint8_t aux, bool active, uint8_t otg, uint8_t dig, uint8_t link);
 	uint32_t hdcpLoadsSeen { 0 };

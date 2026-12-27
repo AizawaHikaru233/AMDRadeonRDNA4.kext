@@ -3,12 +3,78 @@
 What each version adds, and what of it has run on the card (RX 9070 XT, macOS Big Sur 11.6.6 unless a line says
 otherwise). The newest version is on top. How versions and branches work is in `CONTRIBUTING.md`.
 
-## After 0.5.11 (on `next`, no number yet)
+## After 0.6.0 (on `next`, no number yet)
 
+- **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
+  monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any
+  other training of the link, and starts again after it. `rdna4-hdcp=0` turns it off, `rdna4-hdcp=2` leaves it to
+  `debug.rdna4_hdcp`. The keys stay in the card's security processor. Not done: HDMI, docks and receivers that pass HDCP on
+  (repeaters), DisplayPort 2.1 links. Protected video still does not play: FairPlay stops before the link matters.
+  On the RX 9070 XT, macOS Tahoe 26.6.2: both DisplayPort monitors encrypted by themselves after the start, a system sleep, display
+  sleep, two mode switches and a simulated unplug, by the security processor's own report, with a normal picture on both after a
+  start; muted suite clean.
+- **Metal comes up when the card's memory window was moved after the firmware lit the display** (issue #201: Resizable BAR on, resized by
+  OpenCore or Clover, the console reported at an address outside BAR0). The driver found no place for its own memory then. It now takes
+  the console's place from the display pipe that shows it. The state itself was not reproduced here: tried on the RX 9070 XT, macOS
+  Tahoe 26.6.2, with a wrong console address put in on purpose (Metal, sleep and wake, two mode switches, HDCP on both monitors).
+- **A long dispatch of one app is no longer taken for another app's hang** (#202, @shaderforge). When nothing moves for 30 ms, the
+  driver looks at whose work is running on the card, and an app that waits behind it keeps waiting. The limit of 2 seconds stays. On
+  the RX 9070 XT: dispatches of up to 1.3 s beside the desktop, every result right, no queue taken off.
+- **Small gaps in the shader translator** (#203, @shaderforge): packed `rg11b10f` and `rgb9e5` values, gather offsets known only at run
+  time, constant tables with several indices, a choice between two constant samplers or between a constant and a buffer.
+  `small-functions-probe`: 0 of 13 wrong, before 13 of 13.
+- **Triangles, boxes and instances with NaN or infinite numbers no longer crash the app** while an acceleration structure is built
+  (#204, @shaderforge). `ray-not-finite-probe`: 0 of 10 wrong.
+- **Function tables of render pipelines, the cases left** (#205, @shaderforge): functions added to a pipeline later, tables of mesh and
+  object functions, `size()` and `empty()` of visible function tables, and an error where a linked function cannot be translated.
+  `render-function-table-probe`: 0 of 59 wrong.
+- **An indirect dispatch of far too many threadgroups fails with an error** instead of completing without having run (#206,
+  @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
+- #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
+  a GPU hang or a crash.
 - **5120x1440 monitors get their native size at 60 Hz (not yet run on one).** The rule for request timings goes to 5120 pixels across, and the
   surface for modes larger than the console is made for a 3840x2160 console too, as wide as the monitor's widest mode. DisplayPort, the
   only display at boot. `checkrule.py`: 0 of 66,000 values differ from Linux's in 3,000 random timings, 5120-wide ones among them; the
   host tests have the monitor's EDID (issue 193).
+
+## 0.6.0 (2026-12-27)
+
+**In short** (on the RX 9070 XT, macOS Tahoe 26.6.2, unless a line says otherwise)
+
+- **Most of Metal 3 is there**, much of it by @shaderforge: mesh and object shaders, tessellation, indirect command buffers encoded by
+  the CPU or by a shader, ray queries, bounding boxes and intersection functions, function pointers, dynamic libraries, binary
+  archives, argument encoders, heaps, 8x MSAA, programmable sample positions, raster order groups, occlusion queries that count, GPU
+  timestamps, and every texture call of the shading language.
+- **Faster**: pixels at the card's full rate (up to four times), HDR games up to 60 %, OpenGL games up to 28 %, ray tracing 1.7 to 3
+  times, new shaders ready up to five times sooner, clears and uploads up to twenty times.
+- **Machine learning**: MLX's matrix multiplies at about 28 TFLOPS in FP32 and 124 in FP16, its results kept on the card, quantized
+  models on the matrix units. Still experimental: single operations were tested, not a whole model.
+- **Displays**: any refresh rate a monitor announces on the DisplayPort boot display, up to 3840x2160 and a pixel clock of 1080 MHz; the
+  login screen up to 11 seconds sooner; about 30 W less while the displays sleep with a fast mode set; HDCP on the link as an opt-in test.
+- **Installing**: a disk image whose installer does the EFI partition too, RDNA4 Gadget in 18 languages, and a build without Xcode.
+
+- **A shader the driver has not seen before is ready up to five times sooner.** A game waits for it when something new comes on screen. The
+  translator was started anew for each function, one after the other; now it stays for the next one (and leaves after ten seconds without
+  any), and a pipeline's vertex and fragment functions are translated at the same time. RX 9070 XT, a small pipeline: 50 to 9 ms, one with
+  16 lights in a loop: 59 to 17, a kernel: 38 to 20, 64 pipelines asked for at once: 450 to 120-200. A translator that crashes still costs
+  only its own function. `RDNA4_TRANSLATOR_PIPE=0` in a program's environment: one for each function, as before. `test/translator-pipe.py`: the same bytes both
+  ways for 151 functions; `test/pipeline-bench.m` measures.
+- **New buffers and textures are made up to five times sooner, without a stall after many of them.** The kext gives out memory that the card has
+  cleared; the driver cleared it a second time from the CPU, over PCIe, or left that to the next command buffer. 200 new 4K textures made
+  one wait 0.9 s. Now only small memory used again is cleared so. RX 9070 XT: a private buffer of 16 MB 3.9 to 0.8 ms, a managed
+  4096x4096 texture 14 to 6 ms, writing all of it 16 to 5 ms. `test/new-memory-probe.m`: 0 of 696 cases wrong.
+- **An app's own memory need not start on a page** (#194, by @shaderforge). `newBufferWithBytesNoCopy:` over other memory gave a copy, so what the
+  card wrote never reached the app; llama.cpp reads its results that way. `test/nocopy-unaligned-probe.m`: 0 of 7 cases wrong, 5 before.
+- **`RDNA4_APPLE_FAMILY=N`** (#195, by @shaderforge) in a program's environment: the device also answers Apple GPU families 1 to N, which
+  llama.cpp and whisper.cpp ask for before they use their fastest kernels. Off by default; only for programs that compute and do not draw.
+- **Many small texture copies are up to eight times faster on the card** (#196, by @shaderforge). A blit encoder's copies run side by side where they
+  touch nothing in common. RX 9070 XT, 510 copies of 64x64 pixels: 1.09 to 0.13 ms. `test/blit-regions-probe.m`: 0 of 35 cases wrong.
+- **Kernels that call Apple's own backend are refused instead of hanging the card** (#197, by @shaderforge), some of MetalFX and MPSNeuralNetwork
+  among them; MPSNDArray's running sums now work. `test/buffer-array-probe.m`: 0 of 20 cases wrong.
+- **Kernels whose helper functions have large arrays need less scratch memory** (#198, by @shaderforge), as a ray tracer's traversal stack does:
+  arrays never in use at the same time share a place. `test/array-lifetime-probe.m`: 0 of 7 cases wrong, one refused before.
+- **Shared buffers over 256 MiB are usually made faster** (#199, by @shaderforge). RX 9070 XT, 320 MiB: 116 to 78 ms, with gaps in the
+  process's addresses 179 to 44. `test/large-alloc-bench.m` measures.
 - **Drawing fills pixels at the card's full rate, up to four times what it was.** Private render targets lay in the card's memory row by row,
   which the hardware writes at a quarter of its speed; those of 64 KiB and more are now kept in tiles, with the card's binning on.
   RX 9070 XT, 4096x4096, in billions of pixels a second: RGBA8 99 to 399, blended with an alpha equation of its own 49 to 209, RGBA16Float
@@ -300,6 +366,26 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **An app with very many compute pipelines no longer fails when the card's room for code is used up.** The kext called that out of memory
   instead of out of room, and the driver, which unloads its oldest pipelines for the second, gave up. Read from the code, not seen in
   an app.
+- **MLX's 32-bit matrix multiplies run up to 2.8 times faster, its 16-bit ones up to 1.6 times.** A kernel of our own now takes the 32-bit ones
+  as well (`src/gpubundle/mlx/gemmlib.c`): the first matrix in scalar registers, the second shared once a group, no shuffle for every four
+  multiply-adds. Both kernels now start the groups that share a part of the larger matrix together, and the ones with work on every part of the card.
+  RX 9070 XT, TFLOP/s before and after, plain and transposed: float32 1024^3 7-8 -> 9, 2048^3 13-18 -> 22-25, 4096^3 11-15 -> 21-25, a
+  512-token batch through a layer of 14336 9 -> 25; float16 4096^3 62-70 -> 76-98. All of `test/mlx-ops.cpp`'s 72 operations are right,
+  `test/gemmlib-probe.c`: 0 of 640 products wrong, `test/mlx-chain.cpp` (each product's input just written by the kernel before): 0 of 32.
+- **What MLX computes on the card stays on the card.** Its buffers are Shared ones, so every result between two operations went to the
+  computer's memory and back. A large Shared buffer without hazard tracking now stays in the card's memory until the app asks for its
+  contents or its GPU address, which MLX does only when the CPU needs them. RX 9070 XT, ms before and after (Apple M5): 16M random numbers
+  24.6 -> 0.45 (5.9), sorting 16M floats 118 -> 9.1 (38), 4096 FFTs of 1024 3.5 -> 0.16 (1.1), softmax 1.9 -> 0.26 (1.2), a + b 2.3 -> 0.38
+  (1.7), 3x3 convolutions 5.1 -> 1.8 (6.9), 32 quantized layers on 512 tokens 11 -> 5.8 (198). Results that the CPU reads one and all, with
+  no buffer reused, are copied first: 64 MB 32 -> 46 ms, 4 MB 2.1 -> 2.6, 256 KB 0.15 -> 0.38; with reuse the times are as before. Needs a
+  resizable BAR that covers the card's memory; at most 4 GB at once. `RDNA4_UNSEEN=0` turns it off. `test/unseen-buffers-probe.m`: 0 of 114 cases wrong.
+- **MLX reads a prompt with a quantized model four times faster.** Products with weights of 4 or 8 bits, which such models are made of, ran on
+  plain multiply-adds; they now use the card's matrix units (`src/gpubundle/mlx/gemmlib.c`). RX 9070 XT, 32 layers of 4096x4096 in 4 bits on
+  512 tokens: 47 -> 11 ms (Apple M5: 198), on 32 tokens 4.9 -> 3.5; in 8 bits 47 -> 12 and 10 -> 4.1. One token at a time is as before (0.6).
+  `test/mlx-quantized.cpp`: 0 of 132 cases wrong.
+- **Kernels that say how large their groups get are compiled for that.** `max_total_threads_per_threadgroup` gives each thread of a small group
+  up to twice the registers. MLX, which says it everywhere: 3x3 convolutions 19 -> 4.8 ms and 5x5 ones 52 -> 6.8 (M5: 6.9 and 18), attention of
+  512 tokens over 2048 5.3 -> 2.5 (M5: 6.5).
 - **MLX's half-precision matrix multiplies run up to five times faster on the card.** The translator recognises MLX's own kernels for
   float16 and bfloat16 by name and arguments and puts ours in their place (`src/gpubundle/mlx/gemmlib.c`): bigger blocks on the matrix
   units, half the barriers, and the next step fetched while this one is multiplied. A 4096^3 product takes 1.05 ms on an RX 9070 XT,
@@ -371,8 +457,6 @@ otherwise). The newest version is on top. How versions and branches work is in `
   the GPU's L2 cache, and the next kernel read those: all of them up to 1 MiB, most at 4 MiB. The card's copy engine writes past that
   cache on RDNA4, and the driver assumed it did not. Found and measured by @LuisFellp (#114). `mtlprobe stalel2` checks fills,
   uploads, copies and Managed buffers.
-- **Metal no longer claims tessellation.** The device answered YES to `supportsTessellation` although patch draws put nothing on
-  screen; it now answers NO, so an app that asks can take its other path.
 - **HDCP encrypts the DisplayPort link (opt-in test, `rdna4-hdcp=1`).** HDCP 1.4 failed and HDCP 2.2 authenticated without
   encrypting while another display was lit, because the PSP's topology application was told only about the display being
   authenticated; it is now told about every lit one. On the rig's two DisplayPort monitors: 1.4 on each alone, 2.2 on the one
@@ -396,9 +480,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   translated through the kext. `RDNA4_MRT=0`: as before. `test/multi-target-probe.m`: 0 of 78 cases wrong (14 before).
 - **Cube maps and shadow cascades drawn in one pass are up to four times faster** (#192, by @shaderforge). A draw whose vertex function picks
   the layer or the viewport ran once for each; it is now one draw. RX 9070 XT: a cube map 0.90 to 0.23 ms, four shadow cascades 1.09 to
-  0.41. Primitives in overlapping viewports blend in their order. Multisampled layers, several attachments and fragment functions that
-  read their target or write memory are still a draw a layer. `RDNA4_LAYERDRAWS=0`: as before. `test/layered-draw-probe.m`: 0 of 53
+  0.41. Primitives in overlapping viewports blend in their order. Multisampled layers and fragment functions that read their target or
+  write memory are still a draw a layer. `RDNA4_LAYERDRAWS=0`: as before. `test/layered-draw-probe.m`: 0 of 53
   cases wrong (2 before).
+- **Layered passes with several colour attachments take one draw as well**: each of them now gets its slices, where such a draw still ran once a
+  layer. RX 9070 XT, 20 draws of 21600 vertices to the six faces of a cube map into four attachments with depth: 1590 to 930 us on the card.
+  `test/multi-target-probe.m` has nine more cases (layers of eight attachments that differ, a mip level, attachments missing, masked or of
+  different sizes): 0 of 87 wrong. Mesh pipelines into several attachments are translated once instead of twice.
 - **Kernels can take a `[[stage_in]]`** (#188, by @shaderforge), with `[[grid_size]]`, `[[grid_origin]]`, step functions, index buffers and
   strides, in indirect command buffers too; they got no pipeline. MoltenVK runs the vertex stage before tessellation this way.
   `test/compute-stage-in-probe.m`: 0 of 20 cases wrong.

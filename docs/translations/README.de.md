@@ -57,7 +57,7 @@ Namen.
 | <sub>Radeon RX 9070</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC3`)</sub> | <sub>**Unterstützt, von Nutzern betrieben.** Der Desktop auf dem eigenen Accelerator des Treibers mit Metal und OpenGL: Sequoia 15.8.2 mit drei 4K-Displays (ein Contributor, PRs 45, 61, 119, 125), Tahoe 26.7.3 mit zwei DisplayPort-Displays und einem 5K-Display mit 240 Hz (Issues #106, #124).</sub> |
 | <sub>Radeon RX 9070 GRE</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7550` (`0xC2`)</sub> | <sub>**Unterstützt, von Nutzern betrieben.** Auf einer Karte mit Revision `0xC2` unter Tahoe 26.7.2 composited der Desktop ab 0.4.0 mit Metal auf der Karte (Issue #10); unter Sequoia 15.8.3 läuft der beschleunigte Desktop mit 0.5.4, wobei Weather.app beim Kompilieren eines Metal-Performance-Shaders-Kernels abbricht (Issue #108, offen). Ihre 48 Compute Units werden gemeldet.</sub> |
 | <sub>Radeon AI PRO R9700</sub> | <sub>Navi 48 (gfx1201)</sub> | <sub>`1002:7551`</sub> | <sub>**Unterstützt, von einem Contributor betrieben.** Per Passthrough an Sequoia 15.8.1 in einer Proxmox-VM: der Desktop auf dem eigenen Accelerator des Treibers mit 3440x1440, Metal-Spiele, Moduswechsel und das Boot-Display mit seiner eigenen Bildwiederholrate (PRs 46-49, 55, 56). Das Festhalten des Speichertakts bei kurzen vertikalen Austastlücken und der GFXOFF-Schutz für VMs stecken in PR 54 (offen). Noch nicht auf echter Hardware ohne VM betrieben.</sub> |
-| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Experimentell: nur von Nutzern betrieben.** Auf einer RX 9060 XT 8 GB (Tahoe 26.6.2, zwei HDMI-Displays, Issue #34) läuft die komplette Initialisierung durch und WindowServer composited auf der Karte: Liquid Glass, Metal, HDMI mit 144 und 240 Hz. Auf einer RX 9060 XT 16 GB in einem Rechner mit Intel-iGPU (Tahoe 26.7.2, Issue #42) wird die Initialisierung abgeschlossen, aber WindowServer bricht beim Einrichten der Displays ab (offen). Die RX 9060 XT eines anderen Nutzers steuert ein MSI MP243X mit 75 und 100 Hz über DisplayPort an (Tahoe 26.7.4, Issue #127). Der Kext bringt den eigenen Firmware-Satz der Karte mit (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), ausgewählt anhand der GC-Version, die die Karte meldet. Gemessen auf einer RX 9060 XT 16 GB unter Linux: dieselben Registerbasen und dasselbe `GB_ADDR_CONFIG` wie bei der RX 9070 XT, 2 Shader Engines und 32 Compute Units, die Display-Pfade ihres VBIOS (zweimal DisplayPort, einmal HDMI) von den Host-Tests geparst, und die Dreiecks- und Farbdreiecks-Streams des Kexts werden korrekt gezeichnet; außerdem durchläuft der Kext mit VBIOS und Firmware dieser Karte jede Initialisierungsstufe im Emulator (PR 17). Hier wurde er auf keiner Navi-44-Karte betrieben.</sub> |
+| <sub>Radeon RX 9060 XT</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590` (`0xC0`)</sub> | <sub>**Experimentell: nur von Nutzern betrieben.** Auf einer RX 9060 XT 8 GB (Tahoe 26.6.2, zwei HDMI-Displays, Issue #34) läuft die komplette Initialisierung durch und WindowServer composited auf der Karte: Liquid Glass, Metal, HDMI mit 144 und 240 Hz. Auf einer RX 9060 XT 16 GB in einem Rechner mit Intel-iGPU (Tahoe 26.7.2, Issue #42) wird die Initialisierung abgeschlossen, aber WindowServer bricht beim Einrichten der Displays ab (offen). Die RX 9060 XT eines anderen Nutzers steuert ein MSI MP243X mit 75 und 100 Hz über DisplayPort an (Tahoe 26.7.4, Issue #127). Eine weitere RX 9060 XT 16 GB läuft mit 0.5.11 beschleunigt (Issue #162). Der Kext bringt den eigenen Firmware-Satz der Karte mit (PSP 14.0.2, SMU 14.0.2, SDMA 7.0.0, GC 12.0.0), ausgewählt anhand der GC-Version, die die Karte meldet. Gemessen auf einer RX 9060 XT 16 GB unter Linux: dieselben Registerbasen und dasselbe `GB_ADDR_CONFIG` wie bei der RX 9070 XT, 2 Shader Engines und 32 Compute Units, die Display-Pfade ihres VBIOS (zweimal DisplayPort, einmal HDMI) von den Host-Tests geparst, und die Dreiecks- und Farbdreiecks-Streams des Kexts werden korrekt gezeichnet; außerdem durchläuft der Kext mit VBIOS und Firmware dieser Karte jede Initialisierungsstufe im Emulator (PR 17). Hier wurde er auf keiner Navi-44-Karte betrieben.</sub> |
 | <sub>Radeon RX 9060</sub> | <sub>Navi 44 (gfx1200)</sub> | <sub>`1002:7590`</sub> | <sub>Wie die RX 9060 XT, ungetestet; sie wird vorerst als RX 9060 XT benannt und gezählt (32 Compute Units).</sub> |
 
 Alles, worin sich die Karten unterscheiden (VRAM-Größe, Shader Engines, Display-Pfade, Lage des Compute-Pools), wird
@@ -72,9 +72,9 @@ den Rechner bei `ODM_MEM_PWR_CTRL2` einfrieren lassen; der Kext liest dieses Reg
 
 | macOS | Status |
 |---|---|
-| <sub>macOS 27 (x86_64-Kernel, z. B. Liberator)</sub> | <sub>**Noch nicht betrieben** (das Ziel von 0.6.0). Der Kext akzeptiert Darwin 26; Lilu selbst braucht dort `-lilubetaall`, bis ein Lilu-Release es unterstützt.</sub> |
+| <sub>macOS 27 (x86_64-Kernel, z. B. Liberator)</sub> | <sub>**Noch nicht betrieben**. Der Kext akzeptiert Darwin 26; Lilu selbst braucht dort `-lilubetaall`, bis ein Lilu-Release es unterstützt.</sub> |
 | <sub>**Tahoe 26.6.2**</sub> | <sub>**Getestet**: das Haupttestsystem. Alles unter *Funktionen* läuft hier, einschließlich Metal, OpenGL und Vulkan.</sub> |
-| <sub>Tahoe 26.7.2 - 26.7.4</sub> | <sub>**Von Nutzern gemeldet**: der Desktop auf dem Accelerator des Treibers auf RX 9070 XTs (26.7.3, Issues #23 und #40 sowie die PRs eines Contributors), einer RX 9070 (26.7.3, Issues #106 und #124), einer RX 9070 GRE (26.7.2, Issue #10); die Displays einer RX 9060 XT (26.7.4, Issue #127) und ihre Initialisierung (26.7.2, Issue #42). Hier nicht selbst betrieben.</sub> |
+| <sub>Tahoe 26.7.2 - 26.7.5</sub> | <sub>**Von Nutzern gemeldet**: der Desktop auf dem Accelerator des Treibers auf RX 9070 XTs (26.7.3, Issues #23 und #40 sowie die PRs eines Contributors), einer RX 9070 (26.7.3, Issues #106 und #124), einer RX 9070 GRE (26.7.2, Issue #10); die Displays einer RX 9060 XT (26.7.4, Issue #127) und ihre Initialisierung (26.7.2, Issue #42). Hier nicht selbst betrieben.</sub> |
 | <sub>Tahoe 26.0 - 26.6.1, 26.8 und neuer</sub> | <sub>**Tests nötig.** Displays und Compute sollten wie unter 26.6.2 laufen. OpenGL auf der Karte braucht den Renderer von Tahoe 26.6.2 (der Kext patcht ihn beim Laden; jede andere Version bleibt in Software), und die IOSurface-Suche des Treibers folgt den IOSurface-Interna von 26.6.2.</sub> |
 | <sub>**Sequoia 15.8.2**</sub> | <sub>**Getestet** von einem Contributor (Jan Claußen) auf einer RX 9070: der Desktop auf dem eigenen Accelerator des Treibers mit drei 4K-Displays (zwei hinter passiven DP++-Adaptern), Hot-Plug und OpenGL-Fenster (kitty) auf dem Metal-Device des Treibers; Frame-Pacing für GL-Apps (Mixxx), das Video-Hintergrundbild und Hardware-Video (PR 45). Der System-Ruhezustand ist auf diesem Rechner nicht nutzbar (`rdna4-syssleep=0`).</sub> |
 | <sub>Sequoia 15.8.1, 15.8.3</sub> | <sub>**Von Nutzern gemeldet**: eine AI PRO R9700 per Passthrough an 15.8.1 in einer Proxmox-VM (ein Contributor, PRs 46-49, 54-56) und eine RX 9070 GRE unter 15.8.3 (Issue #108), beide mit dem Desktop auf dem Accelerator des Treibers. Hier nicht selbst betrieben.</sub> |
@@ -129,11 +129,12 @@ AIR an und werden von einem Hilfsprogramm nach gfx1201 übersetzt (`src/gpubundl
   Restart), Vertex-Deskriptoren (auch mit dynamischen Strides), bis zu acht Farb-Attachments, Blending (auch
   Dual-Source-Blending), Tiefen- und Stencil-Tests, 2x-, 4x- und 8x-Multisampling, sRGB, Texturen mit Mip-Levels,
   Textur-Views und -Arrays, 3D-Texturen, IOSurfaces.
-- **Raytracing**: Beschleunigungsstrukturen (Primitive und Instanzen) und Ray Queries in Shadern — die per Raytracing
-  berechneten Schatten von MetalQuake.
-- 3D-Spiele: MetalQuake in HDR auf einem 4K-Bildschirm mit etwa 150 Bildern pro Sekunde.
-- Mesh- und Object-Shader, Tessellation, Indirect Command Buffer (von der CPU oder einem Shader kodiert), Occlusion
-  Queries, Raster Order Groups, Placement Heaps, BC-komprimierte Texturen und GPU-Zeitstempel.
+- **Raytracing**: Beschleunigungsstrukturen (Dreiecke, Bounding Boxes und Instanzen), Ray Queries und Intersection
+  Functions in Shadern, auf den Ray Accelerators der Karte — die per Raytracing berechneten Schatten von MetalQuake.
+- 3D-Spiele: MetalQuake in HDR auf einem 4K-Bildschirm mit etwa 160 Bildern pro Sekunde.
+- Mesh- und Object-Shader, Tessellation, Funktionszeiger, dynamische Bibliotheken, Binary Archives, Indirect Command
+  Buffer (von der CPU oder einem Shader kodiert), Occlusion Queries, Raster Order Groups, Placement Heaps, 8x MSAA,
+  BC-komprimierte Texturen und GPU-Zeitstempel.
 - WebGL in Safari und Chrome (der sandboxed GPU-Prozess von Safari darf das Bundle laden, dank `rdna4-webkitgpu`, standardmäßig
   aktiv).
 - `tools/metal/m1/mtlprobe.m` prüft das (`mtlprobe all`).
@@ -152,13 +153,13 @@ mit dem Renderer von Tahoe 26.6.2 (der Kext patcht ihn beim Laden).
 
 ### Vulkan
 
-- **Über MoltenVK** auf Metal: Vulkan-Apps und -Spiele laufen wie auf jedem Mac (vkQuake in 3840x2160, etwa 82 Bilder pro
-  Sekunde). Das eigene Metal-Device des Treibers hat Metal-Argument-Buffer, daher läuft MoltenVK unverändert darauf; auf Apples
-  paravirtuellem Treiber (dem sie fehlen) schaltet `src/gpubundle/vulkan/moltenvk/install.sh` (einmal pro Benutzer) sie ab.
-- **RADV**, der Vulkan-Treiber von Mesa, gebaut für macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan auf der Karte ohne Metal, in
-  Fenstern (`VK_EXT_metal_surface`), bis zu sechs Programme gleichzeitig. Programme, die den Loader von Khronos nutzen, finden ihn
-  über das Manifest im Treiber-Bundle (siehe unten); `src/gpubundle/vulkan/radv-app.sh` erstellt aus einer gegen MoltenVK gebauten App
-  eine Kopie, die auf RADV läuft (vkQuake in 3840x2160, etwa 87 Bilder pro Sekunde).
+- **Über MoltenVK** auf Metal: Vulkan-Apps und -Spiele laufen wie auf jedem Mac. Das eigene Metal-Device des Treibers
+  hat Metal-Argument-Buffer, daher läuft MoltenVK unverändert darauf; auf Apples paravirtuellem Treiber (dem sie fehlen)
+  schaltet `src/gpubundle/vulkan/moltenvk/install.sh` (einmal pro Benutzer) sie ab.
+- **RADV**, der Vulkan-Treiber von Mesa, gebaut für macOS (`make mesa`, `src/gpubundle/vulkan/`): Vulkan auf der Karte
+  ohne Metal, in Fenstern (`VK_EXT_metal_surface`), bis zu sechs Programme gleichzeitig. Programme, die den Loader von
+  Khronos nutzen, finden ihn über das Manifest im Treiber-Bundle (siehe unten); `src/gpubundle/vulkan/radv-app.sh`
+  erstellt aus einer gegen MoltenVK gebauten App eine Kopie, die auf RADV läuft.
 
 ### Video
 
@@ -202,11 +203,10 @@ Matrix-Einheiten (WMMA) mit 99 TFLOPS in FP16. Siehe *Compute-Laufzeit* weiter u
 **Experimentell, seit 0.5.10.** Apples [MLX](https://github.com/ml-explore/mlx), für x86_64 mit eingeschaltetem Metal-Backend
 gebaut (eine Zeile in seiner `CMakeLists.txt`), läuft auf dem Metal-Gerät des Treibers. Alle 72 Operationen, die
 `test/mlx-ops.cpp` prüft, liefern die richtigen Ergebnisse, und Zufallszahlen (`mx.random`) funktionieren. Eine
-4096x4096-Matrixmultiplikation läuft mit etwa 15 TFLOPS in FP32 und, auf den Matrixeinheiten der Karte, mit 63 TFLOPS in FP16.
+4096x4096-Matrixmultiplikation läuft mit etwa 28 TFLOPS in FP32 und, auf den Matrixeinheiten der Karte, mit 124 TFLOPS in FP16.
 
-Diese Ergebnisse gelten für 0.6.0. In 0.5.11 läuft die FP32-Multiplikation mit etwa 0.6 TFLOPS, und wiederholt man sie, kann die
-Karte hängen bleiben. Auch BF16 nutzt die Matrixeinheiten, und quantisierte Matrixmultiplikationen gehören zu den geprüften
-Operationen. Bisher wurden nur einzelne Operationen getestet, kein vollständiges Modell wie etwa ein Sprachmodell.
+Auch BF16 nutzt die Matrixeinheiten, und quantisierte Matrixmultiplikationen gehören zu den geprüften Operationen. Bisher wurden
+nur einzelne Operationen getestet, kein vollständiges Modell wie etwa ein Sprachmodell.
 
 ### Energieverwaltung
 
@@ -417,6 +417,7 @@ Standard ab).
 | `rdna4-hdr=0` | Keine HDR-Modi. |
 | `rdna4-audio=0` | Kein Audio über DisplayPort (die Audiofunktion der Karte bleibt macOS überlassen). |
 | `rdna4-gfxoff=0` | Der Grafikblock wird im Leerlauf nicht abgeschaltet (GFXOFF, etwa 3 W weniger bei stehendem Bild). |
+| `rdna4-hdcp=0` | Kein HDCP: Der Link zu DisplayPort-Monitoren wird nicht verschlüsselt. |
 | `rdna4-nosleep=1` | Der Display-Ruhezustand tut nichts (der Bildschirm bleibt an). |
 | `rdna4-rot180=1` | Den Scanout des Boot-Displays um 180 Grad gedreht auslesen (HUBP `DCSURF_SURFACE_CONFIG.ROTATION_ANGLE`) und den Hardware-Cursor entsprechend spiegeln, für ein kopfüber montiertes Panel (standardmäßig aus; `sysctl debug.rdna4_rot180=0/1` schaltet es im laufenden Betrieb um). |
 | `rdna4-noedid=1` | Kein Auslesen der EDID (für einen Monitor, der sich bei DDC danebenbenimmt). |
@@ -576,8 +577,8 @@ paravirtuellen GPU stehen in `docs/m0-pvgpu.md` und `docs/m1-stream.md`, die zum
 
 ## Leistung
 
-Gemessen am 2026-12-26 mit dem Branch `next`, aus dem 0.6.0 wird, auf einer RX 9070 XT mit eingeschaltetem Resizable BAR, einem
-Ryzen 7 9700X und macOS Tahoe 26.6.2. Jeder Wert ist der Median aus drei Läufen.
+Gemessen am 2026-12-27 mit 0.6.0 auf einer RX 9070 XT mit eingeschaltetem Resizable BAR, einem Ryzen 7 9700X und macOS Tahoe
+26.6.2. Jeder Wert ist der Median aus drei Läufen.
 
 **Ein Mac mit Apple M5 ist die Referenz beim Testen des Projekts** (GPU mit 8 Kernen, 16 GB, macOS 26.5.2): Die Metal-Tests in
 `test/` laufen auch auf ihm, und die Ergebnisse der Karte werden mit denen von Apples eigenem Treiber verglichen. Die Tabellen
@@ -587,41 +588,41 @@ GPU; verglichen werden also die beiden Rechner, nicht die beiden Treiber.
 | Test | RX 9070 XT | Apple M5 |
 |---|---|---|
 | Multiplikation mit Addition in FP32 | 40 TFLOPS | 3.0 TFLOPS |
-| Ein Kernel, der Puffer von 4 MiB liest und schreibt | 3250 GB/s | 299 GB/s |
-| Ein Kernel, der Puffer von 256 MiB liest und schreibt | 573 GB/s | 130 GB/s |
-| Kopieren von Puffern mit 4 MiB | 2200 GB/s | 300 GB/s |
-| Kopieren von Puffern mit 256 MiB | 571 GB/s | 133 GB/s |
-| 1000 Zeichenaufrufe | 1.07 ms | 0.25 ms |
-| 10000 Zeichenaufrufe | 11.1 ms | 0.77 ms |
-| Aufbau der Beschleunigungsstruktur für 131072 Dreiecke | 25 ms | 3.9 ms |
-| Strahlen auf Hügel aus 131072 Dreiecken, von einer Kamera | 6660 Millionen/s | 3950 Millionen/s |
-| Strahlen auf Hügel aus 131072 Dreiecken, in zufällige Richtungen | 2090 Millionen/s | 2650 Millionen/s |
-| Strahlen auf 131072 verstreute Dreiecke, von einer Kamera | 875 Millionen/s | 1570 Millionen/s |
-| Strahlen auf 131072 verstreute Dreiecke, in zufällige Richtungen | 463 Millionen/s | 340 Millionen/s |
-| Strahlen auf 2000 Kopien eines Netzes, von einer Kamera | 1130 Millionen/s | 1960 Millionen/s |
-| Strahlen auf 2000 Kopien eines Netzes, in zufällige Richtungen | 719 Millionen/s | 1040 Millionen/s |
+| Ein Kernel, der Puffer von 4 MiB liest und schreibt | 3230 GB/s | 299 GB/s |
+| Ein Kernel, der Puffer von 256 MiB liest und schreibt | 575 GB/s | 130 GB/s |
+| Kopieren von Puffern mit 4 MiB | 2220 GB/s | 300 GB/s |
+| Kopieren von Puffern mit 256 MiB | 574 GB/s | 133 GB/s |
+| 1000 Zeichenaufrufe | 1.11 ms | 0.25 ms |
+| 10000 Zeichenaufrufe | 11.2 ms | 0.77 ms |
+| Aufbau der Beschleunigungsstruktur für 131072 Dreiecke | 23 ms | 3.9 ms |
+| Strahlen auf Hügel aus 131072 Dreiecken, von einer Kamera | 6700 Millionen/s | 3950 Millionen/s |
+| Strahlen auf Hügel aus 131072 Dreiecken, in zufällige Richtungen | 2080 Millionen/s | 2650 Millionen/s |
+| Strahlen auf 131072 verstreute Dreiecke, von einer Kamera | 878 Millionen/s | 1570 Millionen/s |
+| Strahlen auf 131072 verstreute Dreiecke, in zufällige Richtungen | 514 Millionen/s | 340 Millionen/s |
+| Strahlen auf 2000 Kopien eines Netzes, von einer Kamera | 1530 Millionen/s | 1960 Millionen/s |
+| Strahlen auf 2000 Kopien eines Netzes, in zufällige Richtungen | 721 Millionen/s | 1040 Millionen/s |
 
 Die Übertragungsraten zählen gelesene und geschriebene Bytes. Der M5 liegt bei Zeichenaufrufen, beim Aufbau von
 Beschleunigungsstrukturen und in vier der sechs Strahlentests vorn.
 
 | Spiele auf der Karte | Ergebnis |
 |---|---|
-| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 138.5 fps |
-| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 250 fps |
-| OpenMW RTX, Path Tracing in Vulkan, 1920x1080, berechnet in 1280x720 | 117.8 fps |
+| vkQuake (MoltenVK), `timedemo demo1`, 1920x1080 | 139.5 fps |
+| vkQuake2, `timedemo` `demo1.dm2`, 5120x2880 | 247 fps |
+| OpenMW RTX, Path Tracing in Vulkan, 1920x1080, berechnet in 1280x720 | 118.0 fps |
 
 | MLX: Matrixprodukt | RX 9070 XT | Apple M5 |
 |---|---|---|
-| 1024x1024, FP32 | 6.4 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP32 | 13.1 TFLOPS | 2.8 TFLOPS |
-| 4096x4096, FP32 | 15.0 TFLOPS | 2.8 TFLOPS |
-| 1024x1024, FP16 | 14.1 TFLOPS | 2.3 TFLOPS |
-| 2048x2048, FP16 | 39.4 TFLOPS | 2.9 TFLOPS |
-| 4096x4096, FP16 | 62.9 TFLOPS | 3.1 TFLOPS |
+| 1024x1024, FP32 | 14.1 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP32 | 25.4 TFLOPS | 2.8 TFLOPS |
+| 4096x4096, FP32 | 28.0 TFLOPS | 2.8 TFLOPS |
+| 1024x1024, FP16 | 29.7 TFLOPS | 2.3 TFLOPS |
+| 2048x2048, FP16 | 84.9 TFLOPS | 2.9 TFLOPS |
+| 4096x4096, FP16 | 124.1 TFLOPS | 3.1 TFLOPS |
 
 Auf der Karte lief MLX 0.34.0. Auf dem M5 lief MLX 0.32.1, wie Homebrew es baut, ohne die Kernel für die neuronalen Beschleuniger
 des M5; ein Build mit ihnen wurde nicht gemessen. Ist eine der Matrizen oder sind beide transponiert, läuft FP32 auf der Karte mit
-7 bis 18 TFLOPS.
+14 bis 31 TFLOPS.
 
 Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul.cpp`.
 
@@ -661,9 +662,9 @@ Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul
 - Bei Video in Browsern können Frames ausfallen, beobachtet mit einem einzelnen Display (Issue #112); `rdna4-headvbl=1` half dem Melder.
 - Ein VP9- oder AV1-Stream, der seine Größe zwischen Keyframes ändert (Referenzskalierung), wird nicht dekodiert, ebenso wenig
   Super-Resolution bei AV1. Einem Größenwechsel an einem Keyframe wird gefolgt.
-- HDCP: Geschützte Inhalte (Käufe und Leihen in der Apple TV App, DRM-Streams in Safari) werden nicht abgespielt. `rdna4-hdcp=1`
-  führt die Handshakes für HDCP 1.4 und 2.2 testweise über DisplayPort aus (`debug.rdna4_hdcp`,
-  [docs/hdcp-plan.md](../hdcp-plan.md)); der Link ist dann verschlüsselt. FairPlay würde die eigene Video-Dekodierung des Treibers
+- HDCP: Geschützte Inhalte (Käufe und Leihen in der Apple TV App, DRM-Streams in Safari) werden nicht abgespielt. Der Link zu
+  einem DisplayPort-Monitor wird mit HDCP 2.2 oder 1.4 verschlüsselt, wenn der Monitor es unterstützt (`rdna4-hdcp=0` schaltet das
+  ab; [docs/hdcp-plan.md](../hdcp-plan.md)); über HDMI gibt es kein HDCP. FairPlay würde die eigene Video-Dekodierung des Treibers
   ohnehin kaum akzeptieren (Issue #109).
 
 ### Rechner und Karten
@@ -679,6 +680,8 @@ Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul
 - Auf einer RX 9070 GRE unter Sequoia 15.8.3 beendet sich Weather.app beim Öffnen (Issue #108).
 - Per Passthrough an eine VM durchgereicht (Proxmox, VFIO), kann die Karte den Host einfrieren, wenn macOS heruntergefahren oder neu gestartet wurde und die VM
   wieder startet (Issue #130).
+- Auf einer RX 9070 XT (Tahoe 26.7.5) startet Metal mit eingeschaltetem Resizable BAR nicht, und mit ausgeschaltetem
+  flackert ein 4K-Bildschirm. Die Ursache ist noch nicht bekannt (Issue #201).
 
 ## Lizenz
 
