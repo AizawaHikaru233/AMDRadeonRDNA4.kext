@@ -4047,11 +4047,287 @@ static bool waveOf32(const Function &k) {
 	return false;
 }
 
+// Whether `f` can come to call itself.
+static bool recursive(Function *f) {
+	SmallPtrSet<Function *, 16> seen;
+	SmallVector<Function *, 16> next{f};
+	while (!next.empty())
+		for (Instruction &i : instructions(*next.pop_back_val()))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
+				if (c->getCalledFunction() == f)
+					return true;
+				if (seen.insert(c->getCalledFunction()).second)
+					next.push_back(c->getCalledFunction());
+			}
+	return false;
+}
+
+// Whether the comparisons of one float with constants on the way to `c` exclude each other. PyTorch's gamma(x) from 12 up is
+// exp(log_gamma(x)), and its log_gamma(x) below 12 is log(gamma(x)): inlined into each other they never end, but the third is behind
+// x < 12 and x >= 12.
+static bool neverReached(CallInst *c) {
+	Function &f = *c->getFunction();
+	DominatorTree dt(f);
+	MapVector<Value *, SmallVector<std::pair<FCmpInst *, bool>, 4>> known;   // the comparisons of a value, and their outcomes
+	for (BasicBlock &bb : f) {
+		Instruction *end = bb.getTerminator();
+		Value *condition;
+		BasicBlock *yes, *no;
+		if (!match(end, m_Br(m_Value(condition), yes, no)) || yes == no)
+			continue;
+		auto *cmp = dyn_cast<FCmpInst>(condition);
+		if (!cmp || !isa<ConstantFP>(cmp->getOperand(1)))
+			continue;
+		for (BasicBlock *to : {yes, no})
+			if (dt.dominates(BasicBlockEdge(&bb, to), c->getParent()))
+				known[cmp->getOperand(0)].push_back({cmp, to == yes});
+	}
+	for (auto &comparisons : known) {
+		const auto &all = comparisons.second;
+		// The outcomes change only at the constants: them, their neighbours, the infinities and NaN tried stand for every value.
+		const fltSemantics &type = comparisons.first->getType()->getFltSemantics();
+		SmallVector<APFloat, 16> tries{APFloat::getInf(type), APFloat::getInf(type, true)};
+		if (none_of(all, [](const auto &k) { return k.first->hasNoNaNs(); }))
+			tries.push_back(APFloat::getNaN(type));
+		for (const auto &k : all) {
+			const APFloat at = cast<ConstantFP>(k.first->getOperand(1))->getValueAPF();
+			APFloat below = at, above = at;
+			below.next(true), above.next(false);
+			tries.append({at, below, above});
+		}
+		if (none_of(tries, [&](const APFloat &v) {
+			    return all_of(all, [&](const auto &k) {
+				    return FCmpInst::compare(v, cast<ConstantFP>(k.first->getOperand(1))->getValueAPF(), k.first->getPredicate()) == k.second;
+			    });
+		    }))
+			return true;
+	}
+	return false;
+}
+
+// Every call in `entry` inlined, and in what that brings; `recurses`: which functions it called can come to call themselves. An error: more than
+// `most` calls of those.
+static std::string inlineCalls(Function &entry, unsigned most, std::map<Function *, bool> &recurses) {
+	unsigned deep = 0;
+	for (bool again = true; again;) {
+		again = false;
+		for (Instruction &i : instructions(entry))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
+				Function *callee = c->getCalledFunction();
+				if (!recurses.count(callee))
+					recurses[callee] = recursive(callee);
+				if (recurses[callee]) {
+					if (neverReached(c)) {
+						if (!c->getType()->isVoidTy())
+							c->replaceAllUsesWith(PoisonValue::get(c->getType()));
+						c->eraseFromParent();
+						again = true;
+						break;
+					}
+					if (++deep > most)
+						return callee->getName().str() + " calls itself without a known end, which is not supported yet";
+				}
+				InlineFunctionInfo ifi;
+				if (!InlineFunction(*c, ifi).isSuccess())
+					return "cannot inline " + callee->getName().str();
+				again = true;
+				break;
+			}
+	}
+	return "";
+}
+
+// Whether inlining every call in `f` finds no end, tried on a copy
+static bool endless(Function *f) {
+	ValueToValueMapTy copies;
+	Function *tried = CloneFunction(f, copies);
+	std::map<Function *, bool> recurses;
+	const bool is = !inlineCalls(*tried, 64, recurses).empty();
+	tried->eraseFromParent();
+	return is;
+}
+
+// `f`, which calls itself, as a loop over a stack of its own: every call here is inlined, so a call back into it cannot be one. Each depth
+// has a frame: what the calls after it need (its variables, the values used past a call of itself), its arguments and where it goes on. A
+// call fills the next frame and starts over; a return leaves its result, goes a frame back and on from there. The arguments every call
+// passes on as they are stay arguments. All of these, and the repeats of a loop with a call in it, go through one block (`head`): a loop
+// entered in its middle, by a return, never ended on the card where lanes went different ways. A lane's stack is `bytes` long; deeper than
+// that a call returns 0 (Metal leaves it undefined).
+static std::string onFrames(Function *f, uint64_t bytes) {
+	LLVMContext &ctx = f->getContext();
+	const DataLayout &dl = f->getParent()->getDataLayout();
+	Type *i32 = Type::getInt32Ty(ctx);
+	SmallVector<CallInst *, 8> calls;
+	for (Instruction &i : make_early_inc_range(instructions(*f))) {
+		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() == f)
+			calls.push_back(c);
+		if (i.isLifetimeStartOrEnd())
+			i.eraseFromParent();
+	}
+	BasicBlock *body = f->getEntryBlock().splitBasicBlock(f->getEntryBlock().getFirstNonPHIOrDbgOrAlloca(), "enter"), *entry = &f->getEntryBlock();
+	SmallVector<BasicBlock *, 8> after;   // where `head` goes on: behind the calls, then the loops' first blocks
+	IRBuilder<> b(entry->getTerminator());
+	AllocaInst *back = b.CreateAlloca(i32), *deep = b.CreateAlloca(i32), *where = b.CreateAlloca(i32);
+	AllocaInst *result = f->getReturnType()->isVoidTy() ? nullptr : b.CreateAlloca(f->getReturnType());
+	b.CreateStore(b.getInt32(0), deep);
+	b.CreateStore(b.getInt32(0), where);
+	for (CallInst *c : calls) {
+		after.push_back(c->getParent()->splitBasicBlock(c->getNextNode(), "after"));
+		b.SetInsertPoint(&after.back()->front());
+		if (result)
+			c->replaceAllUsesWith(b.CreateLoad(c->getType(), result));
+	}
+	SmallVector<AllocaInst *, 32> kept;   // each frame's
+	for (Instruction &i : instructions(*f))
+		if (auto *a = dyn_cast<AllocaInst>(&i)) {
+			if (!a->isStaticAlloca())
+				return f->getName().str() + " calls itself and has an array of a size known at run time, which is not supported yet";
+			if (a != deep && a != where && a != result)
+				kept.push_back(a);
+		}
+	DominatorTree dt(*f);
+	LoopInfo loops(dt);
+	SmallVector<std::pair<BasicBlock *, BasicBlock *>, 8> repeats;   // a loop's last block and its first
+	for (Loop *l : loops.getLoopsInPreorder())
+		if (any_of(calls, [&](CallInst *c) { return l->contains(c); })) {
+			SmallVector<BasicBlock *, 4> last;
+			l->getLoopLatches(last);
+			for (BasicBlock *bb : last)
+				repeats.push_back({bb, l->getHeader()});
+			after.push_back(l->getHeader());
+			while (auto *phi = dyn_cast<PHINode>(&l->getHeader()->front()))
+				kept.push_back(DemotePHIToStack(phi, entry->getTerminator()->getIterator()));
+		}
+	// The values some path from behind a call reads without passing where they are made (again: a PHI in memory leaves one load of it)
+	auto isAcross = [&](Instruction &i) {
+		if (isa<AllocaInst>(i) || i.getType()->isVoidTy())
+			return false;
+		SmallPtrSet<BasicBlock *, 8> reads, seen{i.getParent()};
+		for (Use &use : i.uses())
+			reads.insert(isa<PHINode>(use.getUser()) ? cast<PHINode>(use.getUser())->getIncomingBlock(use) : cast<Instruction>(use.getUser())->getParent());
+		SmallVector<BasicBlock *, 16> next(after.begin(), after.end());
+		while (!next.empty()) {
+			BasicBlock *bb = next.pop_back_val();
+			if (!seen.insert(bb).second)
+				continue;
+			if (reads.count(bb))
+				return true;
+			append_range(next, successors(bb));
+		}
+		return false;
+	};
+	for (bool again = true; again;) {
+		SmallVector<Instruction *, 32> across;
+		for (Instruction &i : instructions(*f))
+			if (isAcross(i))
+				across.push_back(&i);
+		again = !across.empty();
+		for (Instruction *i : across)
+			kept.push_back(isa<PHINode>(i) ? DemotePHIToStack(cast<PHINode>(i), entry->getTerminator()->getIterator()) : DemoteRegToStack(*i, false, entry->getTerminator()->getIterator()));
+	}
+	std::vector<AllocaInst *> passed(f->arg_size(), nullptr);
+	for (Argument &a : f->args()) {
+		if (all_of(calls, [&](CallInst *c) { return c->getArgOperand(a.getArgNo()) == &a; }))
+			continue;
+		b.SetInsertPoint(entry->getTerminator());
+		AllocaInst *slot = passed[a.getArgNo()] = b.CreateAlloca(a.getType());
+		for (Use &u : make_early_inc_range(a.uses())) {
+			auto *user = cast<Instruction>(u.getUser());
+			b.SetInsertPoint(isa<PHINode>(user) ? cast<PHINode>(user)->getIncomingBlock(u)->getTerminator() : user);
+			u.set(b.CreateLoad(a.getType(), slot));
+		}
+		b.SetInsertPoint(entry->getTerminator());
+		b.CreateStore(&a, slot);
+		kept.push_back(slot);
+	}
+	SmallVector<Type *, 32> fields;
+	for (AllocaInst *a : kept)
+		fields.push_back(ArrayType::get(a->getAllocatedType(), cast<ConstantInt>(a->getArraySize())->getZExtValue()));
+	StructType *frame = StructType::get(ctx, fields);
+	const uint64_t most = bytes / dl.getTypeAllocSize(frame);
+	if (most < 2)
+		return f->getName().str() + " calls itself with " + std::to_string(dl.getTypeAllocSize(frame).getFixedValue()) + " bytes of variables, which is not supported yet";
+	b.SetInsertPoint(&entry->front());
+	AllocaInst *frames = b.CreateAlloca(ArrayType::get(frame, most), nullptr, "frames");
+	frames->setAlignment(Align(16));
+	DenseMap<AllocaInst *, unsigned> field;
+	for (unsigned k = 0; k < kept.size(); k++)
+		field[kept[k]] = k;
+	auto at = [&](AllocaInst *a, Value *depth) { return b.CreateInBoundsGEP(frames->getAllocatedType(), frames, {b.getInt32(0), depth, b.getInt32(field[a])}); };
+
+	SmallVector<ReturnInst *, 8> returns;
+	for (BasicBlock &bb : *f)
+		if (auto *ret = dyn_cast<ReturnInst>(bb.getTerminator()))
+			returns.push_back(ret);
+	BasicBlock *leave = BasicBlock::Create(ctx, "return", f), *done = BasicBlock::Create(ctx, "done", f), *on = BasicBlock::Create(ctx, "resume", f);
+	BasicBlock *head = BasicBlock::Create(ctx, "head", f, body);
+	entry->getTerminator()->setSuccessor(0, head);
+	b.SetInsertPoint(head);
+	SwitchInst *to = b.CreateSwitch(b.CreateLoad(i32, where), body);
+	for (unsigned k = 0; k < after.size(); k++)
+		to->addCase(b.getInt32(k + 1), after[k]);
+	for (auto [last, first] : repeats) {
+		BasicBlock *again = BasicBlock::Create(ctx, "again", f);
+		last->getTerminator()->replaceSuccessorWith(first, again);
+		b.SetInsertPoint(again);
+		b.CreateStore(b.getInt32(1 + (find(after, first) - after.begin())), where);
+		b.CreateBr(head);
+	}
+	for (ReturnInst *ret : returns) {
+		b.SetInsertPoint(ret);
+		if (result)
+			b.CreateStore(ret->getReturnValue(), result);
+		b.CreateBr(leave);
+		ret->eraseFromParent();
+	}
+	b.SetInsertPoint(leave);
+	Value *depth = b.CreateLoad(i32, deep);
+	b.CreateCondBr(b.CreateICmpEQ(depth, b.getInt32(0)), done, on);
+	b.SetInsertPoint(done);
+	result ? b.CreateRet(b.CreateLoad(result->getAllocatedType(), result)) : b.CreateRetVoid();
+	b.SetInsertPoint(on);
+	depth = b.CreateSub(depth, b.getInt32(1));
+	b.CreateStore(depth, deep);
+	b.CreateStore(b.CreateLoad(i32, at(back, depth)), where);
+	b.CreateBr(head);
+	for (unsigned k = 0; k < calls.size(); k++) {
+		CallInst *c = calls[k];
+		BasicBlock *from = c->getParent(), *deeper = BasicBlock::Create(ctx, "deeper", f);
+		b.SetInsertPoint(from->getTerminator());
+		Value *now = b.CreateLoad(i32, deep), *next = b.CreateAdd(now, b.getInt32(1));
+		if (result)
+			b.CreateStore(Constant::getNullValue(result->getAllocatedType()), result);
+		Value *fits = b.CreateICmpULT(next, b.getInt32(most));
+		b.CreateStore(b.CreateSelect(fits, b.getInt32(0), b.getInt32(k + 1)), where);
+		b.CreateCondBr(fits, deeper, head);
+		from->getTerminator()->eraseFromParent();
+		b.SetInsertPoint(deeper);
+		b.CreateStore(b.getInt32(k + 1), at(back, now));
+		for (unsigned n = 0; n < passed.size(); n++)
+			if (passed[n])
+				b.CreateStore(c->getArgOperand(n), at(passed[n], next));
+		b.CreateStore(next, deep);
+		b.CreateBr(head);
+		c->eraseFromParent();
+	}
+	for (AllocaInst *a : kept) {
+		for (Use &u : make_early_inc_range(a->uses())) {
+			auto *user = cast<Instruction>(u.getUser());
+			b.SetInsertPoint(isa<PHINode>(user) ? cast<PHINode>(user)->getIncomingBlock(u)->getTerminator() : user);
+			u.set(at(a, b.CreateLoad(i32, deep)));
+		}
+		a->eraseFromParent();
+	}
+	f->removeFnAttr(Attribute::Memory);
+	return "";
+}
+
 // The compiler does not know how deep a function that calls itself goes, and every call is inlined. PyTorch's bessel_j1(x) does it once:
 // below 0 it is -bessel_j1(-x). The call gets a copy of the function without the branches its argument cannot take: those the comparisons
 // with constants on the way to the call decide, of the argument or of what it is the negative of. A copy that would still call the
-// function: refused, with its name.
-static std::string endSelfCalls(Function *root) {
+// function: onFrames.
+static std::string endSelfCalls(Function *root, uint64_t stack) {
+	SetVector<Function *> framed;
 	SetVector<Function *> reached;
 	SmallVector<CallInst *, 4> calls;
 	reached.insert(root);
@@ -4127,16 +4403,20 @@ static std::string endSelfCalls(Function *root) {
 		removeUnreachableBlocks(*copy);
 		if (any_of(instructions(*copy), [&](Instruction &i) { return isa<CallInst>(i) && cast<CallInst>(i).getCalledFunction() == f; })) {
 			copy->eraseFromParent();
-			// (called with a constant integer, f(5): the inliner folds its way to the end, or stops at its limit)
+			// (called with a constant integer, f(5): the inliner may fold its way to the end)
 			if (any_of(f->users(), [&](User *u) {
 				    auto *from = dyn_cast<CallInst>(u);
 				    return from && from->getFunction() != f && any_of(from->args(), [](const Use &a) { return isa<ConstantInt>(a); });
-			    }))
+			    }) && !endless(root))
 				continue;
-			return f->getName().str() + " calls itself, which is not supported yet";
+			framed.insert(f);
+			continue;
 		}
 		c->setCalledFunction(copy);
 	}
+	for (Function *f : framed)
+		if (std::string why = onFrames(f, stack); !why.empty())
+			return why;
 	return "";
 }
 
@@ -4288,62 +4568,32 @@ static void remaindersOf16(Function &f) {
 	}
 }
 
-// Whether `f` can come to call itself.
-static bool recursive(Function *f) {
-	SmallPtrSet<Function *, 16> seen;
-	SmallVector<Function *, 16> next{f};
-	while (!next.empty())
-		for (Instruction &i : instructions(*next.pop_back_val()))
-			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
-				if (c->getCalledFunction() == f)
-					return true;
-				if (seen.insert(c->getCalledFunction()).second)
-					next.push_back(c->getCalledFunction());
+// Functions that call each other without a known end: the others inlined into the first the kernel or shader reaches, which then calls itself
+// (endSelfCalls goes on from there).
+static std::string joinCycles(Function *root) {
+	SetVector<Function *> reached;
+	reached.insert(root);
+	for (unsigned n = 0; n < reached.size(); n++) {
+		Function *f = reached[n];
+		auto calls = [](Function *in, Function *to) { return any_of(instructions(*in), [&](Instruction &i) { return isa<CallInst>(i) && cast<CallInst>(i).getCalledFunction() == to; }); };
+		if (n && !calls(f, f) && recursive(f) && endless(f)) {
+			for (unsigned round = 0;; round++) {
+				CallInst *next = nullptr;
+				for (Instruction &i : instructions(*f))
+					if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration() && c->getCalledFunction() != f && recursive(c->getCalledFunction()))
+						next = c;
+				if (!next)
+					break;
+				InlineFunctionInfo ifi;
+				if (round == 64 || calls(next->getCalledFunction(), next->getCalledFunction()) || !InlineFunction(*next, ifi).isSuccess())
+					return f->getName().str() + " and others call each other in more than one way, which is not supported yet";
 			}
-	return false;
-}
-
-// Whether the comparisons of one float with constants on the way to `c` exclude each other. PyTorch's gamma(x) from 12 up is
-// exp(log_gamma(x)), and its log_gamma(x) below 12 is log(gamma(x)): inlined into each other they never end, but the third is behind
-// x < 12 and x >= 12.
-static bool neverReached(CallInst *c) {
-	Function &f = *c->getFunction();
-	DominatorTree dt(f);
-	MapVector<Value *, SmallVector<std::pair<FCmpInst *, bool>, 4>> known;   // the comparisons of a value, and their outcomes
-	for (BasicBlock &bb : f) {
-		Instruction *end = bb.getTerminator();
-		Value *condition;
-		BasicBlock *yes, *no;
-		if (!match(end, m_Br(m_Value(condition), yes, no)) || yes == no)
-			continue;
-		auto *cmp = dyn_cast<FCmpInst>(condition);
-		if (!cmp || !isa<ConstantFP>(cmp->getOperand(1)))
-			continue;
-		for (BasicBlock *to : {yes, no})
-			if (dt.dominates(BasicBlockEdge(&bb, to), c->getParent()))
-				known[cmp->getOperand(0)].push_back({cmp, to == yes});
-	}
-	for (auto &comparisons : known) {
-		const auto &all = comparisons.second;
-		// The outcomes change only at the constants: them, their neighbours, the infinities and NaN tried stand for every value.
-		const fltSemantics &type = comparisons.first->getType()->getFltSemantics();
-		SmallVector<APFloat, 16> tries{APFloat::getInf(type), APFloat::getInf(type, true)};
-		if (none_of(all, [](const auto &k) { return k.first->hasNoNaNs(); }))
-			tries.push_back(APFloat::getNaN(type));
-		for (const auto &k : all) {
-			const APFloat at = cast<ConstantFP>(k.first->getOperand(1))->getValueAPF();
-			APFloat below = at, above = at;
-			below.next(true), above.next(false);
-			tries.append({at, below, above});
 		}
-		if (none_of(tries, [&](const APFloat &v) {
-			    return all_of(all, [&](const auto &k) {
-				    return FCmpInst::compare(v, cast<ConstantFP>(k.first->getOperand(1))->getValueAPF(), k.first->getPredicate()) == k.second;
-			    });
-		    }))
-			return true;
+		for (Instruction &i : instructions(*f))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration())
+				reached.insert(c->getCalledFunction());
 	}
-	return false;
+	return "";
 }
 
 // The first error LLVM reports in a translation: it goes on after one ("no libcall available for frem", an operation it cannot make, no
@@ -4373,7 +4623,9 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 				k->replaceAllUsesWith(PoisonValue::get(k->getType()));
 				k->eraseFromParent();
 			}
-	if (std::string why = endSelfCalls(air); !why.empty())
+	if (std::string why = joinCycles(air); !why.empty())
+		return why;
+	if (std::string why = endSelfCalls(air, pal ? 1920 : 7680); !why.empty())   // (two of them fit what a lane gets: draws RDNA4_MTLC_DRAW_SCRATCH)
 		return why;
 	if (!pal)
 		for (Function &f : m)
@@ -4390,37 +4642,13 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 		if (g.getAddressSpace() == 3 && g.getAlign().valueOrOne() < Align(16) && m.getDataLayout().getTypeAllocSize(g.getValueType()) >= 16)
 			g.setAlignment(Align(16));
 	std::map<Function *, bool> recurses;
-	unsigned deep = 0;   // the calls of recursive functions inlined
-	for (bool again = true; again;) {
-		again = false;
-		for (Instruction &i : instructions(*entry))
-			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
-				Function *callee = c->getCalledFunction();
-				if (!recurses.count(callee))
-					recurses[callee] = recursive(callee);
-				if (recurses[callee]) {
-					if (neverReached(c)) {
-						if (!c->getType()->isVoidTy())
-							c->replaceAllUsesWith(PoisonValue::get(c->getType()));
-						c->eraseFromParent();
-						again = true;
-						break;
-					}
-					if (++deep > 256)
-						return callee->getName().str() + " calls itself without a known end, which is not supported yet";
-				}
-				InlineFunctionInfo ifi;
-				if (!InlineFunction(*c, ifi).isSuccess())
-					return "cannot inline " + c->getCalledFunction()->getName().str();
-				again = true;
-				break;
-			}
-	}
+	if (std::string why = inlineCalls(*entry, 256, recurses); !why.empty())
+		return why;
 	// Inlined functions go (the AIR function too): their original bodies would only have to be legalised as well. Those that call each
 	// other have no other user left, but keep each other: without their bodies first (PyTorch's gamma has a local array: no pipeline).
-	for (auto &[f, calls] : recurses)
-		if (calls)
-			f->deleteBody();
+	for (Function &f : m)
+		if (&f != entry && !f.isDeclaration() && recursive(&f))
+			f.deleteBody();
 	for (bool again = true; again;) {
 		again = false;
 		for (Function &f : make_early_inc_range(m))

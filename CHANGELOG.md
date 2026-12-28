@@ -46,6 +46,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
   own file loading (`MTLIOCommandQueue`) filled. Those zeros are now written before anything can overtake them. `test/new-managed-probe.m`:
   12 of 24 wrong before, now 0. `test/file-loading-probe.m`, files plain and in five compressions into buffers, textures and memory: 25 of
   44 wrong before, now 0. Both on the RX 9070 XT, macOS Tahoe 26.6.2.
+- **Shader functions that call themselves** or each other, however deep the data takes them, in kernels and in shaders of draws; before, such
+  a pipeline was refused. Each thread has a stack for them (7680 bytes in a kernel, 1920 in a draw); a call that no longer fits returns 0.
+  `test/recursion-probe.m`: 0 of 12 cases wrong on an M5 and on the RX 9070 XT, macOS Tahoe 26.6.2.
 
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any

@@ -156,6 +156,7 @@ static NSString *runs(id<MTLFunction> f, NSArray *preloaded, Want want) {
 	MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new];
 	if (f)   // (Metal asserts on nil)
 		d.computeFunction = f;
+	d.maxCallStackDepth = 16;   // (for the ones in a circle)
 	d.preloadedLibraries = preloaded ?: @[];
 	id<MTLComputePipelineState> p = f ? [gDevice newComputePipelineStateWithDescriptor:d options:0 reflection:nil error:&error] : nil;
 	return p ? values(p, want) : text(error);
@@ -291,11 +292,11 @@ static void dynamicCases(void) {
 		return gone ? noPipeline(importer(kUse, @[ gone, outer ], @"one"), nil) : text(e);
 	});
 	check(@"refused: a name in no library", ^{ return noPipeline(importer(kUse, nil, @"one"), nil); });
-	check(@"refused: functions that call each other in a circle", ^{
+	check(@"functions that call each other in a circle", ^{
 		NSError *e = nil;
 		id a = dynamic(@"a.metallib", @"float base(float);\nfloat round_about(float x) { return x > 9 ? x : base(x + 1); }", nil, YES, &e);
 		id b = dynamic(@"b.metallib", @"float round_about(float);\nfloat base(float x) { return x > 9 ? x : round_about(x + 1); }", nil, YES, &e);
-		return a && b ? noPipeline(importer(kUse, nil, @"one"), @[ a, b ]) : text(e);
+		return a && b ? runs(importer(kUse, nil, @"one"), @[ a, b ], ^float(uint32_t i) { return i > 9 ? i : 10; }) : text(e);
 	});
 	check(@"refused: a dynamic library of an ordinary one", ^{ NSError *e = nil; id l = [gDevice newDynamicLibrary:library(kStitch, nil) error:&e]; return refused(l, e); });
 	check(@"refused: a dynamic library of no file, of junk", ^{
