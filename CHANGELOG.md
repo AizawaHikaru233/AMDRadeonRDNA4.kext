@@ -41,6 +41,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **Every vertex attribute format.** The 10-10-10-2, 11-11-10 float and 9-9-9-5 formats were read as 0 by vertex functions and refused for
   kernels. Ray tracing takes a triangle's corners in the whole-number, BGRA and 10-10-10-2 formats too, as an M5 does.
   `test/vertex-format-probe.m`: 0 of 217 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and on an M5.
+- **Textures that stayed black after streaming.** A new managed texture or buffer filled by one queue while a command buffer committed
+  before waited for that (an event) was overwritten with the zeros a new resource starts with. So was every managed texture that Metal's
+  own file loading (`MTLIOCommandQueue`) filled. Those zeros are now written before anything can overtake them. `test/new-managed-probe.m`:
+  12 of 24 wrong before, now 0. `test/file-loading-probe.m`, files plain and in five compressions into buffers, textures and memory: 25 of
+  44 wrong before, now 0. Both on the RX 9070 XT, macOS Tahoe 26.6.2.
 
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any

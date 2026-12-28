@@ -485,6 +485,7 @@ struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna
 - (kern_return_t)writeVramAt:(uint64_t)offset from:(const void *)src length:(uint64_t)len;
 - (uint64_t)syncHostGpu;
 - (BOOL)takeDirtyVramLo:(uint64_t *)lo hi:(uint64_t *)hi;
+- (BOOL)hasNewZeros;
 - (void)flushDirtyVramSync;
 - (void)markGpuDirty;
 - (BOOL)consumeGpuDirty;
@@ -1644,6 +1645,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	BOOL _syncHostFailed;
 	uint64_t _dirtyLo, _dirtyHi;
 	std::atomic<bool> _hasDirty;
+	std::atomic<bool> _newZeros;   // nothing but a new buffer's zeros, or they and what the CPU wrote since
 	std::atomic<bool> _gpuDirty, _reachable;
 	BOOL _inDirtyList;
 	BOOL _stageChunk;
@@ -1883,8 +1885,10 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 			_device = device;
 			_length = length;
 			_options = options;
-			if (deferZero)
+			if (deferZero) {
+				_newZeros = true;
 				[self deferVramUploadRange:NSMakeRange(0, length)];
+			}
 			return self;
 		}
 	}
@@ -2153,10 +2157,12 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 		rdna4_write(_device.gpu, &_buf, _vramOffset + lo, (const uint8_t *)_cpu + lo, hi - lo);
 	}
 }
+- (BOOL)hasNewZeros { return _newZeros.load(std::memory_order_relaxed); }
 - (BOOL)takeDirtyVramLo:(uint64_t *)lo hi:(uint64_t *)hi
 {
 	os_unfair_lock_lock(&_importLock);
 	_inDirtyList = NO;
+	_newZeros = false;
 	if (!_hasDirty.load(std::memory_order_relaxed)) {
 		os_unfair_lock_unlock(&_importLock);
 		return NO;
@@ -14666,6 +14672,8 @@ static void eventSignal(id event, uint64_t value)
 	else
 		objc_setAssociatedObject(event, kEventValue, @(value), OBJC_ASSOCIATION_RETAIN);
 }
+// Command buffers committed whose events are not given yet: they, and those behind them in their queues, run after ones committed later
+static std::atomic<int> gHeldByEvents;
 static void eventWait(id event, uint64_t value)
 {
 	// ponytail: a signal that never comes costs WindowServer a second (another process's), an app's command queue a minute: a CPU's part of
@@ -15689,6 +15697,9 @@ enum { kLogRingHead = 20 };
 	static const BOOL inPlaceOn = !getenv("RDNA4_INPLACE") || atoi(getenv("RDNA4_INPLACE"));
 	const BOOL inPlace = inPlaceOn && dispatch_get_specific(&kWorkQueueKey) == NULL && !_splits.count &&
 	                     (_waitsScheduled || (!isWindowServer() && !_drawables.count && !waits.count && !gClPrograms.load() && !gGlPrograms.load()));
+	const BOOL held = waits.count || _splits.count;
+	if (held)
+		gHeldByEvents++;
 	if (self->_ops.count)
 		[device snapshotDirtyVramForCommandBuffer:self inPlace:inPlace];
 	dispatch_block_t run = ^{
@@ -15943,6 +15954,8 @@ enum { kLogRingHead = 20 };
 				eventWait(w[0], [w[1] unsignedLongLongValue]);
 			self->_schedulingUs = nowUs();
 			dispatch_sync(device.work, run);
+			if (held)
+				gHeldByEvents--;
 		});
 
 		return;
@@ -15961,6 +15974,8 @@ enum { kLogRingHead = 20 };
 			from = to;
 		}
 		dispatch_async(device.work, run);
+		if (held)
+			gHeldByEvents--;
 	});
 }
 
@@ -18007,11 +18022,14 @@ static inline BOOL skipBatchRingsOn(void)
 	const uint64_t stageMax = inPlace ? (256u << 10) : (4u << 20);
 	for (RDNA4MTLBuffer *b in list) {
 		uint64_t lo = 0, hi = 0;
+		// A new buffer's zeros are written now where this command buffer may run after a later one that fills it: a texture that Metal's file
+		// loading filled, or another queue, was black, the zeros uploaded over it once its event was given (new-managed-probe).
+		const BOOL now = gHeldByEvents.load() && [b hasNewZeros];
 		if (![b takeDirtyVramLo:&lo hi:&hi] || lo >= hi)
 			continue;
 		const uint64_t len = hi - lo;
 		const uint8_t *src = (const uint8_t *)cpuOf(b) + lo;
-		if (len <= stageMax && (lo & 3) == 0 && (len & 3) == 0 && self.gfx) {
+		if (!now && len <= stageMax && (lo & 3) == 0 && (len & 3) == 0 && self.gfx) {
 			__unsafe_unretained id<MTLBuffer> staged = nil;
 			NSUInteger off = 0;
 			[cb stage:src length:(NSUInteger)len into:&staged offset:&off];
@@ -18022,7 +18040,7 @@ static inline BOOL skipBatchRingsOn(void)
 				continue;
 			}
 		}
-		if (inPlace) {
+		if (inPlace && !now) {
 			const uint64_t hostGpu = [b syncHostGpu];
 			if (hostGpu) {
 				[cb hold:b];
