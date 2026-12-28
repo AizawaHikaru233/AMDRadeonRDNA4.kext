@@ -2721,6 +2721,30 @@ int wrapMacFileCheckMmap(void *cred, void *fg, int prot, int flags, unsigned lon
 	return 0;
 }
 
+// The kernel's text console (a verbose boot) keeps one byte a text column, allocated for the width it was turned on with, and
+// initialize_screen writes one for every column of a new mode: a wider mode than that writes past the end (panic in WindowServer's first
+// switch from a 3840x2160 console to 5120x1440, 2026-12-27). So the console is never told a width above any it had; its text stays in
+// the left part of a wider picture.
+mach_vm_address_t orgFbSetPlatformConsole = 0;
+
+IOReturn wrapFbSetPlatformConsole(void *fb, PE_Video *info, unsigned op, unsigned long long where) {
+	static unsigned long limit = 0;   // the smallest width so far, from the boot console's on
+	PE_Video narrower;
+
+	if (!limit && PE_current_console(&narrower) == 0)
+		limit = narrower.v_width;
+	if (info && info->v_width) {
+		if (limit && info->v_width > limit) {
+			FBLOG("ndrv: a %lu wide mode: the kernel's text console stays %lu wide", info->v_width, limit);
+			narrower = *info;
+			narrower.v_width = limit;
+			info = &narrower;
+		}
+		limit = info->v_width;
+	}
+	return FunctionCast(wrapFbSetPlatformConsole, orgFbSetPlatformConsole)(fb, info, op, where);
+}
+
 void processGraphics(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	if (index != kextIOGraphics.loadIndex)
 		return;
@@ -2735,6 +2759,11 @@ void processGraphics(void *, KernelPatcher &patcher, size_t index, mach_vm_addre
 	KernelPatcher::RouteRequest open {"__ZN13IOFramebuffer4openEv", wrapFbOpen, orgFbOpen};
 	if (!patcher.routeMultiple(index, &open, 1, address, size))
 		FBLOG("ndrv: IOFramebuffer::open not routed (error %d): framebuffers can lose their power work", patcher.getError());
+	patcher.clearError();
+	KernelPatcher::RouteRequest console {"__ZN13IOFramebuffer18setPlatformConsoleEP8PE_Videojy", wrapFbSetPlatformConsole, orgFbSetPlatformConsole};
+	if (!patcher.routeMultiple(index, &console, 1, address, size))
+		FBLOG("ndrv: IOFramebuffer::setPlatformConsole not routed (error %d): a mode wider than the console can panic a verbose boot",
+		      patcher.getError());
 	patcher.clearError();
 	fbHandleEvent = patcher.solveSymbol(index, "__ZN13IOFramebuffer11handleEventEiPv", address, size);
 	patcher.clearError();
