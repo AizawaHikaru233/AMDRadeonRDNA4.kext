@@ -13499,12 +13499,34 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 
 	RDNA4MTLTexture *host = size.depth <= 1 ? [hostRowsOnCard(to) image:level slice:slice] : nil;
 	const uint64_t src = from.gpuAddress + offset, dst = host ? host.gpuBase + origin.z * host.slicePitch + origin.y * host.rowBytes + origin.x * host.bpp : 0;
+	const NSUInteger rowBytes = host ? size.width * host.bpp : 0;
 
-	if (host && from.gpuAddress && offset + bpr * (size.height - 1) + host.bpp * size.width <= from.length &&
-	    !((src | bpr | dst | host.rowBytes | size.width * host.bpp) & 3)) {
+	if (host && from.gpuAddress && offset + bpr * (size.height - 1) + rowBytes <= from.length &&
+	    !((src | bpr | dst | host.rowBytes | rowBytes) & 3)) {
+		// Resolve the destination address when the step runs: a render pass recorded after this blit may have moved `to` to VRAM (moveToVram:).
 		[_commandBuffer hold:from];   // (the copy keeps their addresses only)
 		[_commandBuffer hold:to];
-		cardRowCopy(_commandBuffer, src, bpr, dst, host.rowBytes, size.width * host.bpp, size.height);
+		RDNA4MTLDevice *device = (RDNA4MTLDevice *)_commandBuffer.device;
+		[_commandBuffer recordDraw:^NSError * {
+			if (!size.height || !rowBytes)
+				return nil;
+			const uint64_t liveDst = host.gpuBase + origin.z * host.slicePitch + origin.y * host.rowBytes + origin.x * host.bpp;
+			const NSUInteger dstPitch = host.rowBytes;
+			wrote(liveDst, liveDst + (size.height - 1) * dstPitch + rowBytes);
+			if (size.height == 1 || (bpr == rowBytes && dstPitch == rowBytes)) {
+				const RDNA4Copy all = { src, liveDst, (uint64_t)size.height * rowBytes, 0 };
+				return [device gpuBarrier:&all count:1 fresh:YES];
+			}
+			RDNA4Copy batch[128];
+			for (NSUInteger y = 0; y < size.height;) {
+				uint32_t n = 0;
+				for (; n < 128 && y < size.height; n++, y++)
+					batch[n] = (RDNA4Copy){ src + y * bpr, liveDst + y * dstPitch, rowBytes, 0 };
+				if (NSError *why = [device gpuBarrier:batch count:n fresh:YES])
+					return why;
+			}
+			return nil;
+		}];
 
 		return;
 	}
