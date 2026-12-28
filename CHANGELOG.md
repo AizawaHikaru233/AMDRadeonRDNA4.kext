@@ -32,6 +32,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
 - #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
   a GPU hang or a crash.
+- **Cut-out leaves and fences cast their own shadow, not their card's** (issue #135). In a pass that writes only depth (shadow maps, Unity's
+  depth texture) the card did not see which pixels a shader had discarded, and wrote the depth of the whole quad. `[[early_fragment_tests]]`
+  now writes the depth of a discarded pixel too, as Metal says. `depth-discard-probe`: 0 of 1,008 wrong on the RX 9070 XT, before the fix 360
+  of its first 504. Not changed: the paravirtual device (`PVGPU=1`), which has the same fault.
 - **Curves in ray tracing** (`MTLAccelerationStructureCurveGeometryDescriptor`): round and flat, every basis (B-spline, Catmull-Rom, linear,
   Bezier) and end cap, for intersectors, intersection queries and intersection function tables, through instances, with primitive data. A
   ray is tested against the curve itself (`rtcurve.h`), not against triangles made of it. A shader has to ask for `curve_data` or say

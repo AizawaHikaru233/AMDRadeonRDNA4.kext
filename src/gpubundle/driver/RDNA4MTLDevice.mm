@@ -7566,6 +7566,8 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 @property (readonly, direct) BOOL masksSamples;          // it exports [[sample_mask]] (its record)
 @property (readonly, direct) BOOL givesStencil;          // it exports [[stencil]] (likewise)
 @property (readonly, direct) BOOL alphaInZ;              // it exports alpha to coverage's alpha to MRTZ in any case (its record; alphaOf)
+@property (readonly, direct) BOOL onlyDiscards;          // it may discard a pixel, but writes no memory (its record)
+@property (readonly, direct) BOOL testsEarly;            // [[early_fragment_tests]]: depth and stencil are done before it, whatever it discards (its record)
 @property (readonly, direct) const patches::Kind *tessellation;   // of a post-tessellation vertex function's patches (corners 0: it has an ordinary one)
 @property (readonly, direct) uint32_t halfExports;      // bit n: the code's colour export n is four halves, not floats (pvdraw.hpp colourExport)
 @property (readonly, direct) uint32_t samples;          // rasterSampleCount; 0: rasterization off, a target of any will do
@@ -8557,7 +8559,7 @@ static BOOL readsPrimitiveId(NSData *blob)
 	uint32_t _textures[2], _posm[2];   // _posm: 0 or 1 + the attribute, the buffer
 	uint32_t _scratchBytes;
 	BOOL _readsPlace;
-	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ;
+	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ, _onlyDiscards, _testsEarly;
 	patches::Kind _tessellation;
 	uint32_t _waitAt;                  // the dword of the fragment code that is its s_wait_event
 	NSString *_arguments[2];           // (argumentsOf:)
@@ -8849,7 +8851,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kPsfl) {
 			_wave64 = next[1] & 1, _keepsPixels = next[1] >> 1 & 1, _perSample = next[1] >> 2 & 1, _masksSamples = next[1] >> 3 & 1, _givesStencil = next[1] >> 4 & 1;
-			_alphaInZ = next[1] >> 5 & 1;
+			_alphaInZ = next[1] >> 5 & 1, _onlyDiscards = next[1] >> 6 & 1, _testsEarly = next[1] >> 7 & 1;
 			next += 2;
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kRogs)
@@ -8950,6 +8952,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 - (BOOL)masksSamples { return _masksSamples; }
 - (BOOL)givesStencil { return _givesStencil; }
 - (BOOL)alphaInZ { return _alphaInZ; }
+- (BOOL)onlyDiscards { return _onlyDiscards; }
+- (BOOL)testsEarly { return _testsEarly; }
 - (const patches::Kind *)tessellation { return &_tessellation; }
 - (const uint32_t *)vs { return _words[0]; }
 - (const uint32_t *)ps { return _words[1]; }
@@ -19444,7 +19448,10 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// Raster order groups: PRIMITIVE_ORDERED_PIXEL_SHADER, waves that cover the same pixel in primitive order (the shader's s_wait_event), and
 	// OVERRIDE_INTRINSIC_RATE_ENABLE with rate 0: overlap by the pixel whatever the samples (RADV's pixel interlock, gfx11+);
 	// EXEC_ON_NOOP: run also when no colour is written (a write mask of none)
-	const uint32_t dbShader = (noColour && !p.keepsPixels ? 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
+	// Without a colour a shader that writes memory runs for every pixel (LATE_Z, EXEC_ON_HIER_FAIL and _NOOP); one that only discards is
+	// tested early too. DEPTH_BEFORE_SHADER: early_fragment_tests
+	const uint32_t dbShader = (noColour && !p.keepsPixels && !p.onlyDiscards ? p.testsEarly ? 0x610u : 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) |
+	                          (p.testsEarly ? 1u << 12 : 0u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
 	static const uint32_t noBlend[10] = {};
 	const uint32_t *blend = place ? noBlend : [p blendOf:d->attachment];
 	const uint32_t mask = (blend[9] >> 3 & 1) | (blend[9] >> 1 & 2) | (blend[9] << 1 & 4) | (blend[9] << 3 & 8);   // Metal's A, B, G, R bits
@@ -19473,11 +19480,13 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		if (b[2])
 			control[k] = both.control, opt[k] = both.opt;
 	}
-	// SPI_SHADER_COL_FORMAT of a draw without a colour: none, but with raster order groups what its code exports (32_R for the empty export)
-	// unless it exports the depth: with no export memory at all the waits never end (RADV's radv_needs_null_export_workaround: a hang)
+	// SPI_SHADER_COL_FORMAT of a draw without a colour: none, but what its code exports (32_R for the empty export) with raster order groups or
+	// a shader that may discard, unless MRTZ is exported (RADV's radv_needs_null_export_workaround). With no export memory at all the waits
+	// never end (a hang), and the card does not see which pixels were discarded: cut-out leaves cast their whole quad's shadow (issue 135)
 	// Alpha to coverage without a colour: MRTZ's alpha counts only with an export format and a CB_SHADER_MASK for MRT0 too
+	const bool toZ = depthOut || p.givesStencil || p.masksSamples || p.alphaInZ;   // the fragment shader exports to MRTZ
 	const bool alphaAlone = noColour && p.alphaInZ && t.samples > 1;
-	const uint32_t emptyFormat = noColour && ((p.rasterOrdered && !depthOut) || alphaAlone) ? (ps[7] >> 31 ? 1u : exportFormat) : 0u;
+	const uint32_t emptyFormat = noColour && ((p.rasterOrdered && !depthOut) || (!p.keepsPixels && !toZ) || alphaAlone) ? (ps[7] >> 31 ? 1u : exportFormat) : 0u;
 	const uint32_t targetMask = noColour ? 0u : mask | besideMask;
 	uint32_t sx = d->scissor[0], sy = d->scissor[1], sx2 = MIN(sx + d->scissor[2], (uint32_t)t.width), sy2 = MIN(sy + d->scissor[3], (uint32_t)t.height);
 	const bool outside = sx >= sx2 || sy >= sy2;
@@ -19547,7 +19556,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		// with its sample mask MASK_EXPORT_ENABLE;
 		// SPI_SHADER_Z_FORMAT 32_ABGR for them (the depth, the stencil, the mask and the alpha for alpha to coverage: MRTZ's x, y, z, w), else ZERO
 		{ 0x69, 0x1b, (depthOut || p.givesStencil ? (dbShader & ~0x30u) | depthOut | p.givesStencil << 1 : dbShader) | (p.masksSamples ? 1u << 8 : 0) },
-		{ 0x69, 0x194, depthOut || p.givesStencil || p.masksSamples || p.alphaInZ ? 9u : 0u },
+		{ 0x69, 0x194, toZ ? 9u : 0u },
 		{ 0x69, 0x31b, logSamples }, { 0x69, 0x31f, 0x01000000u | (logSamples || t.tiled ? 3u << 15 : 0u) }, { 0x69, 0x2f8, logSamples | logSamples << 20 | (perSample ? logSamples << 30 : 0) },
 		{ 0x69, 0x292, 0x22u | (logSamples ? 1u : 0u) }, { 0x69, 0x1e, 0x00110000u | logSamples << 8 | logSamples << 12 },
 		{ 0x69, 0x2fc, sampleAt.centroid }, { 0x69, 0x2fd, sampleAt.centroid }, { 0x69, 0x2fe, sampleAt.locs[0] },
