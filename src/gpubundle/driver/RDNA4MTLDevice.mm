@@ -3137,6 +3137,14 @@ static BOOL vramTargets(void)
 	return on;
 }
 
+// GFX12 hardware Pixel Wait Sync (PWS) for idleBarrier: keeps full CACHE_FLUSH_AND_INV_TS + GL2_WB, replaces the memory write +
+// WAIT_REG_MEM polling loop with RELEASE_MEM(PWS_ENABLE) + ACQUIRE_MEM(CP_PFP, PWS_ENA). RDNA4_PWS_BARRIER=0 uses WAIT_REG_MEM.
+static BOOL pwsBarrierOn(void)
+{
+	static const BOOL on = rdna4EnvOn("RDNA4_PWS_BARRIER");
+	return on;
+}
+
 // 2D arrays, cubes and 3D images in the card's memory (a private one a VRAM target, a managed one behind a buffer there, and 1D arrays
 // too): MetalPerformanceShaders' feature maps are 2D arrays, each channel a slice, and a filter's LUT a 3D image (2026-12-12).
 // RDNA4_VRAM_TEX_ARRAYS=0 keeps them in host memory, as before, for an A/B.
@@ -18643,7 +18651,7 @@ static void padSlot(uint32_t *page, uint32_t n)
 		[self noteComputeL2Invalidated];
 	}
 	if (flushAfter && count) {
-		if (n + 15 > sizeof ib / 4 - 1)
+		if (n + 16 > sizeof ib / 4 - 1)
 			return rdna4Error([NSString stringWithFormat:@"%u copies on the card: no room for trailing barrier", count], 0);
 		n += [self idleBarrier:ib + n];
 	}
@@ -18951,9 +18959,19 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 - (uint32_t)idleBarrier:(uint32_t *)ib
 {
 	_drawsWrote = NO;
+	const uint32_t flags = Pm4::kReleaseGcrSeq | Pm4::kReleaseGcrGl2Wb | Pm4::kReleaseCachePolicy3 | Pm4::kEventCacheFlushTs | Pm4::kReleaseEventIndex5;
+	if (pwsBarrierOn()) {
+		// RELEASE_MEM: CACHE_FLUSH_AND_INV_TS + GL2_WB + SEQ, PWS_ENABLE(bit31)=1, event index 5, no memory write;
+		// ACQUIRE_MEM: PWS_STAGE_SEL=CP_PFP(4) COUNTER=TS PWS_ENA2=1 COUNT=0, PWS_ENA=1, GCR_CNTL=0x10000 (SEQ_FORWARD only, no cache ops)
+		const uint32_t pws[16] = {
+			Pm4::header(Pm4::OpReleaseMem, 6), 0x80000000u | flags, 0, 0, 0, 0, 0, 0,
+			0xc0065800u, 0x00022000u, 0xffffffffu, 0x01ffffffu, 0, 0, 0x80000000u, 0x00010000u
+		};
+		memcpy(ib, pws, sizeof pws);
+		return 16;
+	}
 	const uint64_t word = _idle.gpu;
 	const uint32_t seq = ++_idleSeq ?: ++_idleSeq;
-	const uint32_t flags = Pm4::kReleaseGcrSeq | Pm4::kReleaseGcrGl2Wb | Pm4::kReleaseCachePolicy3 | Pm4::kEventCacheFlushTs | Pm4::kReleaseEventIndex5;
 	const uint32_t barrier[15] = { Pm4::header(Pm4::OpReleaseMem, 6), flags, Pm4::kReleaseData32, (uint32_t)word, (uint32_t)(word >> 32), seq, 0, 0,
 		0xc0053c00u, 3u | 1u << 4 | 1u << 8, (uint32_t)word, (uint32_t)(word >> 32), seq, 0xffffffffu, 4 };
 	memcpy(ib, barrier, sizeof barrier); return 15;
@@ -19261,7 +19279,7 @@ static uint32_t putDispatch(uint32_t *ib, const uint32_t groups[3], uint64_t cou
 	const BOOL needL2Inv = inClChain ? ((!clCont && !(keepComputeL2On() && _l2CleanForCompute.load(std::memory_order_acquire))) || (!vramOnly && !_clRunInvalidatedL2)) : YES;
 	if (inRun)
 		_runRange[_runRanges][0] = job.out, _runRange[_runRanges][1] = job.out + job.outBytes, _runRanges++;
-	uint32_t ib[96 + 8 + 6 + kDispatchDwords - 5], n = 0;
+	uint32_t ib[112 + 8 + 6 + kDispatchDwords - 5], n = 0;
 	if (_clConcurrentOpen && (!clCont || !concurrent || needL2Inv)) {
 		ib[n++] = Pm4::header(Pm4::OpEventWrite, 0);
 		ib[n++] = 7u | 4u << 8;
@@ -20114,13 +20132,13 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		contSaved = YES;
 	}
 	}
-	const uint32_t finishReserve = finishBarrier ? 15u : 16u;
+	const uint32_t barDwords = pwsBarrierOn() ? 16u : 15u;
+	const uint32_t finishReserve = 16u;
 	if (needLeading) {
-		if (total + 15u + finishReserve > RDNA4_TRIRUN_PAGE / 4)
+		if (total + barDwords + finishReserve > RDNA4_TRIRUN_PAGE / 4)
 			return rdna4Error([NSString stringWithFormat:@"a copy draw's stream of %u dwords has no room for leading barrier", total], 0);
-		memmove(ib + 15, ib, (size_t)total * 4);
-		[self idleBarrier:ib];
-		total += 15;
+		memmove(ib + barDwords, ib, (size_t)total * 4);
+		total += [self idleBarrier:ib];
 		_overlapRun = NO;
 		[_drawnInFlight removeAllObjects];
 		statAdd(kStatBarriers, 1);
@@ -20176,7 +20194,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 			_levelsHeld[slot][st] = (uint16_t)mine;
 		}
 	}
-	const BOOL inlineFinish = finishBarrier && (total + 15u <= RDNA4_TRIRUN_PAGE / 4);
+	const BOOL inlineFinish = finishBarrier && (total + barDwords <= RDNA4_TRIRUN_PAGE / 4);
 	if (inlineFinish)
 		total += [self idleBarrier:ib + total];
 	statAdd(kStatBuildUs, drawUs() - t0);
