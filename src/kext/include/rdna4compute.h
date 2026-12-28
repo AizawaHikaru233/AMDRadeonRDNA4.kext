@@ -134,6 +134,12 @@ enum {
  * kIOReturnUnsupported when the VRAM given is past the BAR. For buffers the CPU only writes: its reads of it are slow (uncached). */
 #define RDNA4_HOST_VRAM       (1u << 2)
 
+/* In Alloc's bytes: the card may keep this memory compressed (PTE.D), a render target's pixels. A colour or depth target and an image with
+ * COMPRESSION_EN read and write it right; the copy engine and the CPU do not. Its first bytes are garbage even though the kext zeroes them (past
+ * the compression): the owner has to write it once, by a shader, before a target covers a part of a 256-byte block.
+ * kIOReturnBadArgument from a kext that does not know it. */
+#define RDNA4_ALLOC_COMPRESSED (1ull << 63)
+
 #define RDNA4_FLAG_READY   (1u << 0)   /* bring-up reached a dispatching stage */
 #define RDNA4_FLAG_WEDGED  (1u << 1)   /* a dispatch timed out: no more work */
 #define RDNA4_FLAG_DMA     (1u << 2)   /* Write/Read by SDMA; buffers from all of VRAM */
