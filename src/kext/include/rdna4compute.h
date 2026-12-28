@@ -133,6 +133,9 @@ enum {
 /* AllocHost: VRAM instead of host memory, mapped into the caller through BAR0 (a BAR that covers VRAM: OpenCore's ResizeAppleGpuBars -1).
  * kIOReturnUnsupported when the VRAM given is past the BAR. For buffers the CPU only writes: its reads of it are slow (uncached). */
 #define RDNA4_HOST_VRAM       (1u << 2)
+/* ImportHost: memory the driver itself allocated for a buffer, not memory the program lends (newBufferWithBytesNoCopy:, an IOSurface's).
+ * Wired like any import, and counted over all clients together (RDNA4Compute::hostMaxOwned). */
+#define RDNA4_HOST_OWNED      (1u << 3)
 
 /* In Alloc's bytes: the card may keep this memory compressed (PTE.D), a render target's pixels. A colour or depth target and an image with
  * COMPRESSION_EN read and write it right; the copy engine and the CPU do not. Its first bytes are garbage even though the kext zeroes them (past

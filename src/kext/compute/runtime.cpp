@@ -2674,6 +2674,19 @@ uint64_t RDNA4Compute::hostMaxTotal() {
 	return total;
 }
 
+uint64_t RDNA4Compute::hostMaxOwned() {
+	static uint64_t total;
+	if (!total) {
+		uint64_t memory = 0;
+		size_t len = sizeof(memory);
+		if (sysctlbyname("hw.memsize", &memory, &len, nullptr, 0) || !memory)
+			memory = 16ull << 30;
+		const uint64_t quarter = memory / 4;
+		total = quarter < (4ull << 30) ? 4ull << 30 : quarter > (12ull << 30) ? 12ull << 30 : quarter;
+	}
+	return total;
+}
+
 // VA for a buffer of `bytes`, 64 KiB aligned; 0 if there is none.
 uint64_t RDNA4Compute::vaTake(RtClient &c, uint64_t bytes)
 {
@@ -2987,11 +3000,17 @@ IOReturn RDNA4Compute::hostChecks(const void *owner, uint64_t bytes, uint64_t fl
 			     hostFailureTimeUs(), c->vmid, bytes, kHostMaxBuffer, repeats);
 		return kIOReturnNoResources;
 	}
-	if (!bytes || (flags & ~static_cast<uint64_t>(RDNA4_HOST_EXECUTABLE | RDNA4_HOST_READ_ONLY)))
+	if (!bytes || (flags & ~static_cast<uint64_t>(RDNA4_HOST_EXECUTABLE | RDNA4_HOST_READ_ONLY | RDNA4_HOST_OWNED)))
 		return kIOReturnBadArgument;
 	const uint64_t rounded = (bytes + GpuVm::kPageBytes - 1) & ~(GpuVm::kPageBytes - 1);
 	if (rounded < bytes || rounded > kHostMaxBuffer)
 		return kIOReturnNoResources;
+	if (!counted && (flags & RDNA4_HOST_OWNED) && rounded > hostMaxOwned() - hostOwnedTotal) {
+		if (reportHostRefusal(c->hostRefusals.totalBytes, repeats))
+			RLOG("host allocation quota: unix_us=%llu vmid=%u request %llu bytes, large buffers of all clients %llu/%llu repeats=%llu",
+			     hostFailureTimeUs(), c->vmid, rounded, hostOwnedTotal, hostMaxOwned(), repeats);
+		return kIOReturnNoResources;
+	}
 	const uint64_t maxClient = hostMaxClient(), maxTotal = hostMaxTotal();
 	const bool clientFull = counted && rounded > maxClient - c->hostBytes;
 	const bool totalFull = counted && rounded > maxTotal - hostBytesTotal;
@@ -3114,6 +3133,7 @@ IOReturn RDNA4Compute::mapHostUnlocked(const void *owner, IOMemoryDescriptor *me
 			b.host = true;
 			b.hostMemory = memory;
 			b.hostImported = imported;
+			b.hostOwned = imported && (flags & RDNA4_HOST_OWNED) != 0;
 			b.hostDma = dma;
 			b.hostMap = map;
 			b.hostUser = userAddress;
@@ -3139,6 +3159,8 @@ IOReturn RDNA4Compute::mapHostUnlocked(const void *owner, IOMemoryDescriptor *me
 					c->hostBytes += rounded;
 					hostBytesTotal += rounded;
 				}
+				if (b.hostOwned)
+					hostOwnedTotal += rounded;
 				handle = makeHandle(slot, b.gen);
 				gpu = b.va;
 				user = b.hostUser;
@@ -3228,6 +3250,12 @@ IOReturn RDNA4Compute::freeBufferLocked(const void *owner, uint64_t handle, RtBu
 				c->hostBytes -= rounded;
 			if (hostBytesTotal >= rounded)
 				hostBytesTotal -= rounded;
+		}
+		if (b->hostOwned) {
+			const uint64_t rounded = (b->bytes + GpuVm::kPageBytes - 1) & ~(GpuVm::kPageBytes - 1);
+			if (hostOwnedTotal >= rounded)
+				hostOwnedTotal -= rounded;
+			b->hostOwned = false;
 		}
 		if (b->hostMemory && (!b->hostImported || !c || c->unmapLogCount++ < 8))
 			RLOG("vmid %u: host buffer handle 0x%llx unmapped", c ? c->vmid : 0, handle);
@@ -5464,6 +5492,12 @@ void RDNA4Compute::rtRelease(const void *owner) {
 				c->hostBytes -= rounded;
 			if (hostBytesTotal >= rounded)
 				hostBytesTotal -= rounded;
+			if (b.hostOwned) {
+				const uint64_t owned = (b.bytes + GpuVm::kPageBytes - 1) & ~(GpuVm::kPageBytes - 1);
+				if (hostOwnedTotal >= owned)
+					hostOwnedTotal -= owned;
+				b.hostOwned = false;
+			}
 			if (forgotten)
 				releaseHost(b);
 			else
@@ -5758,6 +5792,7 @@ void RDNA4Compute::discardRuntimeLocked() {
 	heap = GpuHeap::Heap {};
 	devHeap = GpuHeap::Heap {};
 	hostBytesTotal = 0;
+	hostOwnedTotal = 0;
 	// Queued async presents point at buffers that are gone: fail them now, or
 	// the present timer would flip the rebuilt display to a stale address.
 	dropPendingPresentsLocked(kIOReturnAborted);

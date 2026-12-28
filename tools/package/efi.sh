@@ -84,10 +84,10 @@ find_efi() {
 	DISK=$1
 }
 
-# The running macOS, and whether the kext lifts its PCI driver's 1 GiB BAR cap (src/kext/common/pcibar.cpp finds it in 26.5 and 26.6), so that
+# The running macOS, and whether the kext lifts its PCI driver's 1 GiB BAR cap (src/kext/common/pcibar.cpp finds it in 26.5, 26.6 and 26.7.3), so that
 # ResizeAppleGpuBars -1 gives the full VRAM BAR. RDNA4_EFI_MACOS stands in for the running version (tests).
 macos() { echo "${RDNA4_EFI_MACOS:-$(sw_vers -productVersion 2> /dev/null)}"; }
-full_bar_ok() { case $(macos) in 26.5|26.5.*|26.6|26.6.*) true ;; *) false ;; esac; }
+full_bar_ok() { case $(macos) in 26.5|26.5.*|26.6|26.6.*|26.7.3) true ;; *) false ;; esac; }
 set_bar10() {
 	pb "$1" "Delete :Booter:Quirks:ResizeAppleGpuBars" || true
 	pb "$1" "Add :Booter:Quirks:ResizeAppleGpuBars integer 10" || die "could not set ResizeAppleGpuBars"

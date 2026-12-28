@@ -839,6 +839,7 @@ kern_return_t allocHostBuffer(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf,
 // A buffer over the kext's largest (RDNA4Compute::kHostMaxBuffer, 256 MiB): memory of this process, its own (largeAlloc) or the caller's
 // (newBufferWithBytesNoCopy:), imported in pieces whose GPU addresses follow one another. The kext does not count imports in a client's
 // host memory (kHostMaxClient), so there are limits here: one buffer up to kLargeMax (maxBufferLength), and all of the process's own up to
+// (our own ones also count at the kext over all processes: RDNA4_HOST_OWNED)
 // a quarter of the Mac's memory, 4 GiB at least and 12 at most. The caller's memory is there already and is not counted, like its imports
 // of up to 256 MiB: a model file larger than that total has to load. Geekbench 7 asks for a managed buffer of 573723936 bytes (2026-12-05); llama.cpp maps a
 // model file and wraps it in buffers of maxBufferLength that must each hold its largest tensor, 487 MiB in Qwen3-8B: with 256 MiB the
@@ -1007,7 +1008,10 @@ kern_return_t largeAlloc(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf, void
 		return KERN_SUCCESS;
 	}
 	kern_return_t kr = vm_allocate(mach_task_self(), &base, bytes, VM_FLAGS_ANYWHERE) ? kIOReturnNoMemory : KERN_SUCCESS;
-	if (!kr && (kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, 0, buf, pieces)))
+	// (RDNA4_HOST_OWNED: ours, so the kext counts it over all programs; a kext from before the flag refuses it)
+	if (!kr && (kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, RDNA4_HOST_OWNED, buf, pieces)) == kIOReturnBadArgument)
+		kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, 0, buf, pieces);
+	if (kr && base)
 		vm_deallocate(mach_task_self(), base, bytes);
 	if (kr)
 		gLargeBytes -= bytes;
@@ -20336,7 +20340,21 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)supportsTextureOutOfBoundsReads { return YES; }
 - (BOOL)supportsViewportAndScissorArray { return YES; }
 
-- (uint64_t)recommendedMaxWorkingSetSize { return kHostWorkingSet; }
+// The video memory the kext gives programs, so that a program that sizes itself by this uses the card. WindowServer keeps
+// kHostWorkingSet, as before (Core Animation purges by this number).
+- (uint64_t)recommendedMaxWorkingSetSize
+{
+	if (isWindowServer())
+		return kHostWorkingSet;
+	static std::atomic<uint64_t> video;
+	uint64_t bytes = video.load(std::memory_order_relaxed);
+	if (!bytes) {
+		rdna4_info_t info = {};
+		if (!rdna4_info(&_gpu, &info))
+			video.store(bytes = info.heapBytes, std::memory_order_relaxed);
+	}
+	return std::max<uint64_t>(bytes, kHostWorkingSet);
+}
 // Core Animation compares this with the recommended set. Cached host buffers
 // still consume the kext quota, even after their Metal resources are released.
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)hostWorkingSetBytes(); }
