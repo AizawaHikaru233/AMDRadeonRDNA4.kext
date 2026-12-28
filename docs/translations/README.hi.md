@@ -313,7 +313,7 @@ Lilu प्लगइन को; तब macOS अपना स्टॉक फ़
 | `boot-args` | `amfi_get_out_of_my_way=0x1` (या AMFIPass), कोई पुराना `rdna4-*` विकल्प नहीं | डिफ़ॉल्ट के लिए किसी ड्राइवर विकल्प की ज़रूरत नहीं |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | `boot-args` और `csr-active-config` को सूची में डालें | नहीं तो OpenCore पहले से सहेजा मान रखता है और `ignored, exists` लॉग करता है |
 | BIOS | Above 4G Decoding चालू, CSM बंद | कार्ड के aperture को इसकी ज़रूरत है |
-| Resizable BAR | BIOS में चालू या बंद। चालू होने पर, macOS 26.5 और 26.6 पर `Booter → Quirks → ResizeAppleGpuBars` = `-1` (पूरे 16 GiB), बाक़ी पर `10` (1 GiB); `0` से 256 MiB मिलता है | Apple का PCI ड्राइवर BAR को 1 GiB तक सीमित करता है; kext macOS 26.5 और 26.6 पर यह सीमा हटा देता है (`rdna4-rebar=0` इसे रहने देता है)। बाक़ी जगह Resizable BAR चालू होने पर `-1` से डेस्कटॉप नहीं आता। पूरे BAR के साथ अपलोड बफ़र VRAM में रहते हैं। 256 MiB, 1 GiB और 16 GiB टेस्ट किए गए हैं |
+| Resizable BAR | BIOS में चालू या बंद। चालू होने पर, macOS 26.5, 26.6 और 26.7.3 पर `Booter → Quirks → ResizeAppleGpuBars` = `-1` (पूरे 16 GiB), बाक़ी पर `10` (1 GiB); `0` से 256 MiB मिलता है | Apple का PCI ड्राइवर BAR को 1 GiB तक सीमित करता है; kext macOS 26.5, 26.6 और 26.7.3 पर यह सीमा हटा देता है (`rdna4-rebar=0` इसे रहने देता है)। बाक़ी जगह Resizable BAR चालू होने पर `-1` से डेस्कटॉप नहीं आता। पूरे BAR के साथ अपलोड बफ़र VRAM में रहते हैं। 256 MiB, 1 GiB और 16 GiB टेस्ट किए गए हैं |
 | USB | एक पोर्ट मैप (Tahoe पर USBToolBox 1.2.0 या नया) | इसके बिना हो सकता है कि कीबोर्ड और माउस बिलकुल काम न करें |
 | सिस्टम स्लीप | अगर USB मशीन को नहीं जगाता: USBWakeFixup और आपके बोर्ड के GPE के लिए एक `SSDT-USBW` | कुछ बोर्ड USB को ऐसे GPE से जगाते हैं जिस पर किसी का दावा नहीं होता (मुख्य टेस्ट सिस्टम पर GPE 8) |
 

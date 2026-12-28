@@ -209,7 +209,7 @@ kext를 비활성화하거나 `rdna4-off=1`을 지정한 상태로 **macOS를 �
 | `boot-args` | `amfi_get_out_of_my_way=0x1`(또는 AMFIPass), 예전 `rdna4-*` 옵션은 없이 | 기본값에는 드라이버 옵션이 필요 없다 |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | `boot-args`와 `csr-active-config`를 나열 | 그렇지 않으면 OpenCore가 저장된 값을 유지하고 `ignored, exists`를 로그에 남긴다 |
 | BIOS | Above 4G Decoding 켜기, CSM 끄기 | 카드의 aperture에 필요하다 |
-| Resizable BAR | BIOS에서 켜거나 끈다. 켠 경우 `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5와 26.6에서는 `-1`(16 GiB 전체), 그 밖에서는 `10`(1 GiB); `0`은 256 MiB | Apple의 PCI 드라이버는 BAR를 1 GiB로 제한한다. kext는 macOS 26.5와 26.6에서 이 제한을 푼다(`rdna4-rebar=0`이면 그대로 둔다). 그 밖의 버전에서는 `-1`에 Resizable BAR를 켜면 데스크톱이 나오지 않는다. BAR 전체를 쓰면 업로드 버퍼가 VRAM에 놓인다. 256 MiB, 1 GiB, 16 GiB를 테스트했다 |
+| Resizable BAR | BIOS에서 켜거나 끈다. 켠 경우 `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5, 26.6와 26.7.3에서는 `-1`(16 GiB 전체), 그 밖에서는 `10`(1 GiB); `0`은 256 MiB | Apple의 PCI 드라이버는 BAR를 1 GiB로 제한한다. kext는 macOS 26.5, 26.6와 26.7.3에서 이 제한을 푼다(`rdna4-rebar=0`이면 그대로 둔다). 그 밖의 버전에서는 `-1`에 Resizable BAR를 켜면 데스크톱이 나오지 않는다. BAR 전체를 쓰면 업로드 버퍼가 VRAM에 놓인다. 256 MiB, 1 GiB, 16 GiB를 테스트했다 |
 | USB | 포트 맵(Tahoe에서는 USBToolBox 1.2.0 이상) | 포트 맵이 없으면 키보드와 마우스가 아예 동작하지 않을 수 있다 |
 | 시스템 잠자기 | USB로 머신이 깨어나지 않으면: USBWakeFixup과 보드의 GPE에 맞는 `SSDT-USBW` | 일부 보드는 아무도 처리하지 않는 GPE를 통해 USB를 깨운다(주 테스트 시스템에서는 GPE 8) |
 

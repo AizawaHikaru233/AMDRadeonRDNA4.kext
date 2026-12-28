@@ -209,7 +209,7 @@ BF16 も行列ユニットを使い、検査する演算には量子化された
 | `boot-args` | `amfi_get_out_of_my_way=0x1`（または AMFIPass）、古い `rdna4-*` オプションは削除 | デフォルトのままならドライバーオプションは不要 |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | `boot-args` と `csr-active-config` を列挙 | そうしないと OpenCore は保存済みの値を使い続け、`ignored, exists` とログに出す |
 | BIOS | Above 4G Decoding オン、CSM オフ | カードのアパーチャに必要 |
-| Resizable BAR | BIOS でオン・オフどちらでも可。オンの場合は `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5 と 26.6 では `-1`（16 GiB 全体）、それ以外では `10`（1 GiB）。`0` なら 256 MiB | Apple の PCI ドライバーは BAR を 1 GiB に制限する。kext は macOS 26.5 と 26.6 でこの制限を外す（`rdna4-rebar=0` で外さない）。それ以外のバージョンでは、`-1` で Resizable BAR がオンだとデスクトップが出ない。BAR 全体を使える場合、アップロードバッファは VRAM に置かれる。256 MiB、1 GiB、16 GiB はテスト済み |
+| Resizable BAR | BIOS でオン・オフどちらでも可。オンの場合は `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5、26.6 と 26.7.3 では `-1`（16 GiB 全体）、それ以外では `10`（1 GiB）。`0` なら 256 MiB | Apple の PCI ドライバーは BAR を 1 GiB に制限する。kext は macOS 26.5、26.6 と 26.7.3 でこの制限を外す（`rdna4-rebar=0` で外さない）。それ以外のバージョンでは、`-1` で Resizable BAR がオンだとデスクトップが出ない。BAR 全体を使える場合、アップロードバッファは VRAM に置かれる。256 MiB、1 GiB、16 GiB はテスト済み |
 | USB | ポートマップ（Tahoe では USBToolBox 1.2.0 以降） | ないとキーボードとマウスがまったく使えないことがある |
 | システムスリープ | USB でマシンが復帰しない場合：USBWakeFixup と、使用中のボードの GPE 用の `SSDT-USBW` | 一部のボードは誰も処理しない GPE 経由で USB を復帰させる（メインのテスト環境では GPE 8） |
 

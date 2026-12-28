@@ -303,7 +303,7 @@ Lilu 플러그인을 끈다. 그러면 macOS는 기본 프레임완충기를 실
 | `boot-args` | `amfi_get_out_of_my_way=0x1`(또는 AMFIPass), 오래된 `rdna4-*` 선택항목 없음 | 기정값에는 구동프로그람 선택항목이 필요없다 |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | `boot-args`와 `csr-active-config`를 목록에 넣는다 | 그렇지 않으면 OpenCore가 저장된 값을 유지하고 `ignored, exists`를 기록한다 |
 | BIOS | Above 4G Decoding 켜기, CSM 끄기 | 카드의 구멍(aperture)들에 그것이 필요하다 |
-| Resizable BAR | BIOS에서 켜거나 끈다. 켠 경우에는 `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5와 26.6에서는 `-1`(16 GiB 전부), 그밖에서는 `10`(1 GiB); `0`은 256 MiB | Apple의 PCI 구동프로그람은 BAR를 1 GiB로 제한한다; kext는 macOS 26.5와 26.6에서 그 제한을 없앤다(`rdna4-rebar=0`은 그대로 둔다). 그밖의 판에서는 `-1`이고 Resizable BAR가 켜져있으면 탁상화면이 나오지 않는다. BAR 전부를 쓰면 올리적재완충기들이 VRAM에 놓인다. 256 MiB, 1 GiB와 16 GiB가 시험되였다 |
+| Resizable BAR | BIOS에서 켜거나 끈다. 켠 경우에는 `Booter → Quirks → ResizeAppleGpuBars` = macOS 26.5, 26.6와 26.7.3에서는 `-1`(16 GiB 전부), 그밖에서는 `10`(1 GiB); `0`은 256 MiB | Apple의 PCI 구동프로그람은 BAR를 1 GiB로 제한한다; kext는 macOS 26.5, 26.6와 26.7.3에서 그 제한을 없앤다(`rdna4-rebar=0`은 그대로 둔다). 그밖의 판에서는 `-1`이고 Resizable BAR가 켜져있으면 탁상화면이 나오지 않는다. BAR 전부를 쓰면 올리적재완충기들이 VRAM에 놓인다. 256 MiB, 1 GiB와 16 GiB가 시험되였다 |
 | USB | 포구지도(Tahoe에서는 USBToolBox 1.2.0 또는 그 이상) | 그것이 없으면 건반과 마우스가 전혀 동작하지 않을수 있다 |
 | 체계휴면 | USB가 기계를 깨우지 못하면: USBWakeFixup과 주기판의 GPE를 위한 `SSDT-USBW` | 일부 주기판은 아무것도 차지하지 않는 GPE를 통하여 USB를 깨운다(주시험체계에서는 GPE 8) |
 
