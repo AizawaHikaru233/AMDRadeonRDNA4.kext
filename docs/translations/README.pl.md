@@ -133,7 +133,7 @@ przychodzą w formacie AIR od Apple i są tłumaczone na gfx1201 przez program p
   primitive restart), deskryptory wierzchołków (także z dynamicznymi krokami), do ośmiu załączników kolorów, mieszanie
   kolorów (także dual-source blending), testy głębi i szablonu (stencil), multisampling 2x, 4x i 8x, sRGB, tekstury z
   poziomami mip, widoki i tablice tekstur, tekstury 3D, IOSurface.
-- **Ray tracing**: struktury akceleracji (trójkąty, prostopadłościany otaczające i instancje), zapytania o promienie
+- **Ray tracing**: struktury akceleracji (trójkąty, prostopadłościany otaczające, krzywe i instancje), zapytania o promienie
   (ray queries) i funkcje przecięć w shaderach, na akceleratorach promieni karty — cienie liczone metodą ray tracingu w
   MetalQuake.
 - Gry 3D: MetalQuake z HDR na ekranie 4K przy około 160 klatkach na sekundę.

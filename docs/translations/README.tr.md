@@ -127,7 +127,7 @@ gelir ve bir yardımcı program tarafından gfx1201'e çevrilir (`src/gpubundle/
   restart), vertex tanımlayıcıları (dinamik stride'lar da), sekize kadar renk eki (color attachment), harmanlama
   (dual-source blending de), derinlik ve stencil testleri, 2x, 4x ve 8x çoklu örnekleme, sRGB, mip seviyeli dokular,
   doku görünümleri ve dizileri, 3D dokular, IOSurface'ler.
-- **Işın izleme**: hızlandırma yapıları (üçgenler, sınırlayıcı kutular ve instance'lar), shader'larda ışın sorguları
+- **Işın izleme**: hızlandırma yapıları (üçgenler, sınırlayıcı kutular, eğriler ve instance'lar), shader'larda ışın sorguları
   (ray query) ve kesişim fonksiyonları, kartın ışın hızlandırıcılarında — MetalQuake'in ışın izlemeli gölgeleri.
 - 3D oyunlar: 4K ekranda HDR ile saniyede yaklaşık 160 karede MetalQuake.
 - Mesh ve object shader'ları, tessellation, fonksiyon işaretçileri, dinamik kitaplıklar, binary archive'lar, dolaylı

@@ -8,7 +8,7 @@
 #pragma once
 
 typedef struct {
-	unsigned type;   // Metal's intersection_type: 0 none, 1 triangle, 2 bounding box
+	unsigned type;   // Metal's intersection_type: 0 none, 1 triangle, 2 bounding box, 3 curve (its parameter: u)
 	float distance;
 	unsigned primitive, geometry;
 	float u, v;
@@ -40,10 +40,15 @@ typedef struct {
 
 // An intersector's or a query's settings in one word (Metal's values, metal_raytracing)
 // (the geometry types to expect and the identity transforms are promises, kept for get_intersection_params alone)
-enum { kRtAny = 1, kRtCounterClockwise = 2, kRtCullShift = 2, kRtGeometryShift = 4, kRtOpacityShift = 7, kRtForcedShift = 9, kRtTypeShift = 11, kRtIdentityShift = 14 };
+enum { kRtAny = 1, kRtCounterClockwise = 2, kRtCullShift = 2, kRtGeometryShift = 4, kRtOpacityShift = 7, kRtForcedShift = 9, kRtTypeShift = 11, kRtIdentityShift = 14,
+       kRtCurves = 1 << 15 };   // the shader asks for curves or says it expects them: without either they are passed over, and it has no code for them
 
 // A primitive's last word: its flags, and above them where its data is, in 16 bytes from the structure's start (0: none)
-enum { kRtOpaque = 1, kRtBox = 2, kRtLast = 4, kRtDataShift = 4 };   // kRtLast: its leaf's last
+enum { kRtOpaque = 1, kRtBox = 2, kRtLast = 4, kRtCurve = 8, kRtDataShift = 4 };   // kRtLast: its leaf's last
+
+// A curve's segment has the corners of its box, as a box; its data starts with its four control points (rtcurve.h RtPoint) and a word of
+// what it is, kRtCurveBytes in all, and what the app gave follows
+enum { kRtCurveFlat = 1, kRtCurveStraight = 2, kRtCurveHasData = 4, kRtCurveStartShift = 3, kRtCurveEndShift = 5, kRtCurveBytes = 80 };
 
 // A structure's nodes are the card's own (image_bvh8_intersect_ray), 128 bytes each. A node's number: its place / 8, with its type in the
 // low bits: 5 a node of up to eight boxes, 0 a leaf of our primitives. The first is right after the structure's header.

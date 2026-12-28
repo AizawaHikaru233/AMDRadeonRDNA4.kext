@@ -45,7 +45,7 @@
  *
  * Gate 5: ray queries. Acceleration structures of triangle geometry are the device's own format (a stackless BVH, built by the CPU
  * as a command buffer's step, below); a kernel's intersect is translated into src/gpubundle/helpers/air2amdgpu/rtlib.c's traversal of it.
- * Instances since 4b18ea6; a refit is a build afresh. ponytail: no motion or curves.
+ * Instances since 4b18ea6; a refit is a build afresh. ponytail: no motion.
  *
  * The device exists only in processes started with RDNA4_NATIVE_MTL=1 (the init returns nil elsewhere, which Metal skips): published
  * for every process, it was made in ControlCenter and the like, which crashed on the first missing message (2026-11-19).
@@ -330,6 +330,10 @@ static void missingCall(id obj, NSInvocation *inv)
 		missingCall(self, inv);                                                                                                        \
 	}
 
+@interface NSObject (RDNA4SharedTexture)   // MTLSharedTextureHandle's
+- (id)initWithIOSurface:(IOSurfaceRef)surface label:(NSString *)label;
+@end
+
 @interface _MTLDevice : NSObject   // Metal's own base class (exported by Metal.framework)
 - (id)compiler;
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error;
@@ -427,6 +431,21 @@ static NSError *rdna4Error(NSString *what, kern_return_t kr)
 	NSString *text = kr ? [NSString stringWithFormat:@"%@: %s (0x%x)", what, rdna4_error(kr), kr] : what;
 	RLOG(@"RDNA4MTL: %@", text);
 	return [NSError errorWithDomain:@"RDNA4MTL" code:kr userInfo:@{ NSLocalizedDescriptionKey : text }];
+}
+
+// setOwnerWithIdentity: of every resource. The memory is this process's, or the card's own, which counts for no process: only the owner it
+// has already can be given (the kernel moves other memory only when it was made for that, and for an entitled process).
+static kern_return_t setOwner(task_id_token_t token)
+{
+	mach_port_t given = MACH_PORT_NULL, own = MACH_PORT_NULL;
+
+	if (task_identity_token_get_task_port(token, TASK_FLAVOR_NAME, &given))
+		return kIOReturnBadArgument;   // (as Apple's)
+	task_get_special_port(mach_task_self(), TASK_NAME_PORT, &own);
+	const BOOL same = given == own;
+	mach_port_deallocate(mach_task_self(), given);
+	mach_port_deallocate(mach_task_self(), own);
+	return same ? KERN_SUCCESS : KERN_NOT_SUPPORTED;
 }
 
 static void antiLagPace(id<MTLCommandBuffer> presenting);   // (Anti-Lag, at the end of the file)
@@ -2338,6 +2357,7 @@ static NSUInteger cardCopiesDrop(void)
 - (BOOL)consumeGpuDirty { return _gpuDirty.exchange(false, std::memory_order_acq_rel) || _reachable.load(std::memory_order_acquire); }
 - (void)reachable { _reachable.store(true, std::memory_order_release); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 
 RDNA4_ANSWER_MISSING
 @end
@@ -4178,6 +4198,23 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 
 - (id<MTLTexture>)parentTexture { return _parent; }
+- (id<MTLResource>)rootResource   // (deprecated) what a view or a buffer's texture is made of
+{
+	RDNA4MTLTexture *root = self.root;
+	if (root->_overBuffer)
+		return root->_overBuffer;
+	return root == self ? nil : root;
+}
+// One of newSharedTextureWithDescriptor: or newSharedTextureWithHandle: (Metal's, over an IOSurface that says what the texture is), not a view
+- (BOOL)isShareable
+{
+	NSDictionary *made = _surface && !_parent ? CFBridgingRelease(IOSurfaceCopyValue(_surface, CFSTR("CreationProperties"))) : nil;
+	return made[@"kMetalRegistryID"] != nil;
+}
+- (MTLSharedTextureHandle *)newSharedTextureHandle
+{
+	return self.isShareable ? [(id)[MTLSharedTextureHandle alloc] initWithIOSurface:_surface label:self.label] : nil;
+}
 - (NSUInteger)parentRelativeLevel { return _parentLevel; }   // (unanswered, every view claimed level 0 of slice 0)
 - (NSUInteger)parentRelativeSlice { return _parentSlice; }
 
@@ -4267,6 +4304,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 - (BOOL)isWriteComplete { return resourceIdle(_device, self.root->_lastUser, self.onSurface, NO); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }   // (as buffers: never purged)
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (id<MTLBuffer>)buffer { return _overBuffer; }   // (MoltenVK asks)
 - (NSUInteger)bufferOffset { return _overOffset; }
 - (NSUInteger)bufferBytesPerRow { return _overRowBytes; }
@@ -5375,11 +5413,21 @@ RDNA4_ANSWER_MISSING
 
 // ---- acceleration structures (gate 5)
 
+// A geometry of curves, or nil
+static MTLAccelerationStructureCurveGeometryDescriptor *rtCurveGeometry(MTLAccelerationStructureGeometryDescriptor *g) API_AVAILABLE(macos(14.0))
+{
+	return [g isKindOfClass:[MTLAccelerationStructureCurveGeometryDescriptor class]] ? (MTLAccelerationStructureCurveGeometryDescriptor *)g : nil;
+}
+
+// The bytes a primitive's data takes: what the app gave, after a curve's own (rtquery.h)
 static uint64_t rtDataStride(MTLAccelerationStructureGeometryDescriptor *g)
 {
+	uint64_t own = 0;
+	if (@available(macOS 14.0, *))
+		own = rtCurveGeometry(g) ? kRtCurveBytes : 0;
 	if (@available(macOS 13.0, *))
-		return g.primitiveDataBuffer ? (g.primitiveDataElementSize + 15) & ~15ull : 0;
-	return 0;
+		return own + (g.primitiveDataBuffer ? (g.primitiveDataElementSize + 15) & ~15ull : 0);
+	return own;
 }
 
 // What a build reads of a buffer from an offset on: the CPU's view, or `staged`, a copy out of the card's memory. Nil: *why says it.
@@ -5460,7 +5508,61 @@ static void rtMatrix(const uint8_t *from, BOOL rows, float m[3][4])
 			m[r][c] = rows ? f[4 * r + c] : f[3 * c + r];
 }
 
-// The triangles and boxes a descriptor describes, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
+// The segments of a geometry of curves: their boxes to `to`, their control points and what they are to `data`, `stride` bytes a segment
+static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uint32_t geom, RtTri *to, uint8_t *data, uint64_t stride) API_AVAILABLE(macos(14.0))
+{
+	const NSUInteger count = g.segmentCount, n = g.segmentControlPointCount;
+	const RtFormat format = rtFormat(g.controlPointFormat);
+	const BOOL half = g.radiusFormat == MTLAttributeFormatHalf, straight = g.curveBasis == MTLCurveBasisLinear;
+	if (!format.type || (g.radiusFormat != MTLAttributeFormatFloat && !half))
+		return rdna4Error([NSString stringWithFormat:@"a curve geometry's control points in format %lu, radii in %lu", (unsigned long)g.controlPointFormat,
+		                                             (unsigned long)g.radiusFormat], 0);
+	if (n < 2 || n > 4 || straight != (n == 2) || (g.curveBasis == MTLCurveBasisCatmullRom && n != 4))
+		return rdna4Error([NSString stringWithFormat:@"a curve geometry of basis %ld with %lu control points a segment", (long)g.curveBasis, (unsigned long)n], 0);
+	std::vector<uint8_t> pStaged, rStaged, iStaged;
+	NSError *why = nil;
+	const NSUInteger points = g.controlPointCount, step = g.controlPointStride ?: (NSUInteger)format.bytes, width = half ? 2 : 4, radiusStep = g.radiusStride ?: width;
+	const BOOL wide = g.indexType == MTLIndexTypeUInt32;
+	const uint8_t *at = points ? rtInput(g.controlPointBuffer, g.controlPointBufferOffset, (points - 1) * step + format.bytes, pStaged, &why) : nullptr;
+	const uint8_t *radii = at ? rtInput(g.radiusBuffer, g.radiusBufferOffset, (points - 1) * radiusStep + width, rStaged, &why) : nullptr;
+	const uint8_t *ib = radii ? rtInput(g.indexBuffer, g.indexBufferOffset, count * (wide ? 4 : 2), iStaged, &why) : nullptr;
+	if (!ib)
+		return why ?: rdna4Error(@"a curve geometry without control points", 0);
+	auto index = [&](NSUInteger i) { return wide ? (uint64_t)((const uint32_t *)ib)[i] : (uint64_t)((const uint16_t *)ib)[i]; };
+	const uint64_t next = g.curveBasis == MTLCurveBasisBezier ? n - 1 : 1;   // from a segment's index to that of the one it is connected to
+	const RtFormat radius = { 1, half ? 'h' : 'f', (int)width };
+	for (NSUInteger i = 0; i < count; i++, to++, data += stride) {
+		const uint64_t first = index(i);
+		if (first + n > points)
+			return rdna4Error([NSString stringWithFormat:@"curve segment %lu of geometry %u reads past its control points", (unsigned long)i, geom], 0);
+		float p[4][4] = {}, b[4][4], r[3], lo[3], hi[3], widest = 0;
+		for (NSUInteger k = 0; k < n; k++) {
+			rtVertex(at + (first + k) * step, format, p[k]);
+			rtVertex(radii + (first + k) * radiusStep, radius, r);
+			p[k][3] = r[0];
+		}
+		rtBezier(p, (int)n, (int)g.curveBasis, b);
+		for (int k = 0; k < 4; k++)
+			widest = MAX(widest, fabsf(b[k][3]));
+		for (int a = 0; a < 3; a++) {
+			lo[a] = MIN(MIN(b[0][a], b[1][a]), MIN(b[2][a], b[3][a])) - widest;
+			hi[a] = MAX(MAX(b[0][a], b[1][a]), MAX(b[2][a], b[3][a])) + widest;
+			if (!(b[0][a] + b[1][a] + b[2][a] + b[3][a] + widest < INFINITY))   // (MIN and MAX pass a NaN over: rtPlaceable shall see it)
+				lo[a] = NAN;
+		}
+		memcpy(to->v, lo, 12), memcpy(to->v + 3, hi, 12), memcpy(to->v + 6, lo, 12);
+		// caps where no segment follows on; the straight pieces of one line are joined round, whatever the caps
+		const BOOL before = i && index(i - 1) + next == first, after = i + 1 < count && first + next == index(i + 1);
+		const uint32_t cap = (uint32_t)g.curveEndCaps, joint = straight ? 2 : 0;
+		const uint32_t what = (g.curveType == MTLCurveTypeFlat ? kRtCurveFlat : 0) | (straight ? kRtCurveStraight : 0) | (stride > kRtCurveBytes ? kRtCurveHasData : 0) |
+		                      (before ? joint : cap) << kRtCurveStartShift | (after ? joint : cap) << kRtCurveEndShift;
+		memcpy(data, b, sizeof b), memcpy(data + sizeof b, &what, 4);
+		rtPlaceable(to);
+	}
+	return nil;
+}
+
+// The triangles, boxes and curves a descriptor describes, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
 // an error.
 static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSMutableData *out, NSMutableData *data)
 {
@@ -5471,24 +5573,41 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 			[g isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]] ? (MTLAccelerationStructureTriangleGeometryDescriptor *)g : nil;
 		MTLAccelerationStructureBoundingBoxGeometryDescriptor *box =
 			[g isKindOfClass:[MTLAccelerationStructureBoundingBoxGeometryDescriptor class]] ? (MTLAccelerationStructureBoundingBoxGeometryDescriptor *)g : nil;
-		if (!t && !box)
-			return rdna4Error(@"only triangle and bounding box geometry so far", 0);
-		const NSUInteger count = t ? t.triangleCount : box.boundingBoxCount;
-		const uint32_t flags = (g.opaque ? kRtOpaque : 0) | (box ? kRtBox : 0);
+		NSUInteger count = t ? t.triangleCount : box.boundingBoxCount;
+		uint32_t flags = (g.opaque ? kRtOpaque : 0) | (box ? kRtBox : 0);
+		if (@available(macOS 14.0, *))
+			if (rtCurveGeometry(g))
+				count = rtCurveGeometry(g).segmentCount, flags |= kRtCurve;
+		if (!t && !box && !(flags & kRtCurve))
+			return rdna4Error(@"only triangle, bounding box and curve geometry so far", 0);
 		std::vector<uint8_t> vStaged, iStaged, mStaged, dStaged;
 
 		const uint64_t stride = rtDataStride(g);
 		const NSUInteger first = data.length / 16 + 1;
-		if (stride && count) {
+		const NSUInteger own = flags & kRtCurve ? kRtCurveBytes : 0;
+		[data increaseLengthBy:count * stride];
+		uint8_t *kept = (uint8_t *)data.mutableBytes + (first - 1) * 16;
+		if (stride > own && count) {
 			if (@available(macOS 13.0, *)) {
 				const NSUInteger size = g.primitiveDataElementSize, from = g.primitiveDataStride ?: size;
 				const uint8_t *bytes = rtInput(g.primitiveDataBuffer, g.primitiveDataBufferOffset, (count - 1) * from + size, dStaged, &why);
 				if (!bytes)
 					return why;
-				[data increaseLengthBy:count * stride];
 				for (NSUInteger i = 0; i < count; i++)
-					memcpy((uint8_t *)data.mutableBytes + (first - 1) * 16 + i * stride, bytes + i * from, size);
+					memcpy(kept + i * stride + own, bytes + i * from, size);
 			}
+		}
+		if (flags & kRtCurve) {
+			const NSUInteger at = out.length;
+			[out increaseLengthBy:count * sizeof(RtTri)];
+			RtTri *to = (RtTri *)((uint8_t *)out.mutableBytes + at);
+			for (NSUInteger i = 0; i < count; i++)
+				to[i].prim = (uint32_t)i, to[i].geom = geom, to[i].flags = flags | (uint32_t)(first + i * (stride / 16)) << kRtDataShift;
+			if (@available(macOS 14.0, *))
+				if (count && (why = rtCurves(rtCurveGeometry(g), geom, to, kept, stride)))
+					return why;
+			geom++;
+			continue;
 		}
 		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 'f', 24 };
 		if (!format.type)
@@ -5758,7 +5877,7 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 		rtBuild(rtTris, 0, count, two.data());
 	for (uint32_t i = 0; i < count; i++)
 		for (int k = 0; k < 3; k++) {
-			if (!(rtTris[i].flags & kRtBox))
+			if (!(rtTris[i].flags & kRtCorners))
 				rtTris[i].v[3 + k] -= rtTris[i].v[k];
 			rtTris[i].v[6 + k] -= rtTris[i].v[k];   // (a box's: 0)
 		}
@@ -5790,6 +5909,7 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 - (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
 - (MTLResourceOptions)resourceOptions { return MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeTracked; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }   // (as buffers: never purged)
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (id<MTLHeap>)heap { return _memory.heap; }
 - (NSUInteger)heapOffset { return _memory.heapOffset; }
 - (BOOL)isAliasable { return _memory.isAliasable; }
@@ -6776,6 +6896,7 @@ static id<MTLFunctionHandle> functionHandle(NSArray<id<MTLFunction>> *linked, id
 - (MTLStorageMode)storageMode { return MTLStorageModeShared; }
 - (MTLResourceID)gpuResourceID { return (MTLResourceID){ ._impl = _memory.gpuAddress }; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (MTLResourceOptions)resourceOptions { return _memory.resourceOptions; }
 
 RDNA4_ANSWER_MISSING
@@ -6832,6 +6953,15 @@ RDNA4_ANSWER_MISSING
 {
 	for (NSUInteger i = 0; i < range.length; i++)
 		[self setNumber:0 atIndex:range.location + i];
+}
+// (as of a triangle: with number 0 what is no box is hit)
+- (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)signature atIndex:(NSUInteger)index
+{
+	[self setNumber:0 atIndex:index];
+}
+- (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)signature withRange:(NSRange)range
+{
+	[self setOpaqueTriangleIntersectionFunctionWithSignature:signature withRange:range];
 }
 
 RDNA4_ANSWER_MISSING
@@ -7379,6 +7509,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 - (id<MTLDevice>)device { return _device; }
 - (NSString *)label { return nil; }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return 1024; }
+- (MTLShaderValidation)shaderValidation API_AVAILABLE(macos(15.0)) { return MTLShaderValidationDisabled; }   // (Metal's own layer validates)
 - (NSUInteger)threadExecutionWidth { return 32; }   // a wave of 32
 - (NSUInteger)staticThreadgroupMemoryLength { return (NSUInteger)_staticLdsBytes; }
 - (const RDNA4StageInput *)stageInput { return _stageInput.get(); }
@@ -7501,6 +7632,7 @@ typedef struct {
 	uint32_t provokingLast;             // flat inputs from a primitive's last vertex, not its first (setProvokingVertexMode:)
 	uint32_t textureMask[2];            // per stage, bit n: textures[stage][n] holds a T# (the others are not zeroed: DrawStep)
 	uint64_t patches;                   // a drawPatches' block (RDNA4_MTLC_TABLE_PATCHES), 0: vertices as they are
+	uint64_t log;                       // the command buffer's (RDNA4_MTLC_STATE_LOG), 0: none
 	uint64_t visibility;                // a counting draw's record (kVisibilityRecord bytes), 0: not counted
 	uint64_t visibilityFor;             // the first record of its mode and offset: the draws one after the other with the same share one
 	uint8_t *visibilityBegun;           // set if the card counts into the draw's own record
@@ -8857,6 +8989,14 @@ static BOOL integerFormat(MTLPixelFormat f)
 }
 - (id<MTLDevice>)device { return _device; }
 - (NSString *)label { return nil; }
+- (MTLShaderValidation)shaderValidation API_AVAILABLE(macos(15.0)) { return MTLShaderValidationDisabled; }   // (Metal's own layer validates)
+// A tile function's, which there are none of, and the mesh stages' (RDNA4MTLMeshPipeline has those)
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return 0; }
+- (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return 0; }
+- (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return 0; }
+- (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return 0; }
+- (NSUInteger)meshThreadExecutionWidth { return 32; }
+- (NSUInteger)objectThreadExecutionWidth { return 32; }
 
 RDNA4_ANSWER_MISSING
 @end
@@ -9243,6 +9383,7 @@ API_AVAILABLE(macos(15.0)) @interface RDNA4MTLResidencySet : NSObject <MTLReside
 - (void)releaseSlot;                   // a command buffer that had one of the queue's limited places completed, or went uncommitted
 - (void)committed:(id)commandBuffer;   // commit: it and the committed ones after it go to the work queue, in enqueue order
 - (NSArray *)residencySets;   // (RDNA4MTLResidencySet) those added to it, nil: none
+@property (nonatomic) id logState;    // its command buffers', unless they have one: its descriptor's, or the environment's (MTL_LOG_LEVEL), which Metal makes
 @end
 
 // A recorded dispatch's kernargs (a buffer address per index, then the sizes and the texture table's address, then a [[stage_in]]'s) and grid,
@@ -9257,7 +9398,10 @@ struct DispatchStep {
 @interface RDNA4MTLCommandBuffer : NSObject <MTLCommandBuffer>
 - (instancetype)initWithQueue:(RDNA4MTLCommandQueue *)queue;
 @property BOOL retainedReferences;                      // what it was asked for with: its resources are kept until it has run either way
-@property MTLCommandBufferErrorOption errorOptions;     // likewise: an error of the card names no encoder
+@property MTLCommandBufferErrorOption errorOptions;     // MTLCommandBufferErrorOptionEncoderExecutionStatus: its error says how each encoder did
+- (void)signpost:(NSString *)name;                      // (encoding) one of the encoder made last
+@property (nonatomic) id logState;                      // (MTLLogState: macOS 15) where its shaders' os_log messages go, nil: nowhere
+- (uint64_t)logAddress;                                 // (encoding) its log's, for their tables (RDNA4_MTLC_LOG_*), 0: none
 - (void)submit;                   // its steps onto the device's work queue
 - (void)record:(RDNA4Op)op;       // runs once the draws before it have finished
 // set*Bytes data: copied into a 256 KiB chunk of the command buffer's (256-byte aligned), so that thousands of them are not a buffer each
@@ -9778,6 +9922,7 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 - (MTLHazardTrackingMode)hazardTrackingMode { return (MTLHazardTrackingMode)((_options & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift); }
 - (MTLResourceOptions)resourceOptions { return _options; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (id<MTLHeap>)heap { return nil; }
 - (NSUInteger)heapOffset { return 0; }
 - (NSUInteger)allocatedSize { return _commands.size() * sizeof(IndirectCommand); }
@@ -10153,7 +10298,7 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 - (void)waitForFence:(id<MTLFence>)fence { }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
-- (void)insertDebugSignpost:(NSString *)name { }
+- (void)insertDebugSignpost:(NSString *)name { [_commandBuffer signpost:name]; }
 
 - (void)setAccelerationStructure:(id<MTLAccelerationStructure>)as atBufferIndex:(NSUInteger)index
 {
@@ -10418,7 +10563,9 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			_cachedStaticLds = staticLds;
 			_cachedTextures = tableTextures;
 			_cachedTableBuf = nil;
-			if (!anyTexture && !_groupMask && textures <= 16) {
+			const uint64_t log = [_commandBuffer logAddress];
+			memcpy(table + RDNA4_MTLC_KERNEL_TABLE_LOG, &log, 8);
+			if (!anyTexture && !_groupMask && textures <= 16 && !log) {
 				_cachedTableAddr = [(RDNA4MTLDevice *)self.device defaultComputeTable];
 			} else {
 				uint32_t spareImg[8];
@@ -11518,6 +11665,7 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	for (NSUInteger i = 0; i < r.length; i++)
 		[self setFragmentSamplerState:s[i] atIndex:r.location + i];
 }
+- (void)setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index { }   // (tile functions': none)
 // (Apple's GL-on-Metal renderer sets samplers so, 2026-11-21)
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)lo lodMaxClamp:(float)hi atIndex:(NSUInteger)i
 {
@@ -11642,7 +11790,7 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 - (void)textureBarrier { _pastBarrier = NO; [self waitForTargets]; }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
-- (void)insertDebugSignpost:(NSString *)name { }
+- (void)insertDebugSignpost:(NSString *)name { [_commandBuffer signpost:name]; }
 
 // The draws after it count their samples into the pass's visibilityResultBuffer at `offset` (countVisible)
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset
@@ -12079,6 +12227,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		d.scissor[0] = (uint32_t)_scissor.x, d.scissor[1] = (uint32_t)_scissor.y;
 		d.scissor[2] = (uint32_t)_scissor.width, d.scissor[3] = (uint32_t)_scissor.height;
 		memcpy(d.blendColour, _blendColour, sizeof d.blendColour);
+		d.log = [_commandBuffer logAddress];
 		memcpy(d.table, _addresses, sizeof d.table);
 		// Several attributes can share a buffer. Keep the pipeline immutable across draws and encoders.
 		d.dynamicAttributes = _pipeline.dynamicAttributes;
@@ -12959,7 +13108,7 @@ RDNA4_ANSWER_MISSING
 - (void)waitForFence:(id<MTLFence>)fence { }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
-- (void)insertDebugSignpost:(NSString *)name { }
+- (void)insertDebugSignpost:(NSString *)name { [_commandBuffer signpost:name]; }
 - (void)endEncoding { [_commandBuffer endSamples]; }
 
 RDNA4_ANSWER_MISSING
@@ -14178,7 +14327,7 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level { }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
-- (void)insertDebugSignpost:(NSString *)name { }
+- (void)insertDebugSignpost:(NSString *)name { [_commandBuffer signpost:name]; }
 // (when encoded, but one of records when the command buffer gets there: see IndirectBinding)
 - (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)commands withRange:(NSRange)range
 {
@@ -14365,12 +14514,19 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 		CFRelease(last);
 }
 
-// A command buffer's logs, which are shader validation's messages: none (never nil, says Metal)
-@interface RDNA4MTLNoLogs : NSObject <MTLLogContainer>
+// What a failed command buffer's error says of one of its encoders (MTLCommandBufferErrorOptionEncoderExecutionStatus)
+@interface RDNA4MTLEncoderInfo : NSObject <MTLCommandBufferEncoderInfo> {
+@public
+	id<MTLCommandEncoder> _encoder;   // until the command buffer is done: its label may be set at any time
+	NSUInteger _first;                // of the command buffer's steps
+	NSMutableArray<NSString *> *_signposts;
+}
+@property (nonatomic) NSString *label;
+@property (nonatomic) MTLCommandEncoderErrorState errorState;
 @end
-@implementation RDNA4MTLNoLogs
-- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained _Nullable[])buffer count:(NSUInteger)len { return 0; }
-- (NSString *)description { return @""; }
+@implementation RDNA4MTLEncoderInfo
+- (NSArray<NSString *> *)debugSignposts { return _signposts; }
+- (NSString *)description { return [NSString stringWithFormat:@"<%@: %@, state %ld, signposts %@>", self.class, self.label, (long)self.errorState, _signposts]; }
 @end
 
 @implementation RDNA4MTLCommandBuffer {
@@ -14421,6 +14577,8 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	struct Replayed { RDNA4MTLIndirectCommandBuffer *commands; NSRange range; uint64_t edits; };
 	std::vector<Replayed> _replayed;   // (replays:range:)
 	NSError *_runningError;            // (running:) the first
+	NSMutableArray<RDNA4MTLEncoderInfo *> *_encoders;   // in the order made; nil: not asked for (errorOptions)
+	id<MTLBuffer> _log;                // (logAddress)
 }
 
 // (WindowServer's, every frame: answered without the forwarding) nothing protected
@@ -14668,7 +14826,8 @@ static RDNA4MTLTexture *linearLike(RDNA4MTLTexture *t, NSUInteger width, NSUInte
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
 - (MTLCommandBufferStatus)status { return _status; }
 - (NSError *)error { return _error; }
-- (id<MTLLogContainer>)logs { return [RDNA4MTLNoLogs new]; }
+- (id<MTLLogContainer>)logs { return (id)@[]; }   // shader validation's messages, which Metal's own layer adds: an array, as it copies ours
+- (BOOL)isCommitted { return _status >= MTLCommandBufferStatusCommitted; }   // (Metal's API validation asks)
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
 // Metal's per-command-buffer dictionary (MPS keeps its state in it; nil, it freed what it put there and crashed WindowServer)
@@ -15098,14 +15257,117 @@ static int64_t earlyBacklog(void)
 - (CFTimeInterval)kernelStartTime { return _schedulingUs / 1e6; }
 - (CFTimeInterval)kernelEndTime { return _scheduledUs / 1e6; }
 
+// An encoder just made, whose first step is `first`, for the error the command buffer may end with
+- (id)made:(id<MTLCommandEncoder>)encoder at:(NSUInteger)first
+{
+	if (!(self.errorOptions & MTLCommandBufferErrorOptionEncoderExecutionStatus) || !encoder)
+		return encoder;
+	RDNA4MTLEncoderInfo *info = [RDNA4MTLEncoderInfo new];
+	info->_encoder = encoder, info->_first = first, info->_signposts = [NSMutableArray array];
+	[_encoders ?: (_encoders = [NSMutableArray array]) addObject:info];
+	return encoder;
+}
+- (void)signpost:(NSString *)name
+{
+	@synchronized(_encoders) {   // (nil: not asked for. A parallel encoder's parts, from several threads)
+		RDNA4MTLEncoderInfo *last = _encoders.lastObject;
+		if (last && name)
+			[last->_signposts addObject:name];
+	}
+}
+// Metal's own log state (_MTLLogState) has a ring that the shaders write, {u32 its bytes, u32 the least os_log type, u32 written to, u32
+// read from, u32 0} and the records, and decodeLog, which gives those to its handlers or the system's log. Here the shaders of a command
+// buffer write one after the other into a log of its own, as long as the ring, which gets them once they are done: nothing wraps, and what
+// other command buffers log meanwhile is not in it.
+static uint32_t *logRing(id state)
+{
+	Ivar ivar = class_getInstanceVariable(object_getClass(state), "_logBuffer");
+	id<MTLBuffer> ring = ivar && [state respondsToSelector:NSSelectorFromString(@"decodeLog")] ? object_getIvar(state, ivar) : nil;
+	return ring.length > 64 ? (uint32_t *)ring.contents : NULL;
+}
+enum { kLogRingHead = 20 };
+- (uint64_t)logAddress
+{
+	if (!_logState)
+		return 0;
+	@synchronized(_logState) {
+		const uint32_t *ring = _log ? NULL : logRing(_logState);
+		if (ring) {
+			const uint32_t room = (ring[0] - kLogRingHead - 4) & ~3u, type = ring[1];   // (a full ring would read as an empty one)
+			_log = [_queue.device newBufferWithLength:RDNA4_MTLC_LOG_RECORDS + room options:MTLResourceStorageModeShared];
+			uint32_t *log = (uint32_t *)_log.contents;
+			if (log)
+				log[RDNA4_MTLC_LOG_CAPACITY / 4] = room, log[RDNA4_MTLC_LOG_LEVEL / 4] = type >= 16 ? type - 13 : 2 - type;
+		}
+		return _log.gpuAddress;
+	}
+}
+- (void)readLog   // (once it is done)
+{
+	const uint8_t *log = (const uint8_t *)_log.contents;
+	if (!log)
+		return;
+	const uint32_t *head = (const uint32_t *)log, room = head[RDNA4_MTLC_LOG_CAPACITY / 4], used = head[RDNA4_MTLC_LOG_USED / 4];
+	uint32_t bytes = 0;
+	for (uint32_t next; bytes + 16 <= MIN(used, room); bytes = next) {   // up to one that did not fit, or was not written
+		const uint8_t *record = log + RDNA4_MTLC_LOG_RECORDS + bytes;
+		next = bytes + *(const uint32_t *)record;
+		if (!record[13] || next < bytes + 16 || next > room)
+			break;
+	}
+	if (used > room)
+		RLOG(@"RDNA4MTL: a command buffer's shaders logged more than the log state's %u bytes: the rest is left out", room);
+	@synchronized(_logState) {
+		uint32_t *ring = bytes ? logRing(_logState) : NULL;
+		if (ring && bytes < ring[0] - kLogRingHead) {
+			memcpy((uint8_t *)ring + kLogRingHead, log + RDNA4_MTLC_LOG_RECORDS, bytes);
+			ring[2] = bytes, ring[3] = 0;
+			((void (*)(id, SEL))objc_msgSend)(_logState, NSSelectorFromString(@"decodeLog"));
+		}
+	}
+	_log = nil;
+}
+// (once it is done) What it failed with, as Metal's own command buffers say it. `step`: the step that failed; NSNotFound: one of those the
+// card ran, seen only when they were waited for.
+- (NSError *)errorOf:(NSError *)why step:(NSUInteger)step
+{
+	NSArray<RDNA4MTLEncoderInfo *> *encoders = _encoders;
+	_encoders = nil;
+	for (RDNA4MTLEncoderInfo *e in encoders)
+		e.label = e->_encoder.label, e->_encoder = nil;
+	if (!why || [why.domain isEqual:MTLCommandBufferErrorDomain])
+		return why;
+	for (NSUInteger i = 0; i < encoders.count; i++) {
+		const NSUInteger first = encoders[i]->_first, end = i + 1 < encoders.count ? encoders[i + 1]->_first : NSNotFound;
+		encoders[i].errorState = step == NSNotFound ? MTLCommandEncoderErrorStateAffected
+		                       : step < first       ? MTLCommandEncoderErrorStatePending
+		                       : step < end         ? MTLCommandEncoderErrorStateFaulted
+		                                            : MTLCommandEncoderErrorStateCompleted;
+	}
+	MTLCommandBufferError code = MTLCommandBufferErrorInternal;
+	switch (why.code) {
+	case KERN_RESOURCE_SHORTAGE: case KERN_NO_SPACE: case kIOReturnNoMemory: case kIOReturnNoSpace: case kIOReturnNoResources:
+		code = MTLCommandBufferErrorOutOfMemory;
+		break;
+	case KERN_OPERATION_TIMED_OUT: case kIOReturnTimeout: case kIOReturnNotResponding:
+		code = MTLCommandBufferErrorTimeout;
+		break;
+	}
+	NSMutableDictionary *info = [@{ NSLocalizedDescriptionKey : why.localizedDescription, NSUnderlyingErrorKey : why } mutableCopy];
+	info[MTLCommandBufferEncoderInfoErrorKey] = encoders;
+	return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:info];
+}
+
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder
 {
-	return [[RDNA4MTLComputeEncoder alloc] initWithCommandBuffer:self];
+	const NSUInteger first = _ops.count;
+	return [self made:[[RDNA4MTLComputeEncoder alloc] initWithCommandBuffer:self] at:first];
 }
 
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type
 {
-	return [[RDNA4MTLComputeEncoder alloc] initWithCommandBuffer:self dispatchType:type];
+	const NSUInteger first = _ops.count;
+	return [self made:[[RDNA4MTLComputeEncoder alloc] initWithCommandBuffer:self dispatchType:type] at:first];
 }
 
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)descriptor
@@ -15117,12 +15379,13 @@ static int64_t earlyBacklog(void)
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)pass
 {
 	[self renderSamples:pass];   // (before the pass's clears)
-	return [[RDNA4MTLRenderEncoder alloc] initWithCommandBuffer:self pass:pass];
+	const NSUInteger first = _ops.count;
+	return [self made:[[RDNA4MTLRenderEncoder alloc] initWithCommandBuffer:self pass:pass] at:first];
 }
 
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder
 {
-	return [[RDNA4MTLAccelerationStructureEncoder alloc] initWithCommandBuffer:self];
+	return [self made:[[RDNA4MTLAccelerationStructureEncoder alloc] initWithCommandBuffer:self] at:_ops.count];
 }
 
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoderWithDescriptor:(MTLAccelerationStructurePassDescriptor *)descriptor
@@ -15133,7 +15396,7 @@ static int64_t earlyBacklog(void)
 
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder
 {
-	return [[RDNA4MTLBlitEncoder alloc] initWithCommandBuffer:self];
+	return [self made:[[RDNA4MTLBlitEncoder alloc] initWithCommandBuffer:self] at:_ops.count];
 }
 
 - (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)descriptor
@@ -15247,7 +15510,10 @@ static int64_t earlyBacklog(void)
 		why = self->_splitError;
 		if (self->_ops.count && !why)
 			why = [self flushStagedVramCopies:device];
-		for (NSUInteger i = [self->_splits.lastObject[0] unsignedIntegerValue]; i < self->_ops.count && !why; i++) {
+		NSUInteger step = [self->_splits.lastObject[0] unsignedIntegerValue];
+		const BOOL failedBefore = why != nil;
+		for (; step < self->_ops.count && !why; step++) {
+			const NSUInteger i = step;
 			const BOOL draw = [self->_draws containsIndex:i];
 			if (draw && !tl) {   // (not timed: two clock reads were a tenth of a draw's time, 2026-12-21)
 				why = self->_ops[i]();
@@ -15273,6 +15539,7 @@ static int64_t earlyBacklog(void)
 			if (!draw)
 				statAdd(kStatSteps, 1), statAdd(kStatStepUs, t2 - t1), statMax(gStepMaxUs, t2 - t1);
 		}
+		const NSUInteger failed = why && !failedBefore ? step - 1 : NSNotFound;
 		if (why)
 			[self samplesLost];
 		// Scheduled once every draw is on the gfx ring, before they are waited for: WindowServer hands its frame to the display then
@@ -15384,6 +15651,8 @@ static int64_t earlyBacklog(void)
 			// all transparent, 2026-11-22; partial blank top band when capture raced scheduledNow, 2026-12-07)
 			if (!self->_error && heldBack)
 				self->_error = heldWriteBackAll(device, NO);
+			self->_error = [self errorOf:self->_error step:failed];
+			[self readLog];
 			if (delayScheduled)
 				scheduledNow();
 			if (self->_handedOver) {   // (before the drawables are presented)
@@ -15555,6 +15824,8 @@ RDNA4_ANSWER_MISSING
 	}
 }
 - (void)waitForDrawsAt:(NSUInteger)step { _waitsForDraws = YES; }
+- (void)signpost:(NSString *)name { [_whole signpost:name]; }
+- (uint64_t)logAddress { return [_whole logAddress]; }
 // (work queue) its steps', once they run as the command buffer's
 - (BOOL)refreshLate:(NSArray<RDNA4MTLTexture *> *)late { return [_whole refreshLate:late]; }
 - (void)drewInto:(RDNA4MTLTexture *)target { [_whole drewInto:target]; }
@@ -15687,7 +15958,7 @@ RDNA4_ANSWER_MISSING
 	[_pass endEncoding];
 }
 
-- (void)insertDebugSignpost:(NSString *)name { }
+- (void)insertDebugSignpost:(NSString *)name { [_commandBuffer signpost:name]; }
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
 
@@ -15700,7 +15971,8 @@ RDNA4_ANSWER_MISSING
 	if (!pass)
 		return nil;
 	[self renderSamples:pass];   // (before the pass's clears; its end's by the pass's endEncoding)
-	return [[RDNA4MTLParallelRenderEncoder alloc] initWithCommandBuffer:self pass:pass];
+	const NSUInteger first = _ops.count;
+	return [self made:[[RDNA4MTLParallelRenderEncoder alloc] initWithCommandBuffer:self pass:pass] at:first];
 }
 @end
 
@@ -15791,6 +16063,8 @@ RDNA4_ANSWER_MISSING
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device limit:(NSUInteger)limit
 {
 	if ((self = [super init])) {
+		if ([device respondsToSelector:NSSelectorFromString(@"defaultLogState")])
+			_logState = [(id)device valueForKey:@"defaultLogState"];
 		_device = device;
 		static const bool limited = !getenv("RDNA4_CB_LIMIT") || atoi(getenv("RDNA4_CB_LIMIT"));
 		if (limited)
@@ -15814,6 +16088,7 @@ RDNA4_ANSWER_MISSING
 	RDNA4MTLCommandBuffer *commandBuffer = [[RDNA4MTLCommandBuffer alloc] initWithQueue:self];
 	if (slot)
 		[commandBuffer keepSlot];
+	commandBuffer.logState = _logState;
 	return commandBuffer;
 }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences
@@ -15827,6 +16102,9 @@ RDNA4_ANSWER_MISSING
 	RDNA4MTLCommandBuffer *commandBuffer = (RDNA4MTLCommandBuffer *)[self commandBuffer];
 	commandBuffer.retainedReferences = !d || d.retainedReferences;
 	commandBuffer.errorOptions = d.errorOptions;
+	if (@available(macOS 15.0, *))
+		if (d.logState)
+			commandBuffer.logState = d.logState;
 	return commandBuffer;
 }
 - (void)insertDebugCaptureBoundary { }
@@ -19311,6 +19589,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	((uint32_t *)misc)[RDNA4_MTLC_STATE_VIEW / 4] = d->view;
 	memcpy((uint8_t *)misc + RDNA4_MTLC_STATE_INTO, d->into, sizeof d->into);
 	misc[(0x400 + RDNA4_MTLC_TABLE_PATCHES) / 8] = d->patches;
+	misc[RDNA4_MTLC_STATE_LOG / 8] = d->log;
 	// colour attachment 0 as an image, for shaders that read it (framebuffer fetch: RDNA4_MTLC_TABLE_FRAMEBUFFER). ponytail: a pixel the same
 	// draw covers twice reads its first write, not the value from before the draw (the PV host's reads a staged copy).
 	[beside && beside->at[0] ? beside->at[0] : t descriptor:(uint32_t *)((uint8_t *)misc + 0x800 + RDNA4_MTLC_TABLE_FRAMEBUFFER)];
@@ -20007,7 +20286,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)supportsShaderLODAverage { return NO; }
 - (BOOL)supportsSharedStorageHeapResources { return NO; }
 - (BOOL)supportsSharedStorageTextures { return NO; }
-- (BOOL)supportsSharedTextureHandles { return NO; }
+- (BOOL)supportsSharedTextureHandles { return YES; }
 - (BOOL)supportsTessellation { return YES; }
 - (BOOL)supportsTextureCubeArray { return YES; }
 - (BOOL)supportsTextureOutOfBoundsReads { return YES; }
@@ -20036,6 +20315,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 				count = ((MTLAccelerationStructureTriangleGeometryDescriptor *)g).triangleCount;
 			else if ([g isKindOfClass:[MTLAccelerationStructureBoundingBoxGeometryDescriptor class]])
 				count = ((MTLAccelerationStructureBoundingBoxGeometryDescriptor *)g).boundingBoxCount;
+			else if (@available(macOS 14.0, *))
+				count = rtCurveGeometry(g).segmentCount;
 			primitives += count;
 			geometries++;
 			data += count * rtDataStride(g);
@@ -20071,6 +20352,22 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		       (unsigned long)descriptor.height, (unsigned long)descriptor.usage);
 	}
 	return t;
+}
+
+// The IOSurface of a shared texture, which _MTLDevice's newSharedTextureWithDescriptor: makes with these and what the texture is; nil: none.
+// ponytail: one 2D image of a colour format, as our textures over IOSurfaces are; levels, slices, samples and depth need a layout of our own.
+- (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescriptor *)d
+{
+	const TextureFormat *fm = colourFormat(d.pixelFormat);
+	if (!fm || xr::is((uint32_t)d.pixelFormat) || d.textureType != MTLTextureType2D || d.mipmapLevelCount > 1 || d.sampleCount > 1 ||
+	    !d.width || !d.height || d.width > 16384 || d.height > 16384) {
+		RTRACE(20, @"no shared texture of format %lu type %lu %lux%lu, %lu levels", (unsigned long)d.pixelFormat, (unsigned long)d.textureType,
+		       (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.mipmapLevelCount);
+		return nil;
+	}
+	const NSUInteger row = (d.width * fm->bpp + 255) & ~(NSUInteger)255;
+	return [@{ (id)kIOSurfaceWidth : @(d.width), (id)kIOSurfaceHeight : @(d.height), (id)kIOSurfaceBytesPerElement : @(fm->bpp),
+	           (id)kIOSurfaceBytesPerRow : @(row), (id)kIOSurfaceAllocSize : @(row * d.height) } mutableCopy];
 }
 
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options
@@ -20546,9 +20843,12 @@ static id metalRenderReflection(RDNA4MTLDevice *device, MTLRenderPipelineDescrip
 // (Apple's GL-on-Metal renderer makes its queue so: _MTLDevice's answer was nil and the GL context failed, 2026-11-21)
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(id)descriptor   // (MTLCommandQueueDescriptor: macOS 15)
 {
-	return [[RDNA4MTLCommandQueue alloc]
+	RDNA4MTLCommandQueue *queue = [[RDNA4MTLCommandQueue alloc]
 		initWithDevice:self
 		         limit:[descriptor respondsToSelector:@selector(maxCommandBufferCount)] ? [[descriptor valueForKey:@"maxCommandBufferCount"] unsignedIntegerValue] : 0];
+	if ([descriptor respondsToSelector:@selector(logState)])
+		queue.logState = [descriptor valueForKey:@"logState"] ?: queue.logState;
+	return queue;
 }
 
 RDNA4_ANSWER_MISSING

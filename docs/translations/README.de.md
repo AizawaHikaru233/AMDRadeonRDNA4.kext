@@ -129,7 +129,7 @@ AIR an und werden von einem Hilfsprogramm nach gfx1201 übersetzt (`src/gpubundl
   Restart), Vertex-Deskriptoren (auch mit dynamischen Strides), bis zu acht Farb-Attachments, Blending (auch
   Dual-Source-Blending), Tiefen- und Stencil-Tests, 2x-, 4x- und 8x-Multisampling, sRGB, Texturen mit Mip-Levels,
   Textur-Views und -Arrays, 3D-Texturen, IOSurfaces.
-- **Raytracing**: Beschleunigungsstrukturen (Dreiecke, Bounding Boxes und Instanzen), Ray Queries und Intersection
+- **Raytracing**: Beschleunigungsstrukturen (Dreiecke, Bounding Boxes, Kurven und Instanzen), Ray Queries und Intersection
   Functions in Shadern, auf den Ray Accelerators der Karte — die per Raytracing berechneten Schatten von MetalQuake.
 - 3D-Spiele: MetalQuake in HDR auf einem 4K-Bildschirm mit etwa 160 Bildern pro Sekunde.
 - Mesh- und Object-Shader, Tessellation, Funktionszeiger, dynamische Bibliotheken, Binary Archives, Indirect Command

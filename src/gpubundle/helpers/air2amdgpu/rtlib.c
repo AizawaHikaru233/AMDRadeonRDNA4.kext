@@ -10,7 +10,7 @@
  *   +0    u32 magic 'RAS3', u32 node count, u32 primitive count, u32 the word where the geometries' function table offsets start
  *   +128  the nodes the card tests rays against, 128 bytes each (RtBoxes there), the root first
  *   then the leaves, each whole 128 bytes: primitives of 48 bytes, a triangle's f32 v0[3], e1[3], e2[3] (e1 = v1 - v0, e2 = v2 - v0) or a
- *   box's f32 lo[3], hi[3], 0[3]; u32 primitive id, u32 geometry index, u32 flags and place of its data (rtquery.h)
+ *   box's or a curve's f32 lo[3], hi[3], 0[3]; u32 primitive id, u32 geometry index, u32 flags and place of its data (rtquery.h)
  *   then the primitives' data, then a word a geometry: its offset into an intersection function table
  *
  * An instance structure ('RAS2', buildInstances): +0 u32 magic, u32 instance count, u32 the word its tree starts at (0: none, a structure
@@ -20,6 +20,7 @@
  * The ray goes into each instance's space unnormalised, so a hit's distance is the world's. An instance whose mask shares no bit with the ray's is skipped.
  * The tree is of the same nodes, over the instances' boxes in the world.
  */
+#include "rtcurve.h"
 #include "rtquery.h"
 
 typedef float float4 __attribute__((ext_vector_type(4)));
@@ -93,10 +94,12 @@ INLINE int isOpaque(unsigned how, unsigned options, unsigned flags)
 	return forced ? forced == 1 : options & kRtInstanceOpaque ? 1 : options & kRtInstanceNonOpaque ? 0 : flags & kRtOpaque;
 }
 
-// Whether the settings pass a primitive over before it is tested: its kind (1 triangles, 2 boxes) or its opacity (1 opaque, 2 not)
+// Whether the settings pass a primitive over before it is tested: its kind (1 triangles, 2 boxes, 4 curves) or its opacity (1 opaque, 2 not)
 INLINE int culled(unsigned how, unsigned options, unsigned flags)
 {
-	if (how >> kRtGeometryShift & (flags & kRtBox ? 2 : 1))
+	if (flags & kRtCurve && !(how & kRtCurves))
+		return 1;
+	if (how >> kRtGeometryShift & (flags & kRtBox ? 2 : flags & kRtCurve ? 4 : 1))
 		return 1;
 	const unsigned opacity = how >> kRtOpacityShift & 3;
 	return opacity && opacity == (isOpaque(how, options, flags) ? 1 : 2);
@@ -114,7 +117,31 @@ INLINE int sideCulled(unsigned how, unsigned options, int front)
 	return cull && !(options & kRtNoCulling) && cull == (front ? 1 : 2);
 }
 
-INLINE unsigned long dataOf(guint *as, unsigned flags) { return flags >> kRtDataShift ? (unsigned long)as + 16ul * (flags >> kRtDataShift) : 0; }
+INLINE unsigned long dataOf(guint *as, unsigned flags)
+{
+	const unsigned long at = flags >> kRtDataShift ? (unsigned long)as + 16ul * (flags >> kRtDataShift) : 0;
+	if (!(flags & kRtCurve))
+		return at;
+	return ((guint *)at)[16] & kRtCurveHasData ? at + kRtCurveBytes : 0;
+}
+
+// The ray's distance to a curve and the parameter there (u), as triangle(); it has no sides
+INLINE Tri curve(Ray r, guint *as, float4 a0, float4 a1, unsigned flags, float tmin, float tmax)
+{
+	const Tri none = { 0, 0, 0, 0 };
+	const float4 hi = { a0.w, a1.x, a1.y, 0 };
+	if (!meets(r, 1.0f / r.dx, 1.0f / r.dy, 1.0f / r.dz, a0, hi, tmin, tmax))
+		return none;
+	guint *at = as + 4 * (flags >> kRtDataShift);
+	gfloat4 *c = (gfloat4 *)at;
+	const unsigned what = at[16];
+	RtPoint p[4];
+	for (int i = 0; i < 4; i++)
+		p[i] = (RtPoint) { c[i].x, c[i].y, c[i].z, c[i].w };
+	const RtPoint o = { r.ox, r.oy, r.oz, 0 }, d = { r.dx, r.dy, r.dz, 0 };
+	const RtCurveHit h = rtCurve(p, what & kRtCurveFlat, (what & kRtCurveStraight) != 0, what >> kRtCurveStartShift & 3, what >> kRtCurveEndShift & 3, o, d, tmin, tmax);
+	return h.hit ? (Tri) { h.t, h.u, 0, 1 } : none;
+}
 
 typedef unsigned uint4 __attribute__((ext_vector_type(4)));
 typedef unsigned uint10 __attribute__((ext_vector_type(10)));
@@ -219,13 +246,14 @@ INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned ho
 			flags = word(a2.w);
 			if (flags & kRtBox || culled(how, options, flags))
 				continue;
-			const Tri t = triangle(ray, a0, a1, a2, tmin, best);
-			const int front = isFront(how, options, t.det);
-			if (t.det == 0 || sideCulled(how, options, front))
+			const int ofCurve = (flags & kRtCurve) != 0;
+			const Tri t = ofCurve ? curve(ray, as, a0, a1, flags, tmin, best) : triangle(ray, a0, a1, a2, tmin, best);
+			const int front = !ofCurve && isFront(how, options, t.det);
+			if (t.det == 0 || (!ofCurve && sideCulled(how, options, front)))
 				continue;
 			best = t.d;
 			const unsigned long data = dataOf(as, flags);
-			r = (float16) { bits(1), t.d, a2.y, a2.z, t.u, t.v, bits(front), 0, 0, bits((unsigned)data), bits((unsigned)(data >> 32)) };
+			r = (float16) { bits(ofCurve ? 3 : 1), t.d, a2.y, a2.z, t.u, t.v, bits(front), 0, 0, bits((unsigned)data), bits((unsigned)(data >> 32)) };
 			if (how & kRtAny)
 				return r;
 		} while (!(flags & kRtLast));
@@ -264,8 +292,8 @@ INLINE unsigned nextInstance(guint *as, Ray ray, float far, float best, unsigned
 	}
 }
 
-// An intersector's answer, as lanes (ints as their bits): intersection type (0 none, 1 triangle), distance, primitive id, geometry index,
-// barycentrics u, v (vertex 1's and 2's weights), front facing, instance index, user instance id, primitive data's address (two lanes).
+// An intersector's answer, as lanes (ints as their bits): intersection type (0 none, 1 triangle, 3 curve), distance, primitive id, geometry index,
+// barycentrics u, v (vertex 1's and 2's weights; a curve's parameter as u), front facing, instance index, user instance id, primitive data's address (two lanes).
 float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, float dz, float tmin, float tmax, guint *as, unsigned how, unsigned mask)
 {
 	const Ray ray = { ox, oy, oz, dx, dy, dz };
@@ -283,7 +311,7 @@ float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, flo
 		guint *rec = as + 4 + kRtInstanceWords * i;
 		const unsigned long at = recordOf(rec);
 		const float16 h = primitive(intoInstance(rec, ray), tmin, best, (guint *)(at << 4 >> 4), how, (unsigned)(at >> kRtOptionsShift));
-		if (word(h[0]) != 1)
+		if (word(h[0]) == 0)
 			continue;
 		r = h;
 		r[7] = bits(i);
@@ -386,13 +414,17 @@ int rdna4_rq_next(Query *q)
 				const float4 hi = { a0.w, a1.x, a1.y, 0 };
 				if (!meets(ray, ix, iy, iz, a0, hi, tmin, q->committed.distance))
 					continue;
+			} else if (flags & kRtCurve) {
+				t = curve(ray, as, a0, a1, flags, tmin, q->committed.distance);
+				if (t.det == 0)
+					continue;
 			} else {
 				t = triangle(ray, a0, a1, a2, tmin, q->committed.distance);
 				front = isFront(how, options, t.det);
 				if (t.det == 0 || sideCulled(how, options, front))
 					continue;
 			}
-			q->candidate.type = flags & kRtBox ? 2 : 1;
+			q->candidate.type = flags & kRtBox ? 2 : flags & kRtCurve ? 3 : 1;
 			q->candidate.distance = t.d;
 			q->candidate.primitive = word(a2.y);
 			q->candidate.geometry = word(a2.z);

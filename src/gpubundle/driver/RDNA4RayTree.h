@@ -16,10 +16,11 @@
 #include "rtquery.h"
 
 // The device's own format, which src/gpubundle/helpers/air2amdgpu/rtlib.c traverses and describes: a header, the nodes, the leaves of
-// primitives (triangles and boxes) and their data. Built by the CPU, as a command buffer's step: rtPrimitives() writes the vertices (a
-// box as its corners lo, hi, lo), rtBuild() splits them by their boxes into a tree of twos, rtWide() makes the card's nodes of eight of
+// primitives (triangles, boxes and curves) and their data. Built by the CPU, as a command buffer's step: rtPrimitives() writes the vertices (a
+// box, or a curve's, as its corners lo, hi, lo), rtBuild() splits them by their boxes into a tree of twos, rtWide() makes the card's nodes of eight of
 // that, and -build: then turns each triangle into its edges in place.
 typedef struct { float lo[3]; uint32_t right; float hi[3]; uint32_t tris; } RtNode;   // its left half is the node after it; tris: a leaf's first << 4 | number, else 0
+enum { kRtCorners = kRtBox | kRtCurve };   // the primitives whose v is a box's corners
 typedef struct { float v[9]; uint32_t prim, geom, flags; } RtTri;   // v0, e1, e2 once built (rtlib.c reads them so); flags: rtquery.h's
 enum { kRtHeader = kRtNodeBytes, kRtLeaf = 4, kRtLeast = 2 };   // a leaf's primitives; fewer than kRtLeast only where there are no more
 
@@ -47,9 +48,32 @@ static void rtPlaceable(RtTri *t)
 			x = rtFar(x);
 		if (!(fabsf(x) <= 1e37f)) {
 			memset(t->v, 0, sizeof t->v);
-			t->flags &= ~kRtBox;
+			t->flags &= ~kRtCorners;
 			return;
 		}
+	}
+}
+
+// One segment of a curve as a cubic Bezier curve's control points (rtcurve.h), from the `n` the app gave in its basis (MTLCurveBasis). The radius goes with them.
+static void rtBezier(const float p[4][4], int n, int basis, float to[4][4])
+{
+	enum { kSpline = 0, kCatmullRom = 1 };
+	for (int k = 0; k < 4; k++) {
+		const float a = p[0][k], b = p[1][k], c = n > 2 ? p[2][k] : b, d = n > 3 ? p[3][k] : c;
+		float v[4] = { a, b, c, d };
+		if (basis == kSpline && n == 4) {
+			v[0] = (a + 4 * b + c) / 6, v[1] = (2 * b + c) / 3, v[2] = (b + 2 * c) / 3, v[3] = (b + 4 * c + d) / 6;
+		} else if (basis == kCatmullRom) {
+			v[0] = b, v[1] = b + (c - a) / 6, v[2] = c - (d - b) / 6, v[3] = c;
+		} else if (n == 3) {   // a quadratic one, of a B-spline or its own points, raised to a cubic
+			const bool spline = basis == kSpline;
+			v[0] = spline ? (a + b) / 2 : a, v[3] = spline ? (b + c) / 2 : c;
+			v[1] = (v[0] + 2 * b) / 3, v[2] = (v[3] + 2 * b) / 3;
+		} else if (n == 2) {
+			v[1] = a + (b - a) / 3, v[2] = b - (b - a) / 3, v[3] = b;
+		}
+		for (int i = 0; i < 4; i++)
+			to[i][k] = v[i];
 	}
 }
 
