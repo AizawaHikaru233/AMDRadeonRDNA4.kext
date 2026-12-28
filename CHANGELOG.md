@@ -5,6 +5,17 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Apps are told the card's video memory.** `recommendedMaxWorkingSetSize` answers what the kext gives programs for buffers
+  (15104 MiB on a 16 GB card) instead of 3 GiB; WindowServer still gets 3 GiB.
+- **Large buffers are counted over all programs.** A buffer over 256 MiB that did not fit the card is the program's own memory
+  imported into the GPU, which the kext did not count: only each program's own cap held, so two could wire half the Mac between
+  them. The driver now marks them (`RDNA4_HOST_OWNED`) and the kext holds all of them together to a quarter of the Mac's
+  memory (4 to 12 GiB), the cap one program already had. Memory a program lends (`newBufferWithBytesNoCopy:`) is not counted.
+- **The installer keeps the full BAR on macOS 26.7.3**, where the kext's patch applies too.
+  The three above ran on an RX 9070 XT, Ryzen 5 9600X with 32 GB, macOS Tahoe 26.7.3, as 0.6.0 with 4d22733c and these
+  changes: `test/working-set-probe.m` alone, in pairs (five times at the full size) and three at once, nothing wrong and no
+  hang. Not run: a 16 GB Mac, other cards, a system sleep with the card full.
+
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any
   other training of the link, and starts again after it. `rdna4-hdcp=0` turns it off, `rdna4-hdcp=2` leaves it to

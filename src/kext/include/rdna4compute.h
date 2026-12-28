@@ -133,6 +133,9 @@ enum {
 /* AllocHost: VRAM instead of host memory, mapped into the caller through BAR0 (a BAR that covers VRAM: OpenCore's ResizeAppleGpuBars -1).
  * kIOReturnUnsupported when the VRAM given is past the BAR. For buffers the CPU only writes: its reads of it are slow (uncached). */
 #define RDNA4_HOST_VRAM       (1u << 2)
+/* ImportHost: memory the driver itself allocated for a buffer, not memory the program lends (newBufferWithBytesNoCopy:, an IOSurface's).
+ * Wired like any import, and counted over all clients together (RDNA4Compute::hostMaxOwned). */
+#define RDNA4_HOST_OWNED      (1u << 3)
 
 #define RDNA4_FLAG_READY   (1u << 0)   /* bring-up reached a dispatching stage */
 #define RDNA4_FLAG_WEDGED  (1u << 1)   /* a dispatch timed out: no more work */
