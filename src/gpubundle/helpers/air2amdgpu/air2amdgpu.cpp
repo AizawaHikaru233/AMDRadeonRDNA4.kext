@@ -4436,9 +4436,16 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	const bool wave32 = pal || !allowWave64 || hasRayQuery || waveOf32(*entry) || (w64Env && w64Env[0] && !atoi(w64Env));
 	std::unique_ptr<Module> m64 = wave32 ? nullptr : CloneModule(m);
 	if (entry->getCallingConv() == CallingConv::AMDGPU_PS)
-		for (const Instruction &i : instructions(*entry))
-			if (auto *k = dyn_cast<IntrinsicInst>(&i); k && (k->getIntrinsicID() == Intrinsic::amdgcn_kill || k->getIntrinsicID() == Intrinsic::amdgcn_wqm_demote))
+		for (const Instruction &i : instructions(*entry)) {
+			const auto *k = dyn_cast<IntrinsicInst>(&i);
+			const StringRef name = k ? k->getCalledFunction()->getName() : "";
+			if (k && (k->getIntrinsicID() == Intrinsic::amdgcn_kill || k->getIntrinsicID() == Intrinsic::amdgcn_wqm_demote))
 				entry->addFnAttr("rdna4-kills");
+			const auto *store = dyn_cast<StoreInst>(&i);
+			if ((store && store->getPointerAddressSpace() != 5) || i.isAtomic() || name.contains("image.store") || name.contains("image.atomic") ||
+			    name.contains("buffer.store") || name.contains("buffer.atomic"))
+				entry->addFnAttr("rdna4-writes");
+		}
 	// (here, not at namespace scope: LLVM's list of these callbacks is a global of its own, which may be constructed later)
 	static const RegisterTargetPassConfigCallback execFirst([](TargetMachine &, PassManagerBase &, TargetPassConfig *config) {
 		config->insertPass(&FinalizeISelID, new ExecBeforeScc);
@@ -5978,11 +5985,15 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		out.hsaco.append(reinterpret_cast<const char *>(tess), sizeof(tess));
 	}
 	if (!vertex) {   // bit 0: its code is for waves of 64 pixels; 1: it never discards one, nor writes memory; 2: run for each sample; 3: exports a sample mask; 4: a stencil;
-		// 5: exports alpha to coverage's alpha to MRTZ
-		const bool keeps = !ordered && !f->hasFnAttribute("rdna4-kills") && !written && !writesTexture && maskMember < 0;
+		// 5: exports alpha to coverage's alpha to MRTZ; 6: it discards pixels, but writes no memory; 7: [[early_fragment_tests]]
+		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || f->hasFnAttribute("rdna4-writes") || maskMember >= 0;
+		const bool keeps = !kills && !aside && !written && !writesTexture;
+		bool early = false;
+		for (unsigned k = 3; k < md->getNumOperands(); k++)
+			early |= mdString(md, k) == "early_fragment_tests";
 		const uint32_t psfl[2] = {0x4c465350 /* "PSFL" */,
 		                          (regs[4] & 0x8000u ? 0u : 1u) | (keeps ? 2u : 0u) | (perSample ? 4u : 0u) | (maskMember >= 0 && samples ? 8u : 0u) | (stencilMember >= 0 ? 16u : 0u) |
-		                          (alphaInZ && !noColour ? 32u : 0u)};
+		                          (alphaInZ && !noColour ? 32u : 0u) | (kills && !aside ? 64u : 0u) | (early ? 128u : 0u)};
 		out.hsaco.append(reinterpret_cast<const char *>(psfl), sizeof(psfl));
 	}
 	if (ordered) {   // last: where its s_wait_event is, the one dword of that value (a literal like it: refused)

@@ -32,6 +32,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
   @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
 - #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
   a GPU hang or a crash.
+- **Cut-out leaves and fences cast their own shadow, not their card's** (issue #135). In a pass that writes only depth (shadow maps, Unity's
+  depth texture) the card did not see which pixels a shader had discarded, and wrote the depth of the whole quad. `[[early_fragment_tests]]`
+  now writes the depth of a discarded pixel too, as Metal says. `depth-discard-probe`: 0 of 1,008 wrong on the RX 9070 XT, before the fix 360
+  of its first 504. Not changed: the paravirtual device (`PVGPU=1`), which has the same fault.
+- **Multisampled drawing is up to five times faster** (issue #135). The card can keep the samples of a pixel compressed, but only in memory
+  whose page table entries say so, and the kext never set that bit. Multisampled textures of 2 MiB and more now have it (not those in a heap);
+  it needs this version's kext and bundle together, and `RDNA4_MSAADCC=0` in a program's environment turns it off. Eight layers of 16-pixel
+  quads into RGBA16Float at 2560x1440 (`msaa-bench`), RX 9070 XT, macOS Tahoe 26.6.2: 1.6 to 0.4 ms with 2 samples, 5.2 to 1.1 with 4, 8.6 to
+  5.0 with 8; vkQuake's demo1 at 1920x1080 from 134 to 187 fps. Each new multisampled texture is first cleared, which takes 0.1 to 0.8 ms. `msaa-compressed-probe`: every sample as without
+  compression, 0 of 810 cases wrong. A multisampled texture's contents do not survive a system sleep; games draw them anew every frame.
 - **Curves in ray tracing** (`MTLAccelerationStructureCurveGeometryDescriptor`): round and flat, every basis (B-spline, Catmull-Rom, linear,
   Bezier) and end cap, for intersectors, intersection queries and intersection function tables, through instances, with primitive data. A
   ray is tested against the curve itself (`rtcurve.h`), not against triangles made of it. A shader has to ask for `curve_data` or say

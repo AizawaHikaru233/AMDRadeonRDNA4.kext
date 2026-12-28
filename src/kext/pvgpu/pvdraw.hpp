@@ -386,6 +386,8 @@ static inline void msaaImage(uint32_t *t, uint64_t gpu, uint32_t format, uint32_
 	t[1] |= logSamples << 12;
 	t[3] = sel | logSamples << 15 | 3u << 20 | (slices ? 15u : logSamples ? 14u : 9u) << 28;
 	t[4] = slices ? (slices - 1) & 0x3fff : 0;
+	if (logSamples)   // COMPRESSION_EN, blocks of 256 bytes: of use only in memory allocated for it (RDNA4_ALLOC_COMPRESSED)
+		t[6] |= 1u << 21 | 2u << 17;
 }
 
 // The pixels of a 64KB_2D image's 64 KiB block, `bpp` bytes a sample (AddrLib's Gfx12Lib HwlCalcBlockSize): 256x256 of 1 byte and one

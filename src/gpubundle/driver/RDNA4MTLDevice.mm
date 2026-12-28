@@ -365,6 +365,7 @@ static inline void *cpuOf(__unsafe_unretained id<MTLBuffer> buffer)
 - (const rdna4_program_t *)copyPlaneKernel;
 - (const rdna4_program_t *)copyImageKernel;
 - (const rdna4_program_t *)copyRowsKernel;
+- (void)fillCompressed:(uint64_t)to bytes:(uint64_t)bytes;
 - (NSError *)drainGfx;   // waits for the draws submitted so far (the work queue)
 - (void)drainForUnload;
 - (BOOL)canDispatchOnRing:(const rdna4_program_t *)k privateBytes:(uint32_t)privateBytes;
@@ -3075,9 +3076,22 @@ static kern_return_t allocVram(RDNA4MTLDevice *device, uint64_t bytes, rdna4_buf
 	return kr;
 }
 
-// A texture's card memory: the heap's at its place, or its own
-static kern_return_t textureVram(RDNA4MTLDevice *device, const HeapPlace *place, uint64_t bytes, rdna4_buffer_t *out)
+static BOOL rdna4EnvOn(const char *name);
+// A texture's card memory: the heap's at its place, or its own. `samples`: a multisampled one's, which the card keeps compressed: 8 layers of
+// 16-pixel quads into 8 samples took 8.9 ms without (2026-12-28, issue 135). In a heap (whose memory is anything's), with RDNA4_MSAADCC=0
+// and from a kext that does not know RDNA4_ALLOC_COMPRESSED: as it is written. Its rdna4_buffer_t's bytes are odd (the pool's key).
+// ponytail: a system sleep saves such memory as it lies there, so a multisampled target's pixels are lost in it (they rarely outlive a frame)
+static kern_return_t textureVram(RDNA4MTLDevice *device, const HeapPlace *place, uint64_t bytes, rdna4_buffer_t *out, BOOL samples = NO)
 {
+	static const BOOL compresses = rdna4EnvOn("RDNA4_MSAADCC");
+	if (!place && samples && compresses && device.gpu && bytes >= 2 << 20) {
+		if (vramPoolTake(device.gpu, bytes | 1, [device vramFencePassed], out) ||
+		    rdna4_alloc(device.gpu, bytes | RDNA4_ALLOC_COMPRESSED, out) == KERN_SUCCESS) {
+			out->bytes = bytes | 1;
+			[device fillCompressed:out->gpu bytes:bytes];
+			return KERN_SUCCESS;
+		}
+	}
 	if (!place)
 		return allocVram(device, bytes, out, YES);
 	if (!place->room.handle || bytes > place->room.bytes)
@@ -3088,7 +3102,6 @@ static kern_return_t textureVram(RDNA4MTLDevice *device, const HeapPlace *place,
 
 // Private render targets in the card's memory (_vramTarget), unless RDNA4_RTHOST is set (host memory, as before 2026-11-24).
 enum { kManagedTargetBytes = 4 << 20 };   // a managed texture from this size on moves there when a pass draws into it (moveToVram:)
-static BOOL rdna4EnvOn(const char *name);
 // Private render targets of one level and 64 KiB or more in 64KB_2D tiles: into a linear one the colour block writes 32 pixels a clock, into
 // tiles 128 (99 against 411 Gpixel/s, 2026-12-24). RDNA4_TILED=0: linear as before.
 enum { kTiledTargetBytes = 64 << 10 };
@@ -3426,7 +3439,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	if (d.pixelFormat != MTLPixelFormatDepth32Float && d.pixelFormat != MTLPixelFormatDepth16Unorm)
 		_stencilBytes = _samples > 1 ? tiledBytes(d.width, d.height, 1, _samples) : tiledSliceBytes(_tileWidth, _tileHeight, 1, _tileLevels);
 	_stencilAt = _depthBytes * slices;
-	const kern_return_t kr = textureVram(device, place, (_depthBytes + _stencilBytes) * slices, &_vram);
+	const kern_return_t kr = textureVram(device, place, (_depthBytes + _stencilBytes) * slices, &_vram, _samples > 1);
 	if (kr) {
 		rdna4Error([NSString stringWithFormat:@"a %lux%lu depth texture of %llu slices", (unsigned long)d.width, (unsigned long)d.height, slices], kr);
 		return nil;
@@ -4492,7 +4505,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		const uint64_t slice = tiledBytes(d.width, d.height, _fm->bpp, _samples), msaaBytes = slice * (samplesArray ? d.arrayLength : 1);
 		if (samplesArray)
 			_slices = _layers = d.arrayLength, _slicePitch = _levelSlice[0] = slice;
-		const kern_return_t kr = textureVram(device, place, msaaBytes, &_vram);
+		const kern_return_t kr = textureVram(device, place, msaaBytes, &_vram, YES);
 		if (kr) {
 			rdna4Error([NSString stringWithFormat:@"a %lux%lu %ux MSAA texture (%llu bytes)", (unsigned long)d.width, (unsigned long)d.height, _samples, msaaBytes], kr);
 			return nil;
@@ -4591,7 +4604,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)self.storageMode << MTLResourceStorageModeShift; }
 - (NSUInteger)allocatedSize
 {
-	return (_memory || _nativeMipChain) ? _memory.allocatedSize + self.root->_mipTail.bytes : (NSUInteger)_vram.bytes;
+	return (_memory || _nativeMipChain) ? _memory.allocatedSize + self.root->_mipTail.bytes : (NSUInteger)(_vram.bytes & ~1ull);
 }
 - (BOOL)isFramebufferOnly { return NO; }
 - (BOOL)vramTarget { return _vramTarget && !_isDepth && _samples <= 1 && !_memory && _vram.handle; }
@@ -4676,7 +4689,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	[_device freeHandle:_handle];
 	const uint64_t retireFence = (_vram.handle && !_parent && !_placed) || _mipTail.handle ? [_device vramRetireFence] : 0;
 	if (_vram.handle && !_parent && !_placed) {   // (a view's is its parent's, a placed one's its heap's)
-		const uint64_t bytes = ((_vram.bytes ?: 1) + 4095) & ~4095ull;
+		const uint64_t bytes = _vram.bytes & 1 ? _vram.bytes : ((_vram.bytes ?: 1) + 4095) & ~4095ull;   // (odd: compressed, textureVram)
 		vramPoolPut(_device.gpu, bytes, _vram, retireFence);
 		_vram.handle = 0;
 	}
@@ -7566,6 +7579,8 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 @property (readonly, direct) BOOL masksSamples;          // it exports [[sample_mask]] (its record)
 @property (readonly, direct) BOOL givesStencil;          // it exports [[stencil]] (likewise)
 @property (readonly, direct) BOOL alphaInZ;              // it exports alpha to coverage's alpha to MRTZ in any case (its record; alphaOf)
+@property (readonly, direct) BOOL onlyDiscards;          // it may discard a pixel, but writes no memory (its record)
+@property (readonly, direct) BOOL testsEarly;            // [[early_fragment_tests]]: depth and stencil are done before it, whatever it discards (its record)
 @property (readonly, direct) const patches::Kind *tessellation;   // of a post-tessellation vertex function's patches (corners 0: it has an ordinary one)
 @property (readonly, direct) uint32_t halfExports;      // bit n: the code's colour export n is four halves, not floats (pvdraw.hpp colourExport)
 @property (readonly, direct) uint32_t samples;          // rasterSampleCount; 0: rasterization off, a target of any will do
@@ -8557,7 +8572,7 @@ static BOOL readsPrimitiveId(NSData *blob)
 	uint32_t _textures[2], _posm[2];   // _posm: 0 or 1 + the attribute, the buffer
 	uint32_t _scratchBytes;
 	BOOL _readsPlace;
-	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ;
+	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ, _onlyDiscards, _testsEarly;
 	patches::Kind _tessellation;
 	uint32_t _waitAt;                  // the dword of the fragment code that is its s_wait_event
 	NSString *_arguments[2];           // (argumentsOf:)
@@ -8849,7 +8864,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kPsfl) {
 			_wave64 = next[1] & 1, _keepsPixels = next[1] >> 1 & 1, _perSample = next[1] >> 2 & 1, _masksSamples = next[1] >> 3 & 1, _givesStencil = next[1] >> 4 & 1;
-			_alphaInZ = next[1] >> 5 & 1;
+			_alphaInZ = next[1] >> 5 & 1, _onlyDiscards = next[1] >> 6 & 1, _testsEarly = next[1] >> 7 & 1;
 			next += 2;
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kRogs)
@@ -8950,6 +8965,8 @@ static BOOL integerFormat(MTLPixelFormat f)
 - (BOOL)masksSamples { return _masksSamples; }
 - (BOOL)givesStencil { return _givesStencil; }
 - (BOOL)alphaInZ { return _alphaInZ; }
+- (BOOL)onlyDiscards { return _onlyDiscards; }
+- (BOOL)testsEarly { return _testsEarly; }
 - (const patches::Kind *)tessellation { return &_tessellation; }
 - (const uint32_t *)vs { return _words[0]; }
 - (const uint32_t *)ps { return _words[1]; }
@@ -18556,6 +18573,25 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 	return YES;
 }
 
+// Memory the card may keep compressed (textureVram), before a texture's first use of it: zeros through its own mapping, waited for (0.1 ms for
+// 60 MB, 0.8 ms for 450). A block of 256 bytes holds what its last owner left and how that was compressed, and where a target covers only a part
+// of one (its last rows) blending read garbage from new memory, and a stray bit or two from the pool's (msaa-compressed-probe, 1000x700, 1002x702).
+- (void)fillCompressed:(uint64_t)to bytes:(uint64_t)bytes
+{
+	const rdna4_program_t *k = [self planeProgram:&_fill named:"rdna4_fill"];
+	RDNA4MTLBuffer *layout = [[RDNA4MTLBuffer alloc] initWithDevice:self length:16 options:MTLResourceStorageModeShared];
+	kern_return_t kr = kIOReturnNoResources;
+	if (k && layout) {
+		const uint32_t threads = (uint32_t)(bytes / 16), size[3] = { 64, 1, 1 }, groups[3] = { threads / 64, 1, 1 };   // (whole 64 KiB blocks)
+		const struct { uint64_t buffers[2]; uint32_t dims[6]; uint64_t textures; } args = { { to, layout.gpuAddress }, { 64, 1, 1, threads, 1, 1 }, 0 };
+		uint32_t *const w = (uint32_t *)cpuOf(layout);
+		w[0] = 0, w[1] = threads;
+		kr = rdna4_dispatch(&_gpu, k, groups, size, &args, sizeof args, 1000, NULL);
+	}
+	if (kr)
+		rdna4Error([NSString stringWithFormat:@"the first fill of %llu bytes of compressed memory", bytes], kr);
+}
+
 - (BOOL)copyRowsByKernel:(uint64_t)from pitch:(uint64_t)fromPitch to:(uint64_t)to pitch:(uint64_t)toPitch rowBytes:(uint64_t)rowBytes
                     rows:(NSUInteger)rows error:(NSError **)why
 {
@@ -19444,7 +19480,10 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// Raster order groups: PRIMITIVE_ORDERED_PIXEL_SHADER, waves that cover the same pixel in primitive order (the shader's s_wait_event), and
 	// OVERRIDE_INTRINSIC_RATE_ENABLE with rate 0: overlap by the pixel whatever the samples (RADV's pixel interlock, gfx11+);
 	// EXEC_ON_NOOP: run also when no colour is written (a write mask of none)
-	const uint32_t dbShader = (noColour && !p.keepsPixels ? 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
+	// Without a colour a shader that writes memory runs for every pixel (LATE_Z, EXEC_ON_HIER_FAIL and _NOOP); one that only discards is
+	// tested early too. DEPTH_BEFORE_SHADER: early_fragment_tests
+	const uint32_t dbShader = (noColour && !p.keepsPixels && !p.onlyDiscards ? p.testsEarly ? 0x610u : 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) |
+	                          (p.testsEarly ? 1u << 12 : 0u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
 	static const uint32_t noBlend[10] = {};
 	const uint32_t *blend = place ? noBlend : [p blendOf:d->attachment];
 	const uint32_t mask = (blend[9] >> 3 & 1) | (blend[9] >> 1 & 2) | (blend[9] << 1 & 4) | (blend[9] << 3 & 8);   // Metal's A, B, G, R bits
@@ -19473,11 +19512,13 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		if (b[2])
 			control[k] = both.control, opt[k] = both.opt;
 	}
-	// SPI_SHADER_COL_FORMAT of a draw without a colour: none, but with raster order groups what its code exports (32_R for the empty export)
-	// unless it exports the depth: with no export memory at all the waits never end (RADV's radv_needs_null_export_workaround: a hang)
+	// SPI_SHADER_COL_FORMAT of a draw without a colour: none, but what its code exports (32_R for the empty export) with raster order groups or
+	// a shader that may discard, unless MRTZ is exported (RADV's radv_needs_null_export_workaround). With no export memory at all the waits
+	// never end (a hang), and the card does not see which pixels were discarded: cut-out leaves cast their whole quad's shadow (issue 135)
 	// Alpha to coverage without a colour: MRTZ's alpha counts only with an export format and a CB_SHADER_MASK for MRT0 too
+	const bool toZ = depthOut || p.givesStencil || p.masksSamples || p.alphaInZ;   // the fragment shader exports to MRTZ
 	const bool alphaAlone = noColour && p.alphaInZ && t.samples > 1;
-	const uint32_t emptyFormat = noColour && ((p.rasterOrdered && !depthOut) || alphaAlone) ? (ps[7] >> 31 ? 1u : exportFormat) : 0u;
+	const uint32_t emptyFormat = noColour && ((p.rasterOrdered && !depthOut) || (!p.keepsPixels && !toZ) || alphaAlone) ? (ps[7] >> 31 ? 1u : exportFormat) : 0u;
 	const uint32_t targetMask = noColour ? 0u : mask | besideMask;
 	uint32_t sx = d->scissor[0], sy = d->scissor[1], sx2 = MIN(sx + d->scissor[2], (uint32_t)t.width), sy2 = MIN(sy + d->scissor[3], (uint32_t)t.height);
 	const bool outside = sx >= sx2 || sy >= sy2;
@@ -19497,6 +19538,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	for (uint32_t k = 1; k < exports; k++)
 		if (other[k])
 			linear |= targetMask && logSamples == 0 && !other[k].tiled, pixelBytes += other[k].bpp;
+	// CB_COLOR0_FDCC_CONTROL: blocks of 256 bytes, MAX_COMP_FRAGS (ac_init_gfx12_cb_surface); of use in memory allocated for it (textureVram)
+	const uint32_t compression = 1u << 28 | 2u << 5 | 1u << 2 | (logSamples > 1 ? logSamples << 29 : 0);
 	const uint32_t binning = binnerControl(pixelBytes << logSamples, d->depthGpu ? (d->stencilGpu ? 6u : 5u) << logSamples : 0);
 	// Metal's point, line, line strip, triangle, triangle strip: DI_PT_* and the NGG stage's output primitive
 	static const uint32_t kPrimitive[5][2] = { { 1, 0 }, { 2, 1 }, { 3, 1 }, { 4, 2 }, { 6, 2 } };
@@ -19547,8 +19590,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		// with its sample mask MASK_EXPORT_ENABLE;
 		// SPI_SHADER_Z_FORMAT 32_ABGR for them (the depth, the stencil, the mask and the alpha for alpha to coverage: MRTZ's x, y, z, w), else ZERO
 		{ 0x69, 0x1b, (depthOut || p.givesStencil ? (dbShader & ~0x30u) | depthOut | p.givesStencil << 1 : dbShader) | (p.masksSamples ? 1u << 8 : 0) },
-		{ 0x69, 0x194, depthOut || p.givesStencil || p.masksSamples || p.alphaInZ ? 9u : 0u },
-		{ 0x69, 0x31b, logSamples }, { 0x69, 0x31f, 0x01000000u | (logSamples || t.tiled ? 3u << 15 : 0u) }, { 0x69, 0x2f8, logSamples | logSamples << 20 | (perSample ? logSamples << 30 : 0) },
+		{ 0x69, 0x194, toZ ? 9u : 0u },
+		{ 0x69, 0x31b, logSamples }, { 0x69, 0x31c, compression }, { 0x69, 0x4, 0x08000000u | (logSamples > 1 ? 0x100u : 0) },   // (DB_RENDER_OVERRIDE2: DECOMPRESS_Z_ON_FLUSH)
+		{ 0x69, 0x31f, 0x01000000u | (logSamples || t.tiled ? 3u << 15 : 0u) }, { 0x69, 0x2f8, logSamples | logSamples << 20 | (perSample ? logSamples << 30 : 0) },
 		{ 0x69, 0x292, 0x22u | (logSamples ? 1u : 0u) }, { 0x69, 0x1e, 0x00110000u | logSamples << 8 | logSamples << 12 },
 		{ 0x69, 0x2fc, sampleAt.centroid }, { 0x69, 0x2fd, sampleAt.centroid }, { 0x69, 0x2fe, sampleAt.locs[0] },
 		{ 0x69, 0x302, sampleAt.locs[0] }, { 0x69, 0x306, sampleAt.locs[0] }, { 0x69, 0x30a, sampleAt.locs[0] }, { 0x69, 0x317, sampleAt.maxDist },
@@ -19727,7 +19771,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 			              0x01000000u | (logSamples || o.tiled ? 3u << 15 : 0u), (uint32_t)(o.gpuBase >> 40) & 0xff };
 		if (several && several->layers)
 			[o colourLayers:several->layers words:w];
-		PUT(0xc0056900u), PUT(0x318 + 9 * k), PUT(w[0]), PUT(w[1]), PUT(w[2]), PUT(logSamples), PUT(0);
+		PUT(0xc0056900u), PUT(0x318 + 9 * k), PUT(w[0]), PUT(w[1]), PUT(w[2]), PUT(logSamples), PUT(compression);
 		PUT(0xc0026900u), PUT(0x31e + 9 * k), PUT(w[3]), PUT(w[4]);
 		PUT(0xc0016900u), PUT(0x390 + k), PUT(w[5]);
 		PUT(0xc0016900u), PUT(0x3b0 + k), PUT(targetInfo(o.pixelFormat));

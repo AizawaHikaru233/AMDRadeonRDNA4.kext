@@ -789,7 +789,7 @@ bool RDNA4Compute::ptPhysThunk(void *ctx, uint64_t off, uint64_t &phys) {
 	return p->self->ptPhys(*p->c, off, phys);
 }
 
-bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, bool executable) {
+bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed) {
 	if (!poolCpu || !hasTables(c) || !bytes || (va & (GpuVm::kPageBytes - 1)) ||
 	    (mc & (GpuVm::kPageBytes - 1)))
 		return false;
@@ -801,11 +801,14 @@ bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, 
 	const uint64_t end = va + ((bytes + GpuVm::kPageBytes - 1) & ~(GpuVm::kPageBytes - 1));
 	if (end < va || end > GpuVm::kVaEnd)
 		return false;
+	GpuVmTable::Policy policy = vmPolicy();
+	if (compressed)
+		policy.pteSet |= GpuVm::kDcc;
 	if (c.sp) {
 		/* Sparse tables: GpuVmTable::treeMapVram creates the directories and PT pages the range needs; the pages it changed are synced. */
 		TreeCtx tc { this, &c };
 		const GpuVmTable::Tree tree { treePageThunk, treeDirtyThunk, &tc };
-		if (!GpuVmTable::treeMapVram(tree, vmPolicy(), va, end, physical, executable)) {
+		if (!GpuVmTable::treeMapVram(tree, policy, va, end, physical, executable)) {
 			/* treeMapVram clears any prefix it installed in the shadow. Sync
 			 * that rollback too, or VRAM may retain a partial mapping. */
 			if (!sparseSync(c))
@@ -830,7 +833,7 @@ bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, 
 	PtCtx ctx { this, &c };
 	const GpuVmTable::Access access { ptEntryThunk, ptPhysThunk, &ctx };
 	GpuVmTable::Span span;
-	if (!GpuVmTable::mapVram(access, vmPolicy(), kVmTableBytes, va, end, physical, executable, span))
+	if (!GpuVmTable::mapVram(access, policy, kVmTableBytes, va, end, physical, executable, span))
 		return false;
 	/* The root, PDB1, and the PDB0 entry that points at the PT all have to
 	 * reach VRAM before the queue can walk this mapping. */
@@ -2810,7 +2813,8 @@ IOReturn RDNA4Compute::allocLocked(const void *owner, uint64_t bytes, uint64_t &
 	RtClient *c = vmClientFor(owner);
 	if (vmEnabled && !c)
 		return kIOReturnNoResources;
-	const bool dev = dmaReady && devHeap.size();
+	const bool dev = dmaReady && devHeap.size(), compressed = (bytes & RDNA4_ALLOC_COMPRESSED) && c;
+	bytes &= ~RDNA4_ALLOC_COMPRESSED;
 	GpuHeap::Heap &h = dev ? devHeap : heap;
 	if (!bytes || bytes > h.size())
 		return kIOReturnBadArgument;
@@ -2818,8 +2822,9 @@ IOReturn RDNA4Compute::allocLocked(const void *owner, uint64_t bytes, uint64_t &
 	if (slot == bufferCap() || clientOverQuota(owner, false))
 		return kIOReturnNoResources;
 	uint64_t off;
-	const uint64_t big = bytes >= (2ull << 20) ? 2ull << 20 : 0;   // a 2 MiB-aligned start when there is room (vaTake)
-	if (!(big && h.alloc(bytes, off, big)) && !h.alloc(bytes, off)) {
+	// a 2 MiB-aligned start when there is room (vaTake); compressed memory's has to be (gmc_v12_0_get_dcc_alignment: 256 KiB on this card)
+	const uint64_t big = compressed || bytes >= (2ull << 20) ? 2ull << 20 : 0;
+	if (!(big && h.alloc(bytes, off, big)) && (compressed || !h.alloc(bytes, off))) {
 		uint64_t repeats;
 		if (c && reportHostRefusal(c->hostRefusals.videoMemory, repeats))
 			RLOG("no video memory: unix_us=%llu pid %d (%s) %llu bytes, %llu of %llu MiB free repeats=%llu",
@@ -2852,7 +2857,7 @@ IOReturn RDNA4Compute::allocLocked(const void *owner, uint64_t bytes, uint64_t &
 	b.device = dev;
 	if (c) {
 		b.va = vaTake(*c, bytes);
-		if (!b.va || !vmMap(*c, b.va, b.mc, bytes, true)) {   /* IBs live in user buffers: R|W|X like Mesa (ac_linux_drm.c:235) */
+		if (!b.va || !vmMap(*c, b.va, b.mc, bytes, true, compressed)) {   /* IBs live in user buffers: R|W|X like Mesa (ac_linux_drm.c:235) */
 			reportNotMapped(*c, bytes, b.va);
 			if (b.va)
 				vaGive(*c, b.va, bytes);

@@ -1480,7 +1480,7 @@ private:
 	void releaseClientSlot(RtClient &c);
 	static void classifyClientGfx(RtClient &c, const char *name);
 	bool vmTableSync(RtClient &client, uint32_t offset, uint32_t bytes);
-	bool vmMap(RtClient &client, uint64_t va, uint64_t mc, uint64_t bytes, bool executable);
+	bool vmMap(RtClient &client, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed = false);
 	bool vmSyncCpu(RtClient &client, uint64_t va, uint64_t end);
 	bool vmMapHost(RtClient &client, uint64_t va, const uint64_t *pageBuses,
 	               uint64_t bytes, bool executable, bool readOnly = false);   // readOnly: RDNA4_HOST_READ_ONLY, no WRITEABLE
