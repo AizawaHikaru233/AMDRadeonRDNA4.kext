@@ -884,6 +884,16 @@ kern_return_t piecesImport(rdna4_t *gpu, void *cpu, uint64_t bytes, uint64_t fla
 	const uint64_t size = pieceBytes(bytes);
 	kern_return_t kr = KERN_SUCCESS;
 	std::vector<rdna4_buffer_t> aside;
+	// Held aside it is memory that is imported a second time: taken again without RDNA4_HOST_OWNED, or it counted twice at the kext, and a
+	// buffer near the cap was refused as soon as the addresses had holes (first fit: it goes where it was)
+	const auto putAside = [&](rdna4_buffer_t piece, uint64_t at) {
+		if (flags & RDNA4_HOST_OWNED) {
+			rdna4_free(gpu, &piece);
+			if (rdna4_import_host(gpu, static_cast<uint8_t *>(cpu) + at, MIN(size, bytes - at), flags & ~(uint64_t)RDNA4_HOST_OWNED, &piece))
+				return;
+		}
+		aside.push_back(piece);
+	};
 	{
 		std::lock_guard<std::mutex> hold(gLargeLock);
 		for (uint64_t at = 0; at < bytes;) {
@@ -897,10 +907,11 @@ kern_return_t piecesImport(rdna4_t *gpu, void *cpu, uint64_t bytes, uint64_t fla
 				continue;
 			}
 			if (piece.gpu < next) {
-				aside.push_back(piece);
+				putAside(piece, at);
 			} else {
 				rdna4_free(gpu, &piece);   // (its addresses may be where the next run starts)
-				aside.insert(aside.end(), pieces.begin(), pieces.end());
+				for (size_t i = 0; i < pieces.size(); i++)
+					putAside(pieces[i], i * size);
 				pieces.clear();
 				at = 0;
 			}
