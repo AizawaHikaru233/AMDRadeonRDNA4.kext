@@ -359,6 +359,7 @@ static inline void *cpuOf(__unsafe_unretained id<MTLBuffer> buffer)
 - (const rdna4_program_t *)mipPlanesKernel;
 - (const rdna4_program_t *)mipKernel:(BOOL)srgb;
 - (const rdna4_program_t *)copyPlaneKernel;
+- (const rdna4_program_t *)copyPlane4Kernel;
 - (const rdna4_program_t *)copyImageKernel;
 - (const rdna4_program_t *)copyRowsKernel;
 - (NSError *)drainGfx;   // waits for the draws submitted so far (the work queue)
@@ -17317,7 +17318,7 @@ RDNA4_ANSWER_MISSING
 	uint64_t _slotVerts[kSlots]; // (RDNA4_DRAWTIME) its draw's vertices times instances
 	uint64_t _drawTimePrev;      // the GPU timestamp of the last timed draw seen ended
 	BOOL _drawTimeGap;           // a dispatch or barrier slot since it
-	rdna4_program_t _resolve[2], _mip[2], _mipPlanes, _copyPlane, _copyImage, _copyRows, _fill, _dispatchCounts;
+	rdna4_program_t _resolve[2], _mip[2], _mipPlanes, _copyPlane, _copyPlane4, _copyImage, _copyRows, _fill, _dispatchCounts;
 	rdna4_buffer_t _gfxScratch;     // the draws' scratch ring (gfxScratch), made at the first draw whose shaders use scratch
 	rdna4_buffer_t _csScratch;      // the compute ring dispatches' scratch ring
 	RDNA4MTLBuffer *_rereadCopies[4];   // rereadCopy:
@@ -18214,6 +18215,11 @@ static void padSlot(uint32_t *page, uint32_t n)
 	return [self planeProgram:&_copyPlane named:"rdna4_copy_plane"];
 }
 
+- (const rdna4_program_t *)copyPlane4Kernel
+{
+	return [self planeProgram:&_copyPlane4 named:"rdna4_copy_plane4"];
+}
+
 // The ring kernels' argument blocks (copyLayout:). Not used again before the card has read them: with 256 taken round without a wait, copies
 // queued at the wallpaper animation's start read layouts rewritten under them (a display tinted red for half a second, 2026-12-02); with
 // twice the slots, 3600 of 6000 copies in one command buffer did, as a slot holds many dispatches (test/fill-copy-probe.m, 2026-12-24).
@@ -18281,12 +18287,29 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 - (BOOL)copyRowsByKernel:(uint64_t)from pitch:(uint64_t)fromPitch to:(uint64_t)to pitch:(uint64_t)toPitch rowBytes:(uint64_t)rowBytes
                     rows:(NSUInteger)rows error:(NSError **)why
 {
-	const rdna4_program_t *k = !((from | to | fromPitch | toPitch | rowBytes) & 15) && rows ? [self copyPlaneKernel] : NULL;
+	static const char *const copy4Env = diagEnv("RDNA4_KERNELCOPY4");
+	static const BOOL copy4On = !copy4Env || !copy4Env[0] || atoi(copy4Env) != 0;
+	if (!rows || !rowBytes || rows > UINT32_MAX)
+		return NO;
+	uint64_t unit = 0;
+	if (!((from | to | fromPitch | toPitch | rowBytes) & 15))
+		unit = 16;
+	else if (copy4On && !((from | to | fromPitch | toPitch | rowBytes) & 3))
+		unit = 4;
+	else
+		return NO;
+	if (rowBytes / unit > (uint64_t)UINT32_MAX - 63 || fromPitch / unit > UINT32_MAX || toPitch / unit > UINT32_MAX)
+		return NO;
+	const __uint128_t srcSpan = (__uint128_t)(rows - 1) * fromPitch + rowBytes;
+	const __uint128_t dstSpan = (__uint128_t)(rows - 1) * toPitch + rowBytes;
+	if (srcSpan > (__uint128_t)UINT32_MAX * unit || dstSpan > (__uint128_t)UINT32_MAX * unit)
+		return NO;
+	const rdna4_program_t *k = unit == 16 ? [self copyPlaneKernel] : [self copyPlane4Kernel];
 	uint64_t layoutGpu = 0;
 	uint32_t *layout = [self ringKernel:k] ? [self copyLayout:&layoutGpu] : NULL;
 	if (!layout)
 		return NO;
-	layout[0] = (uint32_t)(rowBytes / 16), layout[1] = (uint32_t)rows, layout[2] = (uint32_t)(fromPitch / 16), layout[3] = (uint32_t)(toPitch / 16);
+	layout[0] = (uint32_t)(rowBytes / unit), layout[1] = (uint32_t)rows, layout[2] = (uint32_t)(fromPitch / unit), layout[3] = (uint32_t)(toPitch / unit);
 	const uint32_t size[3] = { 64, 1, 1 }, groups[3] = { (layout[0] + 63) / 64, layout[1], 1 };
 	const struct { uint64_t buffers[3]; uint32_t dims[6]; uint64_t textures; } args =
 	    { { from, to, layoutGpu }, { 64, 1, 1, layout[0], layout[1], 1 }, 0 };

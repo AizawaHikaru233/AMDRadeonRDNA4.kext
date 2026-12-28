@@ -179,6 +179,13 @@ kernel void rdna4_copy_plane(device const uint4 *src [[buffer(0)]], device uint4
         dst[p.y * layout[3] + p.x] = src[p.y * layout[2] + p.x];
 }
 
+kernel void rdna4_copy_plane4(device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]],
+                              constant uint *layout [[buffer(2)]], uint2 p [[thread_position_in_grid]])
+{
+    if (p.x < layout[0] && p.y < layout[1])
+        dst[p.y * layout[3] + p.x] = src[p.y * layout[2] + p.x];
+}
+
 // Before an indirect dispatch whose group counts the card wrote: they, checked, to where the command processor reads them, and the kernel's
 // arguments with the grid's size made from them to where it reads those. at[0]: the threads in a group, which word of the arguments
 // the grid's size begins at; at[1 to 24]: the arguments. out[0 to 23]: the arguments, out[24]: the counts, folded as foldGroups does
