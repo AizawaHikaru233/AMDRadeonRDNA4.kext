@@ -38,6 +38,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **Draws whose shaders need more scratch memory.** A vertex or fragment shader may use 4 KB of it a lane instead of 520 bytes (a large
   local array, a ray through several levels); before, such a draw was left out. The larger ring, 134 MB of VRAM, is made by the first
   program that needs it, for itself. `test/draw-scratch-probe.m`: 0 of 6 wrong.
+- **Every vertex attribute format.** The 10-10-10-2, 11-11-10 float and 9-9-9-5 formats were read as 0 by vertex functions and refused for
+  kernels. Ray tracing takes a triangle's corners in the whole-number, BGRA and 10-10-10-2 formats too, as an M5 does.
+  `test/vertex-format-probe.m`: 0 of 217 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and on an M5.
 
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any

@@ -5535,32 +5535,15 @@ static const uint8_t *rtInput(id<MTLBuffer> buffer, NSUInteger offset, NSUIntege
 	return cpu ? cpu + offset : nullptr;
 }
 
-// A vertex format's components, their type ('f' float, 'h' half, or a normalized 's'/'S' short, 'c'/'C' char, signed in lower case) and
-// bytes a vertex; type 0: not a position's.
-struct RtFormat { int n; char type; int bytes; };
+// A position's vertex format: its components (3 at most), their kind (vertexFormat's) and the bytes a vertex; n 0: not a position's
+struct RtFormat { int n, kind, bytes; };
 static RtFormat rtFormat(MTLAttributeFormat f)
 {
-	switch (f) {
-	case MTLAttributeFormatFloat2: return { 2, 'f', 8 };
-	case MTLAttributeFormatFloat3: return { 3, 'f', 12 };
-	case MTLAttributeFormatFloat4: return { 3, 'f', 16 };
-	case MTLAttributeFormatHalf2: return { 2, 'h', 4 };
-	case MTLAttributeFormatHalf3: return { 3, 'h', 6 };
-	case MTLAttributeFormatHalf4: return { 3, 'h', 8 };
-	case MTLAttributeFormatShort2Normalized: return { 2, 's', 4 };
-	case MTLAttributeFormatShort3Normalized: return { 3, 's', 6 };
-	case MTLAttributeFormatShort4Normalized: return { 3, 's', 8 };
-	case MTLAttributeFormatUShort2Normalized: return { 2, 'S', 4 };
-	case MTLAttributeFormatUShort3Normalized: return { 3, 'S', 6 };
-	case MTLAttributeFormatUShort4Normalized: return { 3, 'S', 8 };
-	case MTLAttributeFormatChar2Normalized: return { 2, 'c', 2 };
-	case MTLAttributeFormatChar3Normalized: return { 3, 'c', 3 };
-	case MTLAttributeFormatChar4Normalized: return { 3, 'c', 4 };
-	case MTLAttributeFormatUChar2Normalized: return { 2, 'C', 2 };
-	case MTLAttributeFormatUChar3Normalized: return { 3, 'C', 3 };
-	case MTLAttributeFormatUChar4Normalized: return { 3, 'C', 4 };
-	default: return { 0, 0, 0 };
-	}
+	const uint32_t v = vertexFormat((uint32_t)f), kind = v & 15;   // (the two enumerations have the same values)
+	const int parts = v >> 4 & 7;
+	if (parts < 2 || kind > 13)   // (an M5 has none of one component either, nor the packed floats)
+		return {};
+	return { MIN(parts, 3), (int)(v >> 7 & 1 ? 16 : kind), kind >= 12 ? 4 : parts << (kind == 0 || kind >= 10 ? 2 : kind == 1 || kind >= 6 ? 1 : 0) };
 }
 
 static void rtVertex(const uint8_t *from, RtFormat f, float to[3])
@@ -5569,14 +5552,25 @@ static void rtVertex(const uint8_t *from, RtFormat f, float to[3])
 	for (int i = 0; i < f.n; i++) {
 		int16_t s;
 		uint16_t u;
+		int32_t l;
+		uint32_t w;
 		_Float16 h;
-		switch (f.type) {
-		case 'f': memcpy(&to[i], from + 4 * i, 4); break;
-		case 'h': memcpy(&h, from + 2 * i, 2), to[i] = (float)h; break;
-		case 's': memcpy(&s, from + 2 * i, 2), to[i] = MAX(s / 32767.0f, -1.0f); break;
-		case 'S': memcpy(&u, from + 2 * i, 2), to[i] = u / 65535.0f; break;
-		case 'c': to[i] = MAX((int8_t)from[i] / 127.0f, -1.0f); break;
-		case 'C': to[i] = from[i] / 255.0f; break;
+		switch (f.kind) {
+		case 0: memcpy(&to[i], from + 4 * i, 4); break;
+		case 1: memcpy(&h, from + 2 * i, 2), to[i] = (float)h; break;
+		case 2: to[i] = from[i] / 255.0f; break;
+		case 3: to[i] = MAX((int8_t)from[i] / 127.0f, -1.0f); break;
+		case 4: to[i] = from[i]; break;
+		case 5: to[i] = (int8_t)from[i]; break;
+		case 6: memcpy(&u, from + 2 * i, 2), to[i] = u / 65535.0f; break;
+		case 7: memcpy(&s, from + 2 * i, 2), to[i] = MAX(s / 32767.0f, -1.0f); break;
+		case 8: memcpy(&u, from + 2 * i, 2), to[i] = u; break;
+		case 9: memcpy(&s, from + 2 * i, 2), to[i] = s; break;
+		case 10: memcpy(&l, from + 4 * i, 4), to[i] = l; break;
+		case 11: memcpy(&w, from + 4 * i, 4), to[i] = w; break;
+		case 12: memcpy(&w, from, 4), to[i] = MAX(((int32_t)(w << (22 - 10 * i)) >> 22) / 511.0f, -1.0f); break;
+		case 13: memcpy(&w, from, 4), to[i] = (w >> 10 * i & 1023) / 1023.0f; break;
+		case 16: to[i] = from[2 - i] / 255.0f; break;   // (BGRA)
 		}
 	}
 }
@@ -5597,7 +5591,7 @@ static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uin
 	const NSUInteger count = g.segmentCount, n = g.segmentControlPointCount;
 	const RtFormat format = rtFormat(g.controlPointFormat);
 	const BOOL half = g.radiusFormat == MTLAttributeFormatHalf, straight = g.curveBasis == MTLCurveBasisLinear;
-	if (!format.type || (g.radiusFormat != MTLAttributeFormatFloat && !half))
+	if (!format.n || (g.radiusFormat != MTLAttributeFormatFloat && !half))
 		return rdna4Error([NSString stringWithFormat:@"a curve geometry's control points in format %lu, radii in %lu", (unsigned long)g.controlPointFormat,
 		                                             (unsigned long)g.radiusFormat], 0);
 	if (n < 2 || n > 4 || straight != (n == 2) || (g.curveBasis == MTLCurveBasisCatmullRom && n != 4))
@@ -5613,7 +5607,7 @@ static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uin
 		return why ?: rdna4Error(@"a curve geometry without control points", 0);
 	auto index = [&](NSUInteger i) { return wide ? (uint64_t)((const uint32_t *)ib)[i] : (uint64_t)((const uint16_t *)ib)[i]; };
 	const uint64_t next = g.curveBasis == MTLCurveBasisBezier ? n - 1 : 1;   // from a segment's index to that of the one it is connected to
-	const RtFormat radius = { 1, half ? 'h' : 'f', (int)width };
+	const RtFormat radius = { 1, half, (int)width };
 	for (NSUInteger i = 0; i < count; i++, to++, data += stride) {
 		const uint64_t first = index(i);
 		if (first + n > points)
@@ -5693,8 +5687,8 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSU
 			geom++;
 			continue;
 		}
-		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 'f', 24 };
-		if (!format.type)
+		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 0, 24 };
+		if (!format.n)
 			return rdna4Error([NSString stringWithFormat:@"a triangle geometry's vertices in format %lu", (unsigned long)t.vertexFormat], 0);
 		id<MTLBuffer> in = t ? t.vertexBuffer : box.boundingBoxBuffer;
 		const NSUInteger inOffset = t ? t.vertexBufferOffset : box.boundingBoxBufferOffset, step = (t ? t.vertexStride : box.boundingBoxStride) ?: (NSUInteger)format.bytes;
@@ -7251,7 +7245,7 @@ static NSError *readStageInput(MTLStageInputOutputDescriptor *d, id<MTLFunction>
 			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: step function %lu", (unsigned long)i, (unsigned long)step], 0);
 		if (!v)
 			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: attribute format %lu is not supported yet", (unsigned long)i, (unsigned long)at.format], 0);
-		const BOOL whole = kind == 4 || kind == 5 || kind >= 8;   // an integer format
+		const BOOL whole = kind == 4 || kind == 5 || (kind >= 8 && kind <= 11);   // an integer format
 		const MTLDataType t = a.attributeType;
 		if (a && whole != !((t >= MTLDataTypeFloat && t <= MTLDataTypeFloat4) || (t >= MTLDataTypeHalf && t <= MTLDataTypeHalf4)))
 			return rdna4Error([NSString stringWithFormat:@"Cannot convert attribute %lu (%@) from %s format to %s type", (unsigned long)i, a.name,

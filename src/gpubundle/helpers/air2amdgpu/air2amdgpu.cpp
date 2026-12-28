@@ -4979,6 +4979,37 @@ static Value *convertAttribute(IRBuilder<> &b, Value *start, Value *skew, Value 
 	}
 	auto *vt = dyn_cast<FixedVectorType>(t);
 	Type *e = vt ? vt->getElementType() : t;
+	if (!e->isIntegerTy()) {   // a format whose components share a dword (none are integers): the same for a whole draw, so a branch
+		Function *f = b.GetInsertBlock()->getParent();
+		BasicBlock *from = b.GetInsertBlock(), *packed = BasicBlock::Create(ctx, "", f), *next = BasicBlock::Create(ctx, "", f);
+		b.CreateCondBr(b.CreateAnd(b.CreateICmpUGE(kind, b.getInt32(12)), b.CreateICmpNE(count, b.getInt32(0))), packed, next);
+		b.SetInsertPoint(packed);
+		Value *word = b.CreateAlignedLoad(i32, b.CreateIntToPtr(start, PointerType::get(ctx, 1)), Align(4));
+		Value *isSigned = b.CreateICmpEQ(kind, b.getInt32(12)), *isTens = b.CreateICmpULE(kind, b.getInt32(13)), *isSmall = b.CreateICmpEQ(kind, b.getInt32(14));
+		auto field = [&](unsigned at, unsigned bits) { return b.CreateAnd(b.CreateLShr(word, at), (1u << bits) - 1); };
+		Value *scale = b.CreateLdexp(ConstantFP::get(f32, 1.0), b.CreateSub(field(27, 5), b.getInt32(24)));   // (RGB9E5's: 15 the bias, 9 the mantissa's bits)
+		Value *pv[4];
+		for (unsigned c = 0; c < 4; c++) {
+			const unsigned bits = c == 3 ? 2 : 10, most = (1u << bits) - 1, half = most >> 1;
+			Value *u = field(10 * c, bits), *s = b.CreateAShr(b.CreateShl(u, 32 - bits), 32 - bits);
+			Value *tens = b.CreateSelect(isSigned, b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s, f32), ConstantFP::get(f32, 1.0 / half)), ConstantFP::get(f32, -1.0)),
+			                             b.CreateFMul(b.CreateUIToFP(u, f32), ConstantFP::get(f32, 1.0 / most)));
+			Value *other = ConstantFP::get(f32, 1.0);
+			if (c < 3) {   // 11, 11 and 10 bits: a half's without its sign and its last 4 or 5 bits; or 9 bits times the shared scale
+				Value *small = b.CreateShl(field(11 * c, c == 2 ? 10 : 11), c == 2 ? 5 : 4);
+				small = b.CreateFPExt(b.CreateBitCast(b.CreateTrunc(small, b.getInt16Ty()), b.getHalfTy()), f32);
+				other = b.CreateSelect(isSmall, small, b.CreateFMul(b.CreateUIToFP(field(9 * c, 9), f32), scale));
+			}
+			pv[c] = b.CreateSelect(isTens, tens, other);
+		}
+		b.CreateBr(next);
+		b.SetInsertPoint(next);
+		for (unsigned c = 0; c < 4; c++) {
+			PHINode *p = b.CreatePHI(f32, 2);
+			p->addIncoming(fv[c], from), p->addIncoming(pv[c], packed);
+			fv[c] = p;
+		}
+	}
 	Value *r = vt ? PoisonValue::get(t) : nullptr;
 	for (unsigned k = 0; k < (vt ? vt->getNumElements() : 1) && k < 4; k++) {
 		Value *x = e->isIntegerTy() ? b.CreateTrunc(iv[k], e) : e->isHalfTy() ? b.CreateFPTrunc(fv[k], e) : fv[k];
@@ -5884,6 +5915,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		std::vector<Value *> values;
 		for (const Var &v : vars)
 			values.push_back(toVec4(v.primitive ? patchIs : b.CreateExtractValue(r, v.index)));
+		pos = b.GetInsertBlock();   // (an attribute may have made more blocks)
 		b.CreateBr(afterPos);
 		b.SetInsertPoint(afterPos);
 		for (Value *&v : values) {   // the padding lanes store zeros
