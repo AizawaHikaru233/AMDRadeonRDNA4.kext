@@ -7,14 +7,15 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 - **Hidden pixels rejected 8 by 8 (hierarchical depth).** A single-sampled depth texture keeps the nearest and farthest depth of every
   8x8 tile, and the card drops whole tiles before it shades them. 32 full-screen layers at 3840x2160, all but the first hidden: 4.29 ms
-  before, 0.42 ms now; with none hidden, the same as before. Draws that test the stencil go without it, as Mesa has them for a fault of
-  these cards. `RDNA4_HIZ=0`: off. `test/depth-reuse-probe.m`: 0 of 72 wrong.
+  before, 0.42 ms now; with none hidden, the same as before. Games with little hidden pay for it: vkQuake 190 -> 185 fps, vkQuake2
+  247 -> 246. Draws that test the stencil go without it, as Mesa has them for a fault of these cards. `RDNA4_HIZ=0`: off.
+  `test/depth-reuse-probe.m`: 0 of 72 wrong.
 - **An upload goes to where the texture is.** A managed texture written by a blit, then drawn into, then written again in one command
   buffer: the last upload went to its old place in the Mac's memory. `test/blit-vram-probe.mm`: 1 of 16 wrong before, 0 now.
 - **Copies of rows aligned to 4 bytes only** (one- and two-byte pixels) by a kernel too, where only 16 went. `RDNA4_KERNELCOPY4=0`: as before.
 - **The wait between draws is the card's own** (pixel wait sync) instead of a word in memory that the card polls. As fast in the
   benchmarks. `RDNA4_PWS_BARRIER=0`: as before.
-  These four on an RX 9070 XT, macOS Tahoe 26.6.2, the probes with each on and off, and the muted suite.
+  These four on an RX 9070 XT, macOS Tahoe 26.6.2, the probes with each on and off, a system sleep, and the muted suite.
 - **Apps are told the card's video memory.** `recommendedMaxWorkingSetSize` answers what the kext gives programs for buffers
   (15104 MiB on a 16 GB card) instead of 3 GiB; WindowServer still gets 3 GiB.
 - **Large buffers are counted over all programs.** A buffer over 256 MiB that did not fit the card is the program's own memory
