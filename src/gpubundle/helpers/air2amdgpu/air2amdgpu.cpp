@@ -1754,24 +1754,49 @@ static void loadsThroughSelects(Function &k) {
 // flags: winding, triangle cull mode, geometry cull mode, opacity cull mode, forced opacity, the geometry's types, then curves' (promises, not kept).
 // With instances the first flag is identity transforms; accept any intersection is the last.
 static constexpr struct RtSetting { unsigned mask, shift; } kRtSettings[] = {{1, 1}, {3, kRtCullShift}, {7, kRtGeometryShift}, {3, kRtOpacityShift}, {3, kRtForcedShift}, {7, kRtTypeShift}};
-static Value *raySettings(IRBuilder<> &b, CallInst *c, bool instances) {
-	const bool curves = c->getCalledFunction()->getName().contains(".curve_data");
+// What the tags in the name of an intersection say of it (.instancing.triangle_data...). known: no others. extended_limits is one that needs
+// nothing: every structure here has them.
+struct RayTags { bool instances = false, levels = false, triangles = false, curves = false, world = false, moves = false, instancesMove = false, known = true; };
+static RayTags rayTags(StringRef tags) {
+	RayTags t;
+	SmallVector<StringRef, 8> each;
+	tags.split(each, '.', -1, false);
+	for (StringRef tag : each) {
+		bool *const is = StringSwitch<bool *>(tag).Cases({"instancing", "multi_level_instancing"}, &t.instances).Case("triangle_data", &t.triangles)
+		                     .Case("curve_data", &t.curves).Case("world_space_data", &t.world).Case("primitive_motion", &t.moves)
+		                     .Case("instance_motion", &t.instancesMove).Default(nullptr);
+		if (is)
+			*is = true;
+		else if (tag != "extended_limits")
+			t.known = false;
+		t.levels |= tag == "multi_level_instancing";
+	}
+	return t;
+}
+
+static Value *raySettings(IRBuilder<> &b, CallInst *c, const RayTags &tags) {
+	const bool curves = tags.curves, instances = tags.instances;
 	const unsigned last = c->arg_size() - 1, first = last - (instances ? 1 : 0) - 9;
 	Value *how = b.CreateZExt(c->getArgOperand(last), b.getInt32Ty());
 	for (unsigned i = 0; i < 6; i++)
 		how = b.CreateOr(how, b.CreateShl(b.CreateAnd(c->getArgOperand(first + i), kRtSettings[i].mask), kRtSettings[i].shift));
+	how = b.CreateOr(how, (tags.moves ? kRtPrimitiveMotion : 0) | (tags.instancesMove ? kRtInstanceMotion : 0));
 	how = b.CreateOr(how, curves ? b.getInt32(kRtCurves) : b.CreateShl(b.CreateAnd(c->getArgOperand(first + 5), 4), 13));
 	return instances ? b.CreateOr(how, b.CreateShl(b.CreateZExt(c->getArgOperand(last - 1), b.getInt32Ty()), kRtIdentityShift)) : how;
 }
 
-// The ray, its distances, the structure, the settings and the instance mask: what rdna4_rt_intersect and rdna4_rq_reset take. at: the
-// call's origin; its direction, minimum and maximum distance, structure and, with instancing, mask follow. Empty for another shape.
-static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsigned at, bool instances) {
+// The ray, its distances, the structure, the settings, the instance mask and the time: what rdna4_rt_intersect and rdna4_rq_reset take. at: the
+// call's origin; its direction, minimum and maximum distance, structure and, with instancing, mask and, with motion, time follow. Empty for
+// another shape.
+static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsigned at, const RayTags &tags) {
+	const bool instances = tags.instances, moves = tags.moves || tags.instancesMove;
+	const unsigned when = at + 5 + (instances ? 1 : 0);
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty(), *v3 = FixedVectorType::get(f32, 3);
 	const unsigned last = c->arg_size() - 1;
 	auto type = [&](unsigned i) { return c->getArgOperand(i)->getType(); };
 	if (c->arg_size() < at + 5 + 11 + (instances ? 1 : 0) - 1 || type(at) != v3 || type(at + 1) != v3 || type(at + 2) != f32 || type(at + 3) != f32 ||
-	    !type(at + 4)->isPointerTy() || (instances && type(at + 5) != i32) || !type(last)->isIntegerTy(1) || (instances && !type(last - 1)->isIntegerTy(1)))
+	    !type(at + 4)->isPointerTy() || (instances && type(at + 5) != i32) || !type(last)->isIntegerTy(1) || (instances && !type(last - 1)->isIntegerTy(1)) ||
+	    (moves && type(when) != f32))
 		return {};
 	for (unsigned i = 0; i < 9; i++)
 		if (type(last - (instances ? 1 : 0) - 9 + i) != i32)
@@ -1781,7 +1806,7 @@ static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsign
 		for (unsigned i = 0; i < 3; i++)
 			args.push_back(b.CreateExtractElement(c->getArgOperand(at + v), i));
 	args.append({c->getArgOperand(at + 2), c->getArgOperand(at + 3), b.CreatePointerCast(c->getArgOperand(at + 4), PointerType::get(b.getContext(), 1)),
-	             raySettings(b, c, instances), instances ? c->getArgOperand(at + 5) : b.getInt32(~0u)});
+	             raySettings(b, c, tags), instances ? c->getArgOperand(at + 5) : b.getInt32(~0u), moves ? c->getArgOperand(when) : ConstantFP::get(f32, 0)});
 	return args;
 }
 
@@ -1794,7 +1819,7 @@ static Value *callRtlib(IRBuilder<> &b, const char *name, Type *result, ArrayRef
 
 static Value *lanes3(IRBuilder<> &b, Value *v, int first) { return b.CreateShuffleVector(v, {first, first + 1, first + 2}); }
 
-// Metal's ray query (air.intersect[.instancing][.triangle_data][.curve_data][.world_space_data]: rayArguments, then the intersection function table,
+// Metal's ray query (air.intersect with rayTags' but for levels: rayArguments, then the intersection function table,
 // which is null: the only one taken) as a call of rtlib.c's rdna4_rt_intersect, which linkRayQueries links in after retargeting; its
 // lanes into AIR's result {i32 type, float distance, i32 primitive id, i32 geometry index, ptr primitive data}, then with instancing
 // {i32 instance id, i32 user instance id}, with triangle data {<2 x float> barycentrics, i1 front facing}, with curve data {float curve parameter}, with world space data the hit
@@ -1803,8 +1828,10 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty();
 	auto *st = dyn_cast<StructType>(c->getType());
 	auto *v2 = FixedVectorType::get(f32, 2), *v3 = FixedVectorType::get(f32, 3), *v16 = FixedVectorType::get(f32, 16);
-	const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
-	           world = name.ends_with(".world_space_data");
+	const RayTags tags = rayTags(name.drop_front(strlen("intersect")));
+	const bool instances = tags.instances, triangles = tags.triangles, curves = tags.curves, world = tags.world;
+	if (!tags.known || tags.levels)
+		return nullptr;
 	const unsigned at = instances ? 7 : 5, more = at + (triangles ? 2 : 0), matrices = more + (curves ? 1 : 0);   // the triangle data's first field, the curve's, the transforms'
 	const unsigned fields = matrices + (world ? 8 : 0);
 	if (!st || st->getNumElements() != fields || st->getElementType(0) != i32 || st->getElementType(1) != f32 || !st->getElementType(4)->isPointerTy() ||
@@ -1814,7 +1841,7 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	for (unsigned i = matrices; i < fields; i++)
 		if (st->getElementType(i) != v3)
 			return nullptr;
-	const SmallVector<Value *, 12> args = rayArguments(b, c, 0, instances);
+	const SmallVector<Value *, 12> args = rayArguments(b, c, 0, tags);
 	if (args.empty())
 		return nullptr;
 	Value *h = callRtlib(b, "rdna4_rt_intersect", v16, args);
@@ -1836,7 +1863,7 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	if (world) {
 		const char *names[2] = {"rdna4_rt_world_to_object", "rdna4_rt_object_to_world"};
 		for (unsigned t = 0; t < 2; t++) {
-			Value *mat = callRtlib(b, names[t], v16, {args[8], bitsOf(7)});
+			Value *mat = callRtlib(b, names[t], v16, {args[8], bitsOf(7), args[9], args[11]});
 			for (unsigned col = 0; col < 4; col++)
 				r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), matrices + 4 * t + col);
 		}
@@ -1844,20 +1871,28 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	return r;
 }
 
-// A function of Metal's intersection_query (air.<function>_intersection_query[.instancing][.triangle_data][.curve_data], its first argument the query)
+// A function of Metal's intersection_query (air.<function>_intersection_query with rayTags', its first argument the query, but the number of levels
+// for an allocate)
 // on an RtQuery (rtquery.h): what walks is rtlib.c's, what asks for a field reads it. Null for one that is not supported.
 static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	LLVMContext &ctx = b.getContext();
-	auto [function, tags] = name.split("_intersection_query");
-	tags.consume_back(".curve_data");
-	if (tags != "" && tags != ".instancing" && tags != ".triangle_data" && tags != ".instancing.triangle_data")
+	auto [function, tagged] = name.split("_intersection_query");
+	const RayTags tags = rayTags(tagged);
+	if (!tags.known)
 		return nullptr;
-	const bool instances = tags.contains("instancing");
+	const bool instances = tags.instances;
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty(), *none = b.getVoidTy(), *v16 = FixedVectorType::get(f32, 16);
 	PointerType *priv = PointerType::get(ctx, 5);
+	// max_levels counts the primitive structure too (an argument of an allocate and of a next, a constant)
+	auto levelsAt = [&](unsigned i) { return tags.levels && i < c->arg_size() && isa<ConstantInt>(c->getArgOperand(i)) ? std::max<unsigned>(cast<ConstantInt>(c->getArgOperand(i))->getZExtValue(), 2) - 1 : 0; };
 	if (function == "allocate") {
+		const unsigned levels = levelsAt(0);
+		if (tags.levels && !levels)
+			return nullptr;
 		IRBuilder<> entry(&*c->getFunction()->getEntryBlock().begin());
-		Value *made = entry.CreateAlloca(ArrayType::get(i32, sizeof(RtQuery) / 4), 5);
+		AllocaInst *made = entry.CreateAlloca(ArrayType::get(i32, (sizeof(RtQuery) + levels * sizeof(RtLevel)) / 4), 5);
+		if (levels)
+			made->setAlignment(Align(8));
 		b.CreateStore(b.getInt32(1), b.CreateConstInBoundsGEP1_32(i32, made, offsetof(RtQuery, done) / 4));   // (next before a reset: none)
 		return entry.CreateAddrSpaceCast(made, c->getType());
 	}
@@ -1874,20 +1909,27 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 		return v;
 	};
 	if (function == "reset") {
-		SmallVector<Value *, 12> args = rayArguments(b, c, 1, instances);
+		SmallVector<Value *, 12> args = rayArguments(b, c, 1, tags);
 		if (args.empty())
 			return nullptr;
 		args.insert(args.begin(), q);
 		return callRtlib(b, "rdna4_rq_reset", none, args);
 	}
+	if (function == "next" && tags.levels)
+		return b.CreateTrunc(callRtlib(b, "rdna4_rq_next_levels", i32, {q, b.getInt32(std::max(levelsAt(1), 1u))}), b.getInt1Ty());
+	const char *const commit = tags.levels ? "rdna4_rq_commit_levels" : "rdna4_rq_commit";
 	if (function == "next")
 		return b.CreateTrunc(callRtlib(b, "rdna4_rq_next", i32, {q}), b.getInt1Ty());
 	if (function == "commit_triangle_intersection" || function == "commit_curve_intersection")
-		return callRtlib(b, "rdna4_rq_commit", none, {q, ConstantFP::get(f32, 0)});
+		return callRtlib(b, commit, none, {q, ConstantFP::get(f32, 0)});
 	if (function == "commit_bounding_box_intersection")
-		return callRtlib(b, "rdna4_rq_commit", none, {q, c->getArgOperand(1)});
+		return callRtlib(b, commit, none, {q, c->getArgOperand(1)});
 	if (function == "abort")
 		return b.CreateStore(b.getInt32(1), b.CreateConstInBoundsGEP1_32(i32, q, offsetof(RtQuery, done) / 4));
+	if (function == "get_time")   // (lowerIntersectionTables' own, and the next three)
+		return field(offsetof(RtQuery, time), f32);
+	if (function == "get_keyframes" || function == "get_motion_start" || function == "get_motion_end")
+		return b.CreateBitCast(callRtlib(b, "rdna4_rq_motion", i32, {q, b.getInt32(function == "get_keyframes" ? 0 : function == "get_motion_start" ? 1 : 2)}), c->getType());
 	if (function == "get_ray_min_distance")
 		return field(offsetof(RtQuery, nearest), f32);
 	if (function == "get_world_space_ray_origin")
@@ -1914,10 +1956,16 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 		{"intersection_type", offsetof(RtHit, type)}, {"distance", offsetof(RtHit, distance)}, {"triangle_distance", offsetof(RtHit, distance)}, {"curve_distance", offsetof(RtHit, distance)}, {"curve_parameter", offsetof(RtHit, u)},
 		{"primitive_id", offsetof(RtHit, primitive)}, {"geometry_id", offsetof(RtHit, geometry)}, {"instance_id", offsetof(RtHit, instance)},
 		{"user_instance_id", offsetof(RtHit, user)}};
+	if (tags.levels && what == "instance_count")
+		return b.CreateTrunc(field(hit + offsetof(RtHit, instance), i32), c->getType());
+	if (tags.levels && what == "instances")   // (lowerIntersectionTables' own: all of them, to two arrays)
+		return callRtlib(b, "rdna4_rq_instances", none, {q, b.getInt32(committed), c->getArgOperand(1), c->getArgOperand(2)});
+	if (tags.levels && (what == "instance_id" || what == "user_instance_id"))
+		return callRtlib(b, what[0] == 'i' ? "rdna4_rq_instance" : "rdna4_rq_user", i32, {q, b.getInt32(committed), c->getArgOperand(1)});
 	if (auto at = words.find(what.str()); at != words.end() && (c->getType() == i32 || c->getType() == f32))
 		return field(hit + at->second, c->getType());
 	if (what == "geometry_function" || what == "instance_function")   // (lowerIntersectionTables' own two, and the next)
-		return callRtlib(b, "rdna4_rq_function", i32, {q, b.getInt32(what[0] == 'i')});
+		return callRtlib(b, tags.levels ? "rdna4_rq_function_levels" : "rdna4_rq_function", i32, {q, b.getInt32(what[0] == 'i')});
 	if (what == "opaque")
 		return b.CreateICmpNE(field(hit + offsetof(RtHit, opaque), i32), b.getInt32(0));
 	if (what == "triangle_front_facing")
@@ -1931,11 +1979,12 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	if (what == "primitive_data")
 		return b.CreateIntToPtr(field(hit + offsetof(RtHit, data), b.getInt64Ty()), c->getType());
 	if (what == "ray_origin" || what == "ray_direction")
-		return lanes3(b, callRtlib(b, "rdna4_rq_ray", v16, {q, b.getInt32(committed)}), what == "ray_origin" ? 0 : 4);
+		return lanes3(b, callRtlib(b, tags.levels ? "rdna4_rq_ray_levels" : "rdna4_rq_ray", v16, {q, b.getInt32(committed)}), what == "ray_origin" ? 0 : 4);
 	if (what == "object_to_world_transform" || what == "world_to_object_transform") {
 		Value *as = b.CreateIntToPtr(field(offsetof(RtQuery, as), b.getInt64Ty()), PointerType::get(ctx, 1));
-		Value *mat = callRtlib(b, what[0] == 'o' ? "rdna4_rt_object_to_world" : "rdna4_rt_world_to_object", v16,
-		                       {as, field(hit + offsetof(RtHit, instance), i32)});
+		Value *mat = tags.levels ? callRtlib(b, what[0] == 'o' ? "rdna4_rq_object_to_world" : "rdna4_rq_world_to_object", v16, {q, b.getInt32(committed)})
+		                         : callRtlib(b, what[0] == 'o' ? "rdna4_rt_object_to_world" : "rdna4_rt_world_to_object", v16,
+		                                     {as, field(hit + offsetof(RtHit, instance), i32), field(offsetof(RtQuery, how), i32), field(offsetof(RtQuery, time), f32)});
 		Value *r = PoisonValue::get(c->getType());
 		for (unsigned col = 0; col < 4; col++)
 			r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), col);
@@ -6275,14 +6324,17 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 				return why;
 			continue;
 		}
-		const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
-		           world = name.ends_with(".world_space_data");
-		std::string tags = (instances ? ".instancing" : "") + std::string(triangles ? ".triangle_data" : "") + (curves ? ".curve_data" : "");
-		const unsigned at = instances ? 6 : 5;   // the table; its payload and the payload's size follow
+		const std::string tags = name.drop_front(strlen("intersect")).str();
+		const RayTags tagged = rayTags(tags);
+		const bool instances = tagged.instances, triangles = tagged.triangles, curves = tagged.curves, world = tagged.world, levels = tagged.levels;
+		// the table; its payload and the payload's size follow, then with levels their number and where the hit's instances and their user IDs go
+		const unsigned at = 5 + (instances ? 1 : 0) + (tagged.moves || tagged.instancesMove ? 1 : 0), settings = at + (levels ? 6 : 3);
 		auto *result = dyn_cast<StructType>(c->getType());
-		if (name != "intersect" + tags + (world ? ".world_space_data" : "") || c->arg_size() < at + 13 || !result)
+		if (!tagged.known || c->arg_size() < settings + 10 || !result || (levels && !isa<ConstantInt>(c->getArgOperand(at + 3))))
 			return "the ray query " + c->getCalledFunction()->getName().str() + " is not supported yet";
-		if (auto *t = dyn_cast<CallInst>(c->getArgOperand(at)->stripPointerCasts()); t && t->getCalledFunction() && t->getCalledFunction()->getName() == "air.get_null_intersection_function_table")
+		auto *t = dyn_cast<CallInst>(c->getArgOperand(at)->stripPointerCasts());
+		const bool noTable = t && t->getCalledFunction() && t->getCalledFunction()->getName() == "air.get_null_intersection_function_table";
+		if (noTable && !levels)
 			continue;   // (rayQuery's)
 		Value *q = nullptr;
 		auto call = [&](IRBuilder<> &b, const Twine &function, Type *type, ArrayRef<Value *> more = {}) -> Value * {
@@ -6296,11 +6348,20 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 			return b.CreateCall(m.getOrInsertFunction(("air." + function + "_intersection_query" + tags).str(), FunctionType::get(type, types, false)), args);
 		};
 		SmallVector<Value *, 24> ray(c->arg_begin(), c->arg_begin() + at);
-		ray.append(c->arg_begin() + at + 3, c->arg_end());
-		q = call(b, "allocate", PointerType::get(ctx, 0));
+		ray.append(c->arg_begin() + settings, c->arg_end());
+		if (noTable)   // (every triangle and curve is opaque then, as rdna4_rt_intersect has it)
+			ray[at + 4] = b.getInt32(1);
+		SmallVector<Value *, 1> deepest;
+		if (levels)
+			deepest.push_back(c->getArgOperand(at + 3));
+		q = call(b, "allocate", PointerType::get(ctx, 0), deepest);
 		call(b, "reset", none, ray);
+		AllocaInst *ids = nullptr, *users = nullptr;   // a candidate's, for the functions
+		if (levels)
+			for (AllocaInst **p : {&ids, &users})
+				*p = IRBuilder<>(&*c->getFunction()->getEntryBlock().begin()).CreateAlloca(i32, 5, b.CreateZExt(deepest[0], i32));
 		Value *table = c->getArgOperand(at), *payload = b.CreatePointerBitCastOrAddrSpaceCast(c->getArgOperand(at + 1), PointerType::get(ctx, 5));
-		Value *head = b.CreateAlignedLoad(i64, table, Align(8));
+		Value *head = noTable ? nullptr : b.CreateAlignedLoad(i64, table, Align(8));
 
 		BasicBlock *before = c->getParent(), *after = before->splitBasicBlock(c, "ray.after");
 		Function *f = before->getParent();
@@ -6309,13 +6370,17 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 		before->getTerminator()->eraseFromParent();
 		IRBuilder<>(before).CreateBr(loop);
 		b.SetInsertPoint(loop);
-		b.CreateCondBr(call(b, "next", i1), test, after);
+		b.CreateCondBr(call(b, "next", i1, deepest), test, after);
 		b.SetInsertPoint(test);
 		Value *kind = call(b, "get_candidate_intersection_type", i32), *geometry = call(b, "get_candidate_geometry_function", i32),
 		      *instance = call(b, "get_candidate_instance_function", i32);
-		Value *index = b.CreateZExt(b.CreateAdd(geometry, instance), i64), *has = tableHas(b, head, index, tag);
-		Value *slot = b.CreateGEP(i64, table, b.CreateSelect(has, b.CreateAdd(index, b.getInt64(RDNA4_MTLC_ITABLE_FUNCTIONS / 8)), b.getInt64(0)));
-		SwitchInst *which = b.CreateSwitch(b.CreateSelect(has, b.CreateAlignedLoad(i64, slot, Align(8)), b.getInt64(0)), opaque);
+		Value *number = b.getInt64(0);   // (none)
+		if (!noTable) {
+			Value *index = b.CreateZExt(b.CreateAdd(geometry, instance), i64), *has = tableHas(b, head, index, tag);
+			Value *slot = b.CreateGEP(i64, table, b.CreateSelect(has, b.CreateAdd(index, b.getInt64(RDNA4_MTLC_ITABLE_FUNCTIONS / 8)), b.getInt64(0)));
+			number = b.CreateSelect(has, b.CreateAlignedLoad(i64, slot, Align(8)), b.getInt64(0));
+		}
+		SwitchInst *which = b.CreateSwitch(number, opaque);
 		b.SetInsertPoint(opaque);
 		BasicBlock *take = block("ray.take");
 		b.CreateCondBr(b.CreateICmpNE(kind, b.getInt32(2)), take, loop);
@@ -6339,6 +6404,8 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 			b.CreateCondBr(b.CreateICmpEQ(kind, b.getInt32(takes)), body, loop);
 			b.SetInsertPoint(body);
 			SmallVector<Value *, 16> args(fn->arg_size(), nullptr);
+			if (levels)
+				call(b, "get_candidate_instances", none, {ids, users});
 			Value *nearest = call(b, "get_ray_min_distance", f32), *farthest = call(b, "get_committed_distance", f32);
 			for (const MDOperand &op : cast<MDNode>(md->second->getOperand(2))->operands()) {
 				const auto *a = cast<MDNode>(op);
@@ -6354,13 +6421,19 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 					{"air.distance", {"get_candidate_triangle_distance", 'f'}}, {"air.barycentric_coord", {"get_candidate_triangle_barycentric_coord", '2'}},
 					{"air.curve_parameter", {"get_candidate_curve_parameter", 'f'}},
 					{"air.front_facing", {"is_candidate_triangle_front_facing", 'b'}}, {"air.opaque_primitive", {"is_candidate_opaque", 'b'}},
+					{"air.time", {"get_time", 'f'}}, {"air.motion_start_time", {"get_motion_start", 'f'}}, {"air.motion_end_time", {"get_motion_end", 'f'}},
+					{"air.key_frame_count", {"get_keyframes", 'i'}},
 					{"air.primitive_data", {"get_candidate_primitive_data", 'p'}},
 					{"air.object_to_world_transform", {"get_candidate_object_to_world_transform", 'm'}},
 					{"air.world_to_object_transform", {"get_candidate_world_to_object_transform", 'm'}}};
 				if (i >= args.size())
 					return named + "'s arguments are not as described";
 				Type *type = fn->getArg(i)->getType();
-				if (const auto what = asked.find(is); what != asked.end()) {
+				if (levels && (is == "air.instance_id" || is == "air.user_instance_id")) {   // (all of them, as an array)
+					args[i] = b.CreatePointerBitCastOrAddrSpaceCast(is == "air.instance_id" ? ids : users, type);
+				} else if (is == "air.instance_id_count" || is == "air.user_instance_id_count") {
+					args[i] = call(b, "get_candidate_instance_count", type);
+				} else if (const auto what = asked.find(is); what != asked.end()) {
 					const char t = what->second.second;
 					Value *v = call(b, what->second.first, t == '3' ? v3 : t == '2' ? v2 : t == 'i' ? i32 : t == 'f' ? f32 : t == 'b' ? i1 : t == 'p' ? device : columns);
 					if (t == 'm' && type->isPointerTy()) {   // (byval, as four columns)
@@ -6425,7 +6498,13 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 		put(call(b, "get_committed_primitive_id", i32));
 		put(call(b, "get_committed_geometry_id", i32));
 		put(call(b, "get_committed_primitive_data", result->getElementType(field)));
-		if (instances) {
+		if (levels) {
+			put(call(b, "get_committed_instance_count", result->getElementType(field)));
+			Value *to[2];
+			for (unsigned i = 0; i < 2; i++)
+				to[i] = b.CreatePointerBitCastOrAddrSpaceCast(c->getArgOperand(at + 4 + i), PointerType::get(ctx, 5));
+			call(b, "get_committed_instances", none, to);
+		} else if (instances) {
 			put(call(b, "get_committed_instance_id", i32));
 			put(call(b, "get_committed_user_instance_id", i32));
 		}

@@ -7,7 +7,8 @@
  * libraries.
  *
  * The acceleration structure is the device's own (src/gpubundle/driver/RDNA4MTLDevice.mm -build:), built by the CPU:
- *   +0    u32 magic 'RAS3', u32 node count, u32 primitive count, u32 the word where the geometries' function table offsets start
+ *   +0    u32 magic 'RAS3', u32 node count, u32 primitive count, u32 the word where the geometries' function table offsets start,
+ *         u32 the number of keyframes and what is outside of them (rtquery.h; 0: it does not move), f32 the times of the first and the last
  *   +128  the nodes the card tests rays against, 128 bytes each (RtBoxes there), the root first
  *   then the leaves, each whole 128 bytes: primitives of 48 bytes, a triangle's f32 v0[3], e1[3], e2[3] (e1 = v1 - v0, e2 = v2 - v0) or a
  *   box's or a curve's f32 lo[3], hi[3], 0[3]; u32 primitive id, u32 geometry index, u32 flags and place of its data (rtquery.h)
@@ -16,7 +17,8 @@
  * An instance structure ('RAS2', buildInstances): +0 u32 magic, u32 instance count, u32 the word its tree starts at (0: none, a structure
  * was not built yet), u32 the word of the list of instances the tree's leaves number; then per instance 80 bytes: f32 the
  * world-to-object transform as 3 rows of 4 (x' = m0 x + m1 y + m2 z + m3, ...), u64 the address of its primitive structure with its
- * options in the top bits (rtquery.h), u32 its mask, u32 its user id, u32 its offset into an intersection function table, 12 of nothing.
+ * options in the top bits (rtquery.h), u32 its mask, u32 its user id, u32 its offset into an intersection function table, u32 the word its motion is at (rtquery.h),
+ * 8 of nothing. The structure an instance is of may be such a one again (max_levels: rdna4_rq_next_levels).
  * The ray goes into each instance's space unnormalised, so a hit's distance is the world's. An instance whose mask shares no bit with the ray's is skipped.
  * The tree is of the same nodes, over the instances' boxes in the world.
  */
@@ -57,6 +59,29 @@ INLINE int meets(Ray r, float ix, float iy, float iz, float4 lo, float4 hi, floa
 	const float near = greater(greater(lesser(ax, bx), lesser(ay, by)), greater(lesser(az, bz), tmin));
 	const float far = lesser(lesser(greater(ax, bx), greater(ay, by)), lesser(greater(az, bz), tmax));
 	return near <= far;
+}
+
+// The keyframe a time is in and how far it is to the next one; number 0: nothing moves; there 0: gone at that time
+typedef struct { unsigned number, key; float to; int there; } Keys;
+
+INLINE Keys keysAt(unsigned keys, float start, float end, float time)
+{
+	const unsigned n = keys & kRtKeys;
+	const float at = lesser(greater((time - start) / (end - start), 0), 1) * (float)(n - 1);   // (greater: 0 for a NaN)
+	const unsigned key = n > 1 ? (unsigned)lesser(at, (float)(n - 2)) : 0;
+	return (Keys) { n, key, n > 1 ? at - (float)key : 0, !((keys & kRtVanishBefore && time < start) || (keys & kRtVanishAfter && time > end)) };
+}
+
+INLINE Keys primitiveKeys(guint *as, unsigned how, float time)
+{
+	const Keys still = { 0, 0, 0, 1 };
+	return how & kRtPrimitiveMotion && as[4] ? keysAt(as[4], bits(as[5]), bits(as[6]), time) : still;
+}
+
+INLINE float4 between(gfloat4 *a, gfloat4 *b, float to)
+{
+	const float4 v = *a, w = *b;
+	return v + (w - v) * to;
 }
 
 typedef struct { float d, u, v, det; } Tri;
@@ -117,30 +142,46 @@ INLINE int sideCulled(unsigned how, unsigned options, int front)
 	return cull && !(options & kRtNoCulling) && cull == (front ? 1 : 2);
 }
 
-INLINE unsigned long dataOf(guint *as, unsigned flags)
+INLINE unsigned long dataOf(guint *as, unsigned flags, Keys k)
 {
 	const unsigned long at = flags >> kRtDataShift ? (unsigned long)as + 16ul * (flags >> kRtDataShift) : 0;
-	if (!(flags & kRtCurve))
-		return at;
-	return ((guint *)at)[16] & kRtCurveHasData ? at + kRtCurveBytes : 0;
+	const unsigned keys = k.number ? k.number : 1;
+	if (flags & kRtCurve)
+		return ((guint *)at)[16] & kRtCurveHasData ? at + keys * kRtCurveBytes : 0;
+	return !k.number ? at : ((guint *)at)[9] ? at + keys * kRtKeyBytes : 0;
 }
 
 // The ray's distance to a curve and the parameter there (u), as triangle(); it has no sides
-INLINE Tri curve(Ray r, guint *as, float4 a0, float4 a1, unsigned flags, float tmin, float tmax)
+INLINE Tri curve(Ray r, guint *as, float4 a0, float4 a1, unsigned flags, Keys k, float tmin, float tmax)
 {
 	const Tri none = { 0, 0, 0, 0 };
 	const float4 hi = { a0.w, a1.x, a1.y, 0 };
 	if (!meets(r, 1.0f / r.dx, 1.0f / r.dy, 1.0f / r.dz, a0, hi, tmin, tmax))
 		return none;
-	guint *at = as + 4 * (flags >> kRtDataShift);
+	guint *at = as + 4 * (flags >> kRtDataShift) + k.key * (kRtCurveBytes / 4);
 	gfloat4 *c = (gfloat4 *)at;
+	gfloat4 *next = c + (k.number > 1 ? kRtCurveBytes / 16 : 0);
 	const unsigned what = at[16];
 	RtPoint p[4];
-	for (int i = 0; i < 4; i++)
-		p[i] = (RtPoint) { c[i].x, c[i].y, c[i].z, c[i].w };
+	for (int i = 0; i < 4; i++) {
+		const float4 v = k.number ? between(c + i, next + i, k.to) : c[i];
+		p[i] = (RtPoint) { v.x, v.y, v.z, v.w };
+	}
 	const RtPoint o = { r.ox, r.oy, r.oz, 0 }, d = { r.dx, r.dy, r.dz, 0 };
 	const RtCurveHit h = rtCurve(p, what & kRtCurveFlat, (what & kRtCurveStraight) != 0, what >> kRtCurveStartShift & 3, what >> kRtCurveEndShift & 3, o, d, tmin, tmax);
 	return h.hit ? (Tri) { h.t, h.u, 0, 1 } : none;
+}
+
+// Where a triangle or a box is at the ray's time; its last three words stay
+INLINE void moveTo(guint *as, unsigned flags, Keys k, float4 *a0, float4 *a1, float4 *a2)
+{
+	if (!k.number || flags & kRtCurve)
+		return;
+	gfloat4 *at = (gfloat4 *)as + (flags >> kRtDataShift) + k.key * (kRtKeyBytes / 16);
+	gfloat4 *next = at + (k.number > 1 ? kRtKeyBytes / 16 : 0);
+	*a0 = between(at, next, k.to);
+	*a1 = between(at + 1, next + 1, k.to);
+	a2->x = at[2].x + (next[2].x - at[2].x) * k.to;
 }
 
 typedef unsigned uint4 __attribute__((ext_vector_type(4)));
@@ -228,11 +269,14 @@ INLINE gfloat4 *leafAt(guint *as, unsigned leaf) { return (gfloat4 *)(as + (leaf
 
 // The closest triangle (the first with kRtAny) of a primitive structure, in the lanes rdna4_rt_intersect gives. Boxes are an intersection
 // function's to accept, so they are passed over, and without one every triangle is opaque (as on Apple's GPUs: kRtForcedShift).
-INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned how, unsigned options)
+INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned how, unsigned options, float time)
 {
 	float16 r = { 0 };
 
 	if (!as || as[0] != kRtMagic || !as[1])
+		return r;
+	const Keys keys = primitiveKeys(as, how, time);
+	if (!keys.there)
 		return r;
 	float best = tmax;
 	RtWalk w;
@@ -241,18 +285,19 @@ INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned ho
 		unsigned flags;
 		gfloat4 *tri = leafAt(as, leaf);
 		do {
-			const float4 a0 = tri[0], a1 = tri[1], a2 = tri[2];
+			float4 a0 = tri[0], a1 = tri[1], a2 = tri[2];
 			tri += 3;
 			flags = word(a2.w);
 			if (flags & kRtBox || culled(how, options, flags))
 				continue;
+			moveTo(as, flags, keys, &a0, &a1, &a2);
 			const int ofCurve = (flags & kRtCurve) != 0;
-			const Tri t = ofCurve ? curve(ray, as, a0, a1, flags, tmin, best) : triangle(ray, a0, a1, a2, tmin, best);
+			const Tri t = ofCurve ? curve(ray, as, a0, a1, flags, keys, tmin, best) : triangle(ray, a0, a1, a2, tmin, best);
 			const int front = !ofCurve && isFront(how, options, t.det);
 			if (t.det == 0 || (!ofCurve && sideCulled(how, options, front)))
 				continue;
 			best = t.d;
-			const unsigned long data = dataOf(as, flags);
+			const unsigned long data = dataOf(as, flags, keys);
 			r = (float16) { bits(ofCurve ? 3 : 1), t.d, a2.y, a2.z, t.u, t.v, bits(front), 0, 0, bits((unsigned)data), bits((unsigned)(data >> 32)) };
 			if (how & kRtAny)
 				return r;
@@ -261,18 +306,73 @@ INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned ho
 	return r;
 }
 
-INLINE Ray intoInstance(guint *rec, Ray r)
+typedef struct { float m[12]; } Matrix;   // 3 rows of 4
+
+// The one back
+INLINE Matrix inverse(Matrix from)
 {
-	gfloat *m = (gfloat *)rec;
+	const float *m = from.m;
+	const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+	const float inv = det != 0 ? 1.0f / det : 0;
+	Matrix a;
+	for (int r = 0; r < 3; r++) {
+		for (int k = 0; k < 3; k++) {   // the adjugate's (r, k): the cofactor of (k, r)
+			const int r1 = (k + 1) % 3, r2 = (k + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+			a.m[4 * r + k] = (m[4 * r1 + c1] * m[4 * r2 + c2] - m[4 * r1 + c2] * m[4 * r2 + c1]) * inv;
+		}
+		a.m[4 * r + 3] = -(a.m[4 * r] * m[3] + a.m[4 * r + 1] * m[7] + a.m[4 * r + 2] * m[11]);
+	}
+	return a;
+}
+
+// Where an instance's motion is (rtquery.h), or 0
+INLINE guint *motionOf(guint *as, guint *rec, unsigned how) { return how & kRtInstanceMotion && rec[17] ? as + rec[17] : 0; }
+
+// An instance's world-to-object transform, at the ray's time
+INLINE Matrix intoObject(guint *as, guint *rec, unsigned how, float time)
+{
+	guint *motion = motionOf(as, rec, how);
+	Matrix m;
+	if (!motion) {
+		for (int i = 0; i < 12; i++)
+			m.m[i] = ((gfloat *)rec)[i];
+		return m;
+	}
+	const Keys k = keysAt(motion[1], bits(motion[2]), bits(motion[3]), time);
+	const int components = (motion[1] & kRtComponents) != 0, words = components ? 16 : 12;
+	gfloat *a = (gfloat *)(as + motion[0]) + k.key * words;
+	gfloat *b = a + (k.number > 1 ? words : 0);
+	if (!components) {
+		for (int i = 0; i < 12; i++)
+			m.m[i] = a[i] + (b[i] - a[i]) * k.to;
+		return inverse(m);
+	}
+	const float dot = a[9] * b[9] + a[10] * b[10] + a[11] * b[11] + a[12] * b[12];   // (a rotation goes the shorter way)
+	float v[16];
+	for (int i = 0; i < 16; i++) {
+		const float to = i >= 9 && i < 13 && dot < 0 ? -b[i] : b[i];
+		v[i] = a[i] + (to - a[i]) * k.to;
+	}
+	rtFromComponents(v, m.m);
+	return inverse(m);
+}
+
+INLINE Ray moved(Matrix by, Ray r)
+{
+	const float *m = by.m;
 	return (Ray) { m[0] * r.ox + m[1] * r.oy + m[2] * r.oz + m[3], m[4] * r.ox + m[5] * r.oy + m[6] * r.oz + m[7],
 		       m[8] * r.ox + m[9] * r.oy + m[10] * r.oz + m[11], m[0] * r.dx + m[1] * r.dy + m[2] * r.dz,
 		       m[4] * r.dx + m[5] * r.dy + m[6] * r.dz, m[8] * r.dx + m[9] * r.dy + m[10] * r.dz };
 }
 
+INLINE Ray intoInstance(guint *as, guint *rec, Ray r, unsigned how, float time) { return moved(intoObject(as, rec, how, time), r); }
+
+INLINE int isInstances(guint *as) { return as && as[0] == 0x32534152u; }   // 'RAS2'
+INLINE guint *recordAt(guint *as, unsigned i) { return as + 4 + kRtInstanceWords * i; }
 INLINE unsigned long recordOf(guint *rec) { return ((unsigned long)rec[13] << 32) | rec[12]; }   // address and options
 
-// The next instance the ray may meet nearer than `best`, or kRtNone: by the tree over them, else each in turn (*next)
-INLINE unsigned nextInstance(guint *as, Ray ray, float far, float best, unsigned mask, unsigned *next, RtWalk *w)
+// The next instance the ray may meet nearer than `best`, or kRtNone: by the tree over them, else each in turn (*next). deep: those of instances too
+INLINE unsigned nextInstance(guint *as, Ray ray, float far, float best, unsigned mask, unsigned how, float time, int deep, unsigned *next, RtWalk *w)
 {
 	const unsigned count = as[1], tree = as[2], list = as[3];
 	for (;;) {
@@ -285,32 +385,35 @@ INLINE unsigned nextInstance(guint *as, Ray ray, float far, float best, unsigned
 		} else if ((*next)++ >= count) {
 			return kRtNone;
 		}
-		guint *rec = as + 4 + kRtInstanceWords * i;
+		guint *rec = recordAt(as, i);
 		guint *blas = (guint *)(recordOf(rec) << 4 >> 4);
-		if (rec[14] & mask && blas && blas[0] == kRtMagic && blas[1])
+		if (!(rec[14] & mask) || !blas || !(blas[0] == kRtMagic || (deep && isInstances(blas))) || !blas[1])
+			continue;
+		guint *motion = motionOf(as, rec, how);
+		if (!motion || keysAt(motion[1], bits(motion[2]), bits(motion[3]), time).there)
 			return i;
 	}
 }
 
 // An intersector's answer, as lanes (ints as their bits): intersection type (0 none, 1 triangle, 3 curve), distance, primitive id, geometry index,
 // barycentrics u, v (vertex 1's and 2's weights; a curve's parameter as u), front facing, instance index, user instance id, primitive data's address (two lanes).
-float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, float dz, float tmin, float tmax, guint *as, unsigned how, unsigned mask)
+float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, float dz, float tmin, float tmax, guint *as, unsigned how, unsigned mask, float time)
 {
 	const Ray ray = { ox, oy, oz, dx, dy, dz };
 	if (!isRay(ray, tmin, tmax))
 		return (float16) { 0 };
 	how = (how & ~(3u << kRtForcedShift)) | 1u << kRtForcedShift;
-	if (!as || as[0] != 0x32534152u)   // 'RAS2'
-		return primitive(ray, tmin, tmax, as, how, 0);
+	if (!isInstances(as))
+		return primitive(ray, tmin, tmax, as, how, 0, time);
 	float16 r = { 0 };
 	float best = tmax;
 	unsigned next = 0;
 	RtWalk w;
 	startWalk(&w);
-	for (unsigned i; (i = nextInstance(as, ray, tmax, best, mask, &next, &w)) != kRtNone;) {
-		guint *rec = as + 4 + kRtInstanceWords * i;
+	for (unsigned i; (i = nextInstance(as, ray, tmax, best, mask, how, time, 0, &next, &w)) != kRtNone;) {
+		guint *rec = recordAt(as, i);
 		const unsigned long at = recordOf(rec);
-		const float16 h = primitive(intoInstance(rec, ray), tmin, best, (guint *)(at << 4 >> 4), how, (unsigned)(at >> kRtOptionsShift));
+		const float16 h = primitive(intoInstance(as, rec, ray, how, time), tmin, best, (guint *)(at << 4 >> 4), how, (unsigned)(at >> kRtOptionsShift), time);
 		if (word(h[0]) == 0)
 			continue;
 		r = h;
@@ -324,12 +427,12 @@ float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, flo
 }
 
 // An instance structure's number of instances, and instance i's own structure (null past the last)
-unsigned rdna4_rt_instances(guint *as) { return as && as[0] == 0x32534152u ? as[1] : 0; }
-guint *rdna4_rt_instance(guint *as, unsigned i) { return i < rdna4_rt_instances(as) ? (guint *)(recordOf(as + 4 + kRtInstanceWords * i) << 4 >> 4) : 0; }
+unsigned rdna4_rt_instances(guint *as) { return isInstances(as) ? as[1] : 0; }
+guint *rdna4_rt_instance(guint *as, unsigned i) { return i < rdna4_rt_instances(as) ? (guint *)(recordOf(recordAt(as, i)) << 4 >> 4) : 0; }
 
 // ---- intersection_query: the same walk, stopped at each primitive the shader has to decide on (a triangle that is not opaque, a box)
 
-void rdna4_rq_reset(Query *q, float ox, float oy, float oz, float dx, float dy, float dz, float tmin, float tmax, guint *as, unsigned how, unsigned mask)
+void rdna4_rq_reset(Query *q, float ox, float oy, float oz, float dx, float dy, float dz, float tmin, float tmax, guint *as, unsigned how, unsigned mask, float time)
 {
 	q->candidate.type = q->candidate.primitive = q->candidate.geometry = q->candidate.front = q->candidate.opaque = 0;
 	q->candidate.instance = q->candidate.user = 0;
@@ -346,6 +449,8 @@ void rdna4_rq_reset(Query *q, float ox, float oy, float oz, float dx, float dy, 
 	q->blas = 0;
 	q->next = q->options = q->at = 0;
 	q->farthest = tmax;
+	q->time = time;
+	q->level = kRtNone;
 	startWalk(&q->walk);
 	startWalk(&q->instances);
 	q->done = !isRay((Ray) { ox, oy, oz, dx, dy, dz }, tmin, tmax);
@@ -363,14 +468,14 @@ INLINE int enter(Query *q)
 	if (as && as[0] == kRtMagic) {
 		blas = i || !as[1] ? 0 : (unsigned long)as;
 		i = 1;
-	} else if (as && as[0] == 0x32534152u) {
-		const unsigned n = nextInstance(as, world, q->farthest, q->committed.distance, q->mask, &i, &q->instances);
+	} else if (isInstances(as)) {
+		const unsigned n = nextInstance(as, world, q->farthest, q->committed.distance, q->mask, q->how, q->time, 0, &i, &q->instances);
 		if (n != kRtNone) {
-			guint *rec = as + 4 + kRtInstanceWords * n;
+			guint *rec = recordAt(as, n);
 			const unsigned long at = recordOf(rec);
 			blas = at << 4 >> 4;
 			options = (unsigned)(at >> kRtOptionsShift);
-			r = intoInstance(rec, world);
+			r = intoInstance(as, rec, world, q->how, q->time);
 			q->candidate.instance = n;
 			q->candidate.user = rec[15];
 		}
@@ -385,17 +490,87 @@ INLINE int enter(Query *q)
 	return blas != 0;
 }
 
-int rdna4_rq_next(Query *q)
+typedef __attribute__((address_space(5))) RtLevel Level;
+INLINE Level *levelsOf(Query *q) { return (Level *)(q + 1); }
+
+INLINE void startLevel(Level *l, guint *as, unsigned options, Ray r)
+{
+	l->as = (unsigned long)as;
+	l->next = 0;
+	l->options = options;
+	l->ray[0] = r.ox, l->ray[1] = r.oy, l->ray[2] = r.oz, l->ray[3] = r.dx, l->ray[4] = r.dy, l->ray[5] = r.dz;
+	RtWalk w;
+	startWalk(&w);
+	l->walk = w;
+}
+
+// enter() where instances may be of instances again, `levels` of them at most: down into each the ray may meet, and up again after its last
+INLINE int enterLevels(Query *q, unsigned levels)
+{
+	guint *root = (guint *)(unsigned long)q->as;
+	const Ray world = { q->origin[0], q->origin[1], q->origin[2], q->direction[0], q->direction[1], q->direction[2] };
+	if (!isInstances(root))
+		return enter(q);
+	if (q->level == kRtNone) {
+		q->level = 0;
+		startLevel(levelsOf(q), root, 0, world);
+	}
+	for (;;) {
+		Level *l = levelsOf(q) + q->level;
+		guint *as = (guint *)(unsigned long)l->as;
+		const Ray ray = { l->ray[0], l->ray[1], l->ray[2], l->ray[3], l->ray[4], l->ray[5] };
+		unsigned next = l->next;
+		RtWalk w = l->walk;
+		const unsigned n = nextInstance(as, ray, q->farthest, q->committed.distance, q->mask, q->how, q->time, 1, &next, &w);
+		l->next = next;
+		l->walk = w;
+		if (n == kRtNone) {
+			if (!q->level)
+				return 0;
+			q->level--;
+			continue;
+		}
+		guint *rec = recordAt(as, n);
+		const unsigned long at = recordOf(rec);
+		guint *of = (guint *)(at << 4 >> 4);
+		const unsigned options = l->options | (unsigned)(at >> kRtOptionsShift);
+		const Ray r = intoInstance(as, rec, ray, q->how, q->time);
+		l->instance = n;
+		if (isInstances(of)) {
+			if (q->level + 1 < levels)
+				startLevel(levelsOf(q) + ++q->level, of, options, r);
+			continue;
+		}
+		q->candidate.instance = q->level + 1;
+		q->blas = (unsigned long)of;
+		q->options = options;
+		q->o[0] = r.ox, q->o[1] = r.oy, q->o[2] = r.oz;
+		q->d[0] = r.dx, q->d[1] = r.dy, q->d[2] = r.dz;
+		q->at = 0;
+		startWalk(&q->walk);
+		return 1;
+	}
+}
+
+INLINE void keepLevels(Query *q)
+{
+	for (unsigned i = 0; i < q->candidate.instance; i++)
+		levelsOf(q)[i].committed = levelsOf(q)[i].instance;
+}
+
+// levels: 0 but for instances of instances
+INLINE int next(Query *q, unsigned levels)
 {
 	while (!q->done) {
-		if (!q->blas && !enter(q))
+		if (!q->blas && !(levels ? enterLevels(q, levels) : enter(q)))
 			break;
 		guint *as = (guint *)(unsigned long)q->blas;
 		const unsigned how = q->how, options = q->options;
 		const Ray ray = { q->o[0], q->o[1], q->o[2], q->d[0], q->d[1], q->d[2] };
 		const float ix = 1.0f / ray.dx, iy = 1.0f / ray.dy, iz = 1.0f / ray.dz, tmin = q->nearest;
+		const Keys keys = primitiveKeys(as, how, q->time);
 
-		for (;;) {
+		while (keys.there) {
 			if (!q->at) {
 				const unsigned leaf = nextLeaf(as, ray, q->farthest, q->committed.distance, &q->walk);
 				if (leaf == kRtNone)
@@ -403,11 +578,12 @@ int rdna4_rq_next(Query *q)
 				q->at = (leaf >> 3) * 4;
 			}
 			gfloat4 *tri = (gfloat4 *)as + q->at;
-			const float4 a0 = tri[0], a1 = tri[1], a2 = tri[2];
+			float4 a0 = tri[0], a1 = tri[1], a2 = tri[2];
 			const unsigned flags = word(a2.w);
 			q->at = flags & kRtLast ? 0 : q->at + 3;
 			if (culled(how, options, flags))
 				continue;
+			moveTo(as, flags, keys, &a0, &a1, &a2);
 			Tri t = { 0, 0, 0, 0 };
 			int front = 0;
 			if (flags & kRtBox) {
@@ -415,7 +591,7 @@ int rdna4_rq_next(Query *q)
 				if (!meets(ray, ix, iy, iz, a0, hi, tmin, q->committed.distance))
 					continue;
 			} else if (flags & kRtCurve) {
-				t = curve(ray, as, a0, a1, flags, tmin, q->committed.distance);
+				t = curve(ray, as, a0, a1, flags, keys, tmin, q->committed.distance);
 				if (t.det == 0)
 					continue;
 			} else {
@@ -431,10 +607,12 @@ int rdna4_rq_next(Query *q)
 			q->candidate.u = t.u, q->candidate.v = t.v;
 			q->candidate.front = front;
 			q->candidate.opaque = isOpaque(how, options, flags);
-			q->candidate.data = dataOf(as, flags);
+			q->candidate.data = dataOf(as, flags, keys);
 			if (flags & kRtBox || !q->candidate.opaque)
 				return 1;
 			q->committed = q->candidate;
+			if (levels)
+				keepLevels(q);
 			if (how & kRtAny) {
 				q->done = 1;
 				return 0;
@@ -446,6 +624,9 @@ int rdna4_rq_next(Query *q)
 	return 0;
 }
 
+int rdna4_rq_next(Query *q) { return next(q, 0); }
+int rdna4_rq_next_levels(Query *q, unsigned levels) { return next(q, levels); }
+
 // The candidate is the nearest hit from here on, a box's at the distance the shader worked out
 void rdna4_rq_commit(Query *q, float distance)
 {
@@ -456,13 +637,64 @@ void rdna4_rq_commit(Query *q, float distance)
 		q->done = 1;
 }
 
+void rdna4_rq_commit_levels(Query *q, float distance)
+{
+	rdna4_rq_commit(q, distance);
+	keepLevels(q);
+}
+
 // Where in an intersection function table the candidate's function is: its geometry's part, or its instance's
 unsigned rdna4_rq_function(Query *q, int ofInstance)
 {
 	guint *as = (guint *)(unsigned long)(ofInstance ? q->as : q->blas);
 	if (ofInstance)
-		return as && as[0] == 0x32534152u ? as[4 + kRtInstanceWords * q->candidate.instance + 16] : 0;
+		return isInstances(as) ? recordAt(as, q->candidate.instance)[16] : 0;
 	return as[as[3] + q->candidate.geometry];
+}
+
+unsigned rdna4_rq_function_levels(Query *q, int ofInstance)   // (the innermost instance's, as Apple's GPUs)
+{
+	if (!ofInstance)
+		return rdna4_rq_function(q, 0);
+	Level *l = levelsOf(q) + q->candidate.instance - 1;
+	return q->candidate.instance ? recordAt((guint *)(unsigned long)l->as, l->instance)[16] : 0;
+}
+
+// A hit's instances, the outermost first: which each is of its structure, and their user IDs
+void rdna4_rq_instances(Query *q, int committed, __attribute__((address_space(5))) unsigned *ids, __attribute__((address_space(5))) unsigned *users)
+{
+	guint *as = (guint *)(unsigned long)q->as;
+	const unsigned count = committed ? q->committed.instance : q->candidate.instance;
+	for (unsigned i = 0; i < count; i++) {
+		guint *rec = recordAt(as, ids[i] = committed ? levelsOf(q)[i].committed : levelsOf(q)[i].instance);
+		users[i] = rec[15];
+		as = (guint *)(recordOf(rec) << 4 >> 4);
+	}
+}
+
+unsigned rdna4_rq_instance(Query *q, int committed, unsigned level) { return committed ? levelsOf(q)[level].committed : levelsOf(q)[level].instance; }
+unsigned rdna4_rq_user(Query *q, int committed, unsigned level)
+{
+	guint *as = (guint *)(unsigned long)q->as;
+	for (unsigned i = 0;; i++) {
+		guint *rec = recordAt(as, rdna4_rq_instance(q, committed, i));
+		if (i >= level)
+			return rec[15];
+		as = (guint *)(recordOf(rec) << 4 >> 4);
+	}
+}
+
+// Something of the world in the space of a hit's innermost instance
+INLINE Ray throughLevels(Query *q, int committed, Ray r)
+{
+	guint *as = (guint *)(unsigned long)q->as;
+	const unsigned count = committed ? q->committed.instance : q->candidate.instance;
+	for (unsigned i = 0; i < count; i++) {
+		guint *rec = recordAt(as, rdna4_rq_instance(q, committed, i));
+		r = intoInstance(as, rec, r, q->how, q->time);
+		as = (guint *)(recordOf(rec) << 4 >> 4);
+	}
+	return r;
 }
 
 // The ray in the space of a hit's instance: its origin in lanes 0-2, its direction in 4-6
@@ -471,48 +703,53 @@ float16 rdna4_rq_ray(Query *q, int committed)
 	guint *as = (guint *)(unsigned long)q->as;
 	Ray r = { q->origin[0], q->origin[1], q->origin[2], q->direction[0], q->direction[1], q->direction[2] };
 	const unsigned i = committed ? q->committed.instance : q->candidate.instance;
-	if (as && as[0] == 0x32534152u && i < as[1])
-		r = intoInstance(as + 4 + kRtInstanceWords * i, r);
+	if (isInstances(as) && i < as[1])
+		r = intoInstance(as, recordAt(as, i), r, q->how, q->time);
 	return (float16) { r.ox, r.oy, r.oz, 0, r.dx, r.dy, r.dz };
 }
 
-// Instance i's world-to-object transform as Metal's float4x3 (four columns of three, the translation last) in lanes 0-11; identity when
-// the structure is not an instance one (world_space_data's fields, air2amdgpu.cpp rayQuery).
-INLINE float16 worldToObject(guint *as, unsigned i)
+float16 rdna4_rq_ray_levels(Query *q, int committed)
 {
-	float16 r = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
-	if (!as || as[0] != 0x32534152u || i >= as[1])
-		return r;
-	gfloat *m = (gfloat *)(as + 4 + kRtInstanceWords * i);
+	const Ray r = throughLevels(q, committed, (Ray) { q->origin[0], q->origin[1], q->origin[2], q->direction[0], q->direction[1], q->direction[2] });
+	return (float16) { r.ox, r.oy, r.oz, 0, r.dx, r.dy, r.dz };
+}
+
+// When the structure the candidate is in moves: its keyframes' number, or the bits of the time of the first or the last (0 where it stands still)
+unsigned rdna4_rq_motion(Query *q, unsigned what)
+{
+	const unsigned v = ((guint *)(unsigned long)q->blas)[4 + what];
+	return what ? v : v & kRtKeys;
+}
+
+// A transform as Metal's float4x3 (four columns of three, the translation last) in lanes 0-11 (world_space_data's fields, air2amdgpu.cpp rayQuery)
+INLINE float16 columns(Matrix m)
+{
+	float16 r = { 0 };
 	for (int c = 0; c < 4; c++)
 		for (int k = 0; k < 3; k++)
-			r[3 * c + k] = m[4 * k + c];
+			r[3 * c + k] = m.m[4 * k + c];
 	return r;
 }
 
-float16 rdna4_rt_world_to_object(guint *as, unsigned i) { return worldToObject(as, i); }
-
-// Its object-to-world transform, the inverse: A = B^-1 and t = -A s for the record's B and s.
-float16 rdna4_rt_object_to_world(guint *as, unsigned i)
+// Instance i's world-to-object transform, and the one back; identity when the structure is not an instance one
+INLINE Matrix worldToObject(guint *as, unsigned i, unsigned how, float time)
 {
-	const float16 w = worldToObject(as, i);   // columns: w[3c + k] = B[k][c]
-	float b[3][3], a[3][3];
-	for (int k = 0; k < 3; k++)
-		for (int c = 0; c < 3; c++)
-			b[k][c] = w[3 * c + k];
-	const float det = b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1]) - b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0]) +
-	                  b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0]);
-	const float inv = det != 0 ? 1.0f / det : 0;
-	for (int r = 0; r < 3; r++)
-		for (int k = 0; k < 3; k++) {   // the adjugate's (r, k): the cofactor of (k, r)
-			const int r1 = (k + 1) % 3, r2 = (k + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
-			a[r][k] = (b[r1][c1] * b[r2][c2] - b[r1][c2] * b[r2][c1]) * inv;
-		}
-	float16 o = { 0 };
-	for (int c = 0; c < 3; c++)
-		for (int k = 0; k < 3; k++)
-			o[3 * c + k] = a[k][c];
-	for (int k = 0; k < 3; k++)
-		o[9 + k] = -(a[k][0] * w[9] + a[k][1] * w[10] + a[k][2] * w[11]);
-	return o;
+	const Matrix one = { { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 } };
+	return isInstances(as) && i < as[1] ? intoObject(as, recordAt(as, i), how, time) : one;
 }
+float16 rdna4_rt_world_to_object(guint *as, unsigned i, unsigned how, float time) { return columns(worldToObject(as, i, how, time)); }
+float16 rdna4_rt_object_to_world(guint *as, unsigned i, unsigned how, float time) { return columns(inverse(worldToObject(as, i, how, time))); }
+
+// The same of a hit in instances of instances: where each axis and the origin go
+INLINE Matrix worldToInnermost(Query *q, int committed)
+{
+	Matrix m;
+	for (int c = 0; c < 3; c++) {
+		const Ray r = throughLevels(q, committed, (Ray) { 0, 0, 0, c == 0 ? 1.0f : 0, c == 1 ? 1.0f : 0, c == 2 ? 1.0f : 0 });
+		m.m[c] = r.dx, m.m[4 + c] = r.dy, m.m[8 + c] = r.dz;
+		m.m[3] = r.ox, m.m[7] = r.oy, m.m[11] = r.oz;
+	}
+	return m;
+}
+float16 rdna4_rq_world_to_object(Query *q, int committed) { return columns(worldToInnermost(q, committed)); }
+float16 rdna4_rq_object_to_world(Query *q, int committed) { return columns(inverse(worldToInnermost(q, committed))); }

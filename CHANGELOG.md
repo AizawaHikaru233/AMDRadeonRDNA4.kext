@@ -29,6 +29,15 @@ otherwise). The newest version is on top. How versions and branches work is in `
     made by the device instead of over a buffer.
   - On the RX 9070 XT, macOS Tahoe 26.6.2, and an M5: `shader-library-probe` 0 of 30 wrong, `tessellation-probe` 0 of 132. What still
     differs between the two GPUs are races, ties and results Metal leaves undefined.
+- **Ray tracing: motion blur and instances of instances.** `supportsPrimitiveMotionBlur` is YES now: triangles, boxes and curves that move
+  over any number of keyframes, instances that move by matrices or by components (scale, shear, turn, place), borders that clamp or vanish,
+  `extended_limits`, and `max_levels` for intersectors and queries, with the instances' IDs as arrays in results and intersection
+  functions. A ray that does none of this costs what it did.
+  `test/ray-motion-probe.mm` works out 20,000 rays a scene on the CPU: 19 scenes and 4 function tables, 0 wrong on the RX 9070 XT, macOS
+  Tahoe 26.6.2, and on an M5; the older ray probes 0 wrong.
+- **Draws whose shaders need more scratch memory.** A vertex or fragment shader may use 4 KB of it a lane instead of 520 bytes (a large
+  local array, a ray through several levels); before, such a draw was left out. The larger ring, 134 MB of VRAM, is made by the first
+  program that needs it, for itself. `test/draw-scratch-probe.m`: 0 of 6 wrong.
 
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any
