@@ -519,7 +519,7 @@ int32_t Translator::getModeTiming(VDTimingInfoRec &r) const {
 	// of the default mode instead ("Using a scaled resolution..."), so the
 	// driver would never see the switch.
 	r.csTimingFlags = kDisplayModeValidFlag | kDisplayModeSafeFlag;
-	if (m->id == bootModeId && !isHdrId(r.csTimingMode))
+	if (m->id == (nativeModeId ? nativeModeId : bootModeId) && !isHdrId(r.csTimingMode))
 		r.csTimingFlags |= kDisplayModeDefaultFlag;
 	return kSuccess;
 }
@@ -657,6 +657,13 @@ int32_t Translator::getDDCBlock(VDDDCBlockRec &r) const {
 	const uint8_t *src = edid + (r.ddcBlockNumber - 1) * 128;
 	for (size_t i = 0; i < 128; i++)
 		r.ddcBlockData[i] = src[i];
+	// The first descriptor is the preferred timing: it trades places with the second (nativeModeId). The checksum stays right.
+	if (nativeModeId && r.ddcBlockNumber == 1) {
+		for (size_t i = 54; i < 72; i++) {
+			r.ddcBlockData[i] = src[i + 18];
+			r.ddcBlockData[i + 18] = src[i];
+		}
+	}
 	if (r.ddcBlockNumber == 1 && r.ddcBlockData[126] > blocks - 1) {
 		// More extensions than were read: announce only the cached ones
 		// so the reader does not ask for blocks we cannot serve.

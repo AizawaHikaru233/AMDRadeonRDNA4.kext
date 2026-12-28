@@ -310,6 +310,10 @@ public:
 	// rdna4-vrr=1 (docs/freesync-plan.md): answer cscGetTimingRanges, with variable refresh between the EDID's rates, and
 	// take the timings macOS installs from the EDID (programmable slots); CoreDisplay offers variable refresh only on those.
 	bool adaptiveSync { false };
+	// The monitor's native mode when it is wider but shorter than the size its EDID base block prefers (Modes::widerNative), else 0.
+	// macOS takes the larger area of the two for its default, and lists a size wider or taller than the default only as the HiDPI half
+	// (5120x1440 as "2560x720"). So this mode gets the default flag, and the EDID given to macOS has no preferred timing in its base block.
+	uint32_t nativeModeId { 0 };
 	// rdna4-hdr=1 on a sink that takes PQ (docs/hdr-plan.md): the range (served only with adaptiveSync) also offers 10 bits
 	// a component, BT.2020 and HDR10, and every table mode is listed a second time as HDR10 (its ID | kHdrIdBit):
 	// CoreDisplay offers HDR only for a mode with such a twin. Switching to a twin calls Backend::setHdr.

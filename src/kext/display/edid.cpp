@@ -527,6 +527,7 @@ size_t displayIdTimings(const uint8_t block[128], DetailedTiming *out, size_t ma
 				t = DetailedTiming {};
 				t.pixelClockKHz = tag == 0x22 ? clock : clock * 10;
 				t.interlaced = (d[3] >> 4) & 1;
+				t.preferred = d[3] >> 7;
 				t.hActive = static_cast<uint16_t>(u16(4) + 1);
 				t.hBlank = static_cast<uint16_t>(u16(6) + 1);
 				t.hSyncOffset = static_cast<uint16_t>((u16(8) & 0x7fff) + 1);

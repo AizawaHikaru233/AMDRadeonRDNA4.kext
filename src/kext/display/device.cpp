@@ -5072,8 +5072,15 @@ void RDNA4Device::prepareDpSurface(uint64_t extraSlotsBytes, uint64_t displayLim
 	displayReserve = reserved;
 	for (size_t i = 0; i < kept; ++i)
 		Modes::ensure(modeTable, modeCount, Modes::MaxModes, candidates[i].t, candidates[i].source);
+	Edid::DetailedTiming preferred {};
+	const Modes::Mode *native = Edid::preferredTiming(edidAll, edidAllLen, preferred) ? Modes::widerNative(candidates, kept, preferred) : nullptr;
+	const int at = native ? Modes::match(modeTable, modeCount, native->t) : -1;
+	nativeModeId = at >= 0 ? modeTable[at].id : 0;
 	owner->setProperty("Modes,Count", static_cast<uint64_t>(modeCount), 32);
 	FBLOG("modes: %zu larger DisplayPort modes on a separate aperture, pitch %u", kept, dpSurface.rowBytes);
+	if (nativeModeId)
+		FBLOG("modes: macOS is told that %ux%u is the monitor's own size, not the EDID base block's %ux%u",
+		      native->t.hActive, native->t.vActive, preferred.hActive, preferred.vActive);
 }
 
 bool RDNA4Device::surfaceLatched(uint64_t mc, uint32_t pitch, uint32_t width, uint32_t height) {

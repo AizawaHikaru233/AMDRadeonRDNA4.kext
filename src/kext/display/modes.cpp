@@ -242,6 +242,15 @@ size_t build(const uint8_t *edid, size_t len, const Limits &lim, Mode *out, size
 	return n;
 }
 
+const Mode *widerNative(const Mode *modes, size_t n, const Edid::DetailedTiming &preferred) {
+	for (size_t i = 0; i < n; i++) {
+		const Edid::DetailedTiming &t = modes[i].t;
+		if (t.preferred && t.hActive > preferred.hActive && t.vActive < preferred.vActive)
+			return &modes[i];
+	}
+	return nullptr;
+}
+
 int match(const Mode *modes, size_t n, const Edid::DetailedTiming &t) {
 	if (!modes)
 		return -1;

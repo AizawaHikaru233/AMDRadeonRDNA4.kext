@@ -2213,6 +2213,7 @@ void attach(FbEntry &e) {
 		FBLOG("modes: no larger DP surface: pvgpu %u, vrambench %u, coldboot %u, dscboot %u",
 		      pvGpu ? pvGpu : guest, bench, cold, dsc);
 	st->ndrv.init(dev.modeTable, dev.modeCount, dev.defaultModeId, dev.edidAll, dev.edidAllLen, be);
+	st->ndrv.nativeModeId = dev.nativeModeId;
 	st->ndrv.adaptiveSync = vrr;
 	st->ndrv.hdr = hdrWanted(dev.edidAll, dev.edidAllLen);
 	st->ndrv.vrrModes = st->ndrv.hdr;   // its own variable modes (Ndrv::Translator::kVrrIdBit)

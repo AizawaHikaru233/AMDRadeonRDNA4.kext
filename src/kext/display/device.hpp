@@ -166,6 +166,7 @@ public:
 	size_t      modeCount { 0 };
 	uint32_t    currentModeId { 0 };   // Modes::Mode::id of the live mode
 	uint32_t    defaultModeId { 0 };
+	uint32_t    nativeModeId { 0 };    // Ndrv::Translator::nativeModeId (prepareDpSurface)
 	bool        modesetRequested { false };
 	// Physical image size from the EDID. 0 = unknown.
 	uint32_t    imageWidthMm { 0 }, imageHeightMm { 0 };

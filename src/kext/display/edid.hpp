@@ -40,6 +40,7 @@ struct DetailedTiming {
 	bool     hSyncPositive;
 	bool     vSyncPositive;
 	bool     interlaced;
+	bool     preferred;       // marked so in a DisplayID block; not part of the timing
 
 	uint32_t hTotal() const { return static_cast<uint32_t>(hActive) + hBlank; }
 	uint32_t vTotal() const { return static_cast<uint32_t>(vActive) + vBlank; }

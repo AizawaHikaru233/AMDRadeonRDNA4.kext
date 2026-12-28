@@ -1156,6 +1156,21 @@ static int testUltrawide() {
 		if (m[i].t.hActive == 5120 && m[i].t.vActive == 1440 && Pipe2::modeKnown(m[i].t))
 			slow += m[i].t.pixelClockKHz == 472030, fast += m[i].t.pixelClockKHz == 944060;
 	failures += check(table && slow == 1 && fast == 1, "ultrawide: %d of 5120x1440 at 60 Hz, %d at 120 (%zu modes)", slow, fast, n);
+	Edid::DetailedTiming preferred {};
+	const Modes::Mode *native = Edid::preferredTiming(edid, sizeof(edid), preferred) ? Modes::widerNative(m, n, preferred) : nullptr;
+	failures += check(native && native->t.hActive == 5120 && native->t.pixelClockKHz == 472030, "ultrawide: native %ux%u, %u kHz",
+	                  native ? native->t.hActive : 0, native ? native->t.vActive : 0, native ? native->t.pixelClockKHz : 0);
+	Ndrv::Translator tr;
+	tr.init(m, n, 1, edid, sizeof(edid), Ndrv::Backend {});
+	tr.nativeModeId = native ? native->id : 0;
+	Ndrv::VDDDCBlockRec ddc {};
+	ddc.ddcBlockNumber = 1;
+	ddc.ddcBlockType = Ndrv::kDDCBlockTypeEDID;
+	int32_t ret = 0;
+	failures += check(tr.status(Ndrv::cscGetDDCBlock, &ddc, ret) && ret == Ndrv::kSuccess && Edid::blockChecksumOk(ddc.ddcBlockData) &&
+	                  !memcmp(ddc.ddcBlockData + 54, edid + 72, 18) && !memcmp(ddc.ddcBlockData + 72, edid + 54, 18) &&
+	                  !memcmp(ddc.ddcBlockData, edid, 54) && !memcmp(ddc.ddcBlockData + 90, edid + 90, 37),
+	                  "ultrawide: the EDID for macOS has no preferred timing in its base block");
 	const size_t few = Modes::build(edid, sizeof(edid), { 3840, 2160, 1000000 }, m, Modes::MaxModes);
 	for (size_t i = 0; i < few; i++)
 		tooWide += m[i].t.hActive > 3840;
@@ -3884,6 +3899,15 @@ static int testNdrv() {
 	failures += check(tr.status(Ndrv::cscGetModeTiming, &ti, ret) && ret == Ndrv::kSuccess &&
 	                  ti.csTimingFlags == (Ndrv::kDisplayModeValidFlag | Ndrv::kDisplayModeSafeFlag),
 	                  "ndrv: mode %d timing flags 0x%x", otherId, ti.csTimingFlags);
+
+	// ... unless the monitor's native mode is another one: then that is the default, and the boot mode is not.
+	tr.nativeModeId = other->id;
+	failures += check(tr.status(Ndrv::cscGetModeTiming, &ti, ret) && (ti.csTimingFlags & Ndrv::kDisplayModeDefaultFlag),
+	                  "ndrv: native mode timing flags 0x%x", ti.csTimingFlags);
+	ti.csTimingMode = Ndrv::kBootModeId;
+	failures += check(tr.status(Ndrv::cscGetModeTiming, &ti, ret) && !(ti.csTimingFlags & Ndrv::kDisplayModeDefaultFlag),
+	                  "ndrv: boot mode timing flags 0x%x beside a native mode", ti.csTimingFlags);
+	tr.nativeModeId = 0;
 
 	// Detailed timing mirrors the table entry.
 	Ndrv::VDDetailedTimingRec dt {};
