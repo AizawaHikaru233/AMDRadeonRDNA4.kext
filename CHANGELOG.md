@@ -32,6 +32,20 @@ otherwise). The newest version is on top. How versions and branches work is in `
   @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
 - #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
   a GPU hang or a crash.
+- **5120x1440 monitors get their native size at 60 Hz** (issue 193; not yet run on such a monitor). The rule for request timings goes to
+  5120 pixels across, and the surface for modes larger than the console is made for a 3840x2160 console too, as wide as the monitor's
+  widest mode. DisplayPort, the only display at boot. `checkrule.py`: 0 of 66,000 values differ from Linux's in 3,000 random timings,
+  5120-wide ones among them; the host tests have the monitor's EDID.
+  - macOS hid the plain mode and offered only its HiDPI half, "2560x720": it lists nothing plain that is wider or taller than the display's
+    default, and took 3840x2160, which the EDID's base block prefers, for that. The driver now names the monitor's own size as the default.
+    Plain 3840x2160 is then offered only as its HiDPI half on such a monitor.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2, with the monitor's EDID in place of the real one's and the two checks that refuse this off: listed,
+    the default, five switches measured at 60 Hz by the card, two of them at login. Screenshots of the plain mode fail there (the
+    HiDPI one works); the cause is not known.
+- **A mode wider than the console no longer writes past the end of a kernel buffer.** In a verbose boot (`-v`) macOS's text console keeps one
+  byte for each text column and does not make room when a wider mode is set first at login, for example 5120x1440 after a 3840x2160 console.
+  That can go unnoticed; once it was a panic in `initialize_screen`. The text console now never gets wider than it was. On the RX 9070 XT, macOS Tahoe
+  26.6.2: the login that had panicked.
 
 ## 0.6.0 (2026-12-27)
 

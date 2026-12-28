@@ -5010,29 +5010,35 @@ void RDNA4Device::prepareDpSurface(uint64_t extraSlotsBytes, uint64_t displayLim
 	const auto &model = Pipe2::config().timing;   // the generator's backing surface for this table
 	const uint32_t dispclk = clocksExpected ? dispclkTargetKHz() : 0;
 	const uint32_t clock = max(dispclk, bootTiming.pixelClockKHz);
-	if (fbWidth >= model.hActive && fbHeight >= model.vActive)
-		return FBLOG("modes: no larger DP surface: console %ux%u already covers the %ux%u table", fbWidth, fbHeight, model.hActive, model.vActive);
 	if (!clock)
 		return FBLOG("modes: no larger DP surface: no display clock budget at attach");
-	// IOLib's min is a macro: sample the sink once, even when the link is the limiting clock.
-	const uint32_t linkClock = dpSurfaceClockLimit();
-	if (!linkClock)
-		return;   // dpSurfaceClockLimit logged the failed stream or link check.
-	const Modes::Limits limits {model.hActive, model.vActive, min(clock, linkClock)};
+	const Modes::Limits limits {Pipe2::kWideWidth, model.vActive, clock};
 	Modes::Mode candidates[Modes::MaxModes];
 	const size_t count = Modes::build(edidAll, edidAllLen, limits, candidates, Modes::MaxModes);
-	size_t kept = 0;
-	for (size_t i = 0; i < count && modeCount + kept < Modes::MaxModes; ++i)
+	size_t larger = 0, kept = 0;
+	for (size_t i = 0; i < count; ++i)
 		if (largerThanConsole(candidates[i].t) && Pipe2::modeKnown(candidates[i].t))
+			candidates[larger++] = candidates[i];
+	const uint32_t linkClock = larger ? dpSurfaceClockLimit() : 0;   // (the link is asked only when a mode needs it)
+	if (larger && !linkClock)
+		return;   // dpSurfaceClockLimit logged the failed stream or link check.
+	uint32_t width = 0, height = 0;
+	for (size_t i = 0; i < larger && modeCount + kept < Modes::MaxModes; ++i)
+		if (candidates[i].t.pixelClockKHz <= linkClock) {
+			width = max(width, uint32_t(candidates[i].t.hActive));
+			height = max(height, uint32_t(candidates[i].t.vActive));
 			candidates[kept++] = candidates[i];
+		}
+	if (width <= model.hActive)   // the table's surface, but for a wider mode one of its own size
+		width = model.hActive, height = model.vActive;
 	if (!kept)
-		return FBLOG("modes: no larger DP surface: %zu EDID bytes, %zu candidates up to %ux%u at %u kHz, %zu free mode slots; no larger table timing fits",
-		             edidAllLen, count, limits.maxHActive, limits.maxVActive, limits.maxPixelClockKHz, Modes::MaxModes - modeCount);
+		return FBLOG("modes: no larger DP surface: %zu EDID bytes, %zu candidates up to %ux%u at %u kHz, %zu larger than the console %ux%u, link %u kHz, %zu free mode slots",
+		             edidAllLen, count, limits.maxHActive, limits.maxVActive, limits.maxPixelClockKHz, larger, fbWidth, fbHeight, linkClock, Modes::MaxModes - modeCount);
 	auto *bar = pciDevice->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
 	if (!bar || bar->getPhysicalAddress() != fbPhysBase)
 		return FBLOG("modes: no larger DP surface: BAR0 does not map the console");
-	if (!Ndrv::spareSurface(fbPhysBase, fbLength, fbPhysBase, bar->getLength(), model.hActive, model.vActive, dpSurface))
-		return FBLOG("modes: no larger DP surface: BAR0 cannot fit the spare %ux%u plane", model.hActive, model.vActive);
+	if (!Ndrv::spareSurface(fbPhysBase, fbLength, fbPhysBase, bar->getLength(), width, height, dpSurface))
+		return FBLOG("modes: no larger DP surface: BAR0 cannot fit the spare %ux%u plane", width, height);
 	const uint64_t offset = dpSurface.physBase - fbPhysBase;
 	const uint64_t length = round_page_64(uint64_t(dpSurface.rowBytes) * dpSurface.height + 128);
 	const uint64_t span = offset + length;
@@ -5066,8 +5072,15 @@ void RDNA4Device::prepareDpSurface(uint64_t extraSlotsBytes, uint64_t displayLim
 	displayReserve = reserved;
 	for (size_t i = 0; i < kept; ++i)
 		Modes::ensure(modeTable, modeCount, Modes::MaxModes, candidates[i].t, candidates[i].source);
+	Edid::DetailedTiming preferred {};
+	const Modes::Mode *native = Edid::preferredTiming(edidAll, edidAllLen, preferred) ? Modes::widerNative(candidates, kept, preferred) : nullptr;
+	const int at = native ? Modes::match(modeTable, modeCount, native->t) : -1;
+	nativeModeId = at >= 0 ? modeTable[at].id : 0;
 	owner->setProperty("Modes,Count", static_cast<uint64_t>(modeCount), 32);
 	FBLOG("modes: %zu larger DisplayPort modes on a separate aperture, pitch %u", kept, dpSurface.rowBytes);
+	if (nativeModeId)
+		FBLOG("modes: macOS is told that %ux%u is the monitor's own size, not the EDID base block's %ux%u",
+		      native->t.hActive, native->t.vActive, preferred.hActive, preferred.vActive);
 }
 
 bool RDNA4Device::surfaceLatched(uint64_t mc, uint32_t pitch, uint32_t width, uint32_t height) {

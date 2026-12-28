@@ -72,6 +72,10 @@ struct Limits {
 // the filters.
 size_t build(const uint8_t *edid, size_t len, const Limits &lim, Mode *out, size_t cap);
 
+// The mode a DisplayID block prefers, if it is wider but shorter than the base block's `preferred` timing (an EDID base block has no
+// room for 5120 pixels, so a 5120x1440 monitor names 3840x2160 there); else nullptr.
+const Mode *widerNative(const Mode *modes, size_t n, const Edid::DetailedTiming &preferred);
+
 // Index of the mode whose timing matches `t` (same active size and totals,
 // pixel clock within 0.5%), or -1.
 int match(const Mode *modes, size_t n, const Edid::DetailedTiming &t);
