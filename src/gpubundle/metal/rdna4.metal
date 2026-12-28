@@ -15,6 +15,13 @@ vertex rdna4_clear_position rdna4_clear_vertex(uint vid [[vertex_id]])
 	return { float4(uv * 2.0f - 1.0f, 0.0f, 1.0f) };
 }
 
+// A depth/stencil load action's clear as a draw: a fullscreen triangle at constant depth z (buffer 0).
+vertex rdna4_clear_position rdna4_depth_clear_vertex(uint vid [[vertex_id]], constant float &z [[buffer(0)]])
+{
+	const float2 uv = float2((vid << 1) & 2, vid & 2);
+	return { float4(uv * 2.0f - 1.0f, z, 1.0f) };
+}
+
 fragment float4 rdna4_clear_fragment0(constant float4 &colour [[buffer(0)]]) { return colour; }
 struct rdna4_clear1 { float4 c [[color(1)]]; };
 fragment rdna4_clear1 rdna4_clear_fragment1(constant float4 &colour [[buffer(0)]]) { return { colour }; }
