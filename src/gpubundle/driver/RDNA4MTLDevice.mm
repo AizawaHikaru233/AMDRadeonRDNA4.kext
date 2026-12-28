@@ -2589,6 +2589,7 @@ enum { kWrittenRanges = 8 };   // ranges kept apart (more: the two nearest merge
 - (RDNA4MTLTexture *)image:(NSUInteger)level slice:(NSUInteger)slice;   // what a blit copies: a 3D texture's level as a volume, else level:slice:
 - (RDNA4MTLTexture *)depthLevel:(NSUInteger)level slice:(NSUInteger)slice;   // a depth texture's image as a depth texture (a view; itself: its only one)
 - (RDNA4MTLTexture *)tiles:(BOOL)stencil level:(NSUInteger)level slice:(NSUInteger)slice;   // its depth's or stencil's bits as R32Uint or R8Uint; nil: none
+@property (readonly, direct) BOOL depthTiles;   // it is such a view of a texture's depth
 - (RDNA4MTLTexture *)sampleTiles:(BOOL)stencil;   // a multisampled one's, every sample; nil: none
 @property (readonly, direct) BOOL shadowed;         // the GPU reads a copy of an IOSurface's pixels (refresh)
 - (const uint8_t *)surfaceRow:(NSUInteger)y;   // a shadowed texture's row y in its IOSurface (the CPU's view of the pixels)
@@ -4315,6 +4316,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	return t;
 }
 
+- (BOOL)depthTiles { return _tiles == kTilesDepth; }
 - (uint64_t)depthGpu { return _depthBytes ? self.gpuBase + _tileSlice * _depthBytes : 0; }
 - (uint64_t)stencilGpu { return _stencilBytes ? self.gpuBase + _stencilAt + _tileSlice * _stencilBytes : 0; }
 - (uint64_t)hizGpu { return _hizVram.handle ? _hizVram.gpu : 0; }
@@ -11429,6 +11431,8 @@ static void tileRun(RDNA4MTLCommandBuffer *cb, NSString *name, RDNA4MTLTexture *
 	[e setBytes:&c length:sizeof c atIndex:1];
 	[e dispatchThreadgroups:MTLSizeMake((c.size[0] + 7) / 8, (c.size[1] + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 	// (no endEncoding: a serial encoder has nothing left to do there but the end timestamps, which are those of the app's open encoder)
+	if (to.depthTiles)   // what its hierarchical depth says is about the depth before (a resolve too: test/depth-reuse-probe.m)
+		[cb recordDraw:^NSError * { to.hizValid = NO; return nil; }];
 }
 
 static void tileFill(RDNA4MTLCommandBuffer *cb, RDNA4MTLTexture *t, BOOL stencil, uint32_t value)
@@ -11441,8 +11445,6 @@ static void tileCopy(RDNA4MTLCommandBuffer *cb, RDNA4MTLTexture *from, RDNA4MTLT
 {
 	tileRun(cb, @"rdna4_tiles_copy", [from tiles:stencil level:0 slice:0], [to tiles:stencil level:0 slice:0], nil, 0,
 	        (TileCopy){ .size = { (uint32_t)to.width, (uint32_t)to.height } });
-	if (!stencil && to.hizGpu)
-		[cb recordDraw:^NSError * { to.hizValid = NO; return nil; }];
 }
 
 // The 2D images of a level that a pass can draw or resolve into: an array's slices, six faces a cube, a 3D texture's planes
@@ -13699,8 +13701,6 @@ static void tileBufferCopy(RDNA4MTLCommandBuffer *cb, RDNA4MTLTexture *z, BOOL s
 	const TileCopy c = { .from = { at[0], at[1] }, .to = { at[0], at[1] }, .size = { (uint32_t)s.width, (uint32_t)s.height }, .rowBytes = (uint32_t)rowBytes, .kind = kind };
 	if (upload) {
 		tileRun(cb, @"rdna4_tiles_from_buffer", nil, t, buffer, offset, c);
-		if (!stencil && z.hizGpu)
-			[cb recordDraw:^NSError * { z.hizValid = NO; return nil; }];
 	} else {
 		tileRun(cb, @"rdna4_tiles_to_buffer", t, nil, buffer, offset, c);
 		markVramBufferGpuDirty(buffer);
