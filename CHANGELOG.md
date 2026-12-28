@@ -14,7 +14,21 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **The installer keeps the full BAR on macOS 26.7.3**, where the kext's patch applies too.
   The three above ran on an RX 9070 XT, Ryzen 5 9600X with 32 GB, macOS Tahoe 26.7.3, as 0.6.0 with 4d22733c and these
   changes: `test/working-set-probe.m` alone, in pairs (five times at the full size) and three at once, nothing wrong and no
-  hang. Not run: a 16 GB Mac, other cards, a system sleep with the card full.
+  hang. Not run: other cards, a system sleep with the card full. On the 16 GB Ryzen 7 9700X, macOS Tahoe 26.6.2: alone and in pairs
+  at the full size nothing wrong, and with the pieces the driver holds aside counted once, 0 of 48 large buffers refused (16 to 20
+  before); probes and muted suite clean.
+- **Metal's shader library, checked function by function against an M5.** 5,060 small shaders cover it; 4,442 of them ran as kernels on
+  both GPUs with the same inputs. What was wrong or missing:
+  - `atan`, `atan2` and `asin` were up to 3,400 units in the last place off, now under 3. `precise::` sine, cosine and tangent, and a
+    half's, lost accuracy with large angles (a half's `sin(100.5)` was 0). `pow` of a negative number to a whole power known at run
+    time was 0. `precise::fmod`, `atan2` and `fract` take infinities and NaN as they should.
+  - `frexp`, `ilogb`, `simd_any`, `simd_all`, `quad_any`, `quad_all` and a patch's number of control points.
+  - Bicubic samplers (Catmull-Rom, as Apple's GPUs), samplers that return the least or greatest texel, a sampler's LOD bias, and the
+    nearest texel right before the next one's edge.
+  - Run-time offsets of samples from smaller levels, and with gradients; the y, z and w that texture atomics return; texture buffers
+    made by the device instead of over a buffer.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2, and an M5: `shader-library-probe` 0 of 30 wrong, `tessellation-probe` 0 of 132. What still
+    differs between the two GPUs are races, ties and results Metal leaves undefined.
 
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any

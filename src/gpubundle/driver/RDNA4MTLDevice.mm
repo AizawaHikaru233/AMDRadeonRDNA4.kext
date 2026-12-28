@@ -3357,6 +3357,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 @end
 
 @implementation RDNA4MTLTexture {
+	BOOL _row;   // a texture buffer, for the rest of this a 2D image
 	id<MTLBuffer> _overBuffer;   // made over a buffer (newTextureWithDescriptor:offset:bytesPerRow:): it, the offset and the row pitch given
 	NSUInteger _overOffset, _overRowBytes;
 	uint32_t _swizzle;   // its descriptor's or view's MTLTextureSwizzleChannels, red .. alpha a byte each, and kSwizzleSet; 0: none (pvdraw.hpp viewSel)
@@ -4369,6 +4370,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		return nil;
 	}
 	_type = MTLTextureType2D;
+	_row = row;
 	_overBuffer = buffer, _overOffset = offset, _overRowBytes = bpr;
 	// where the hardware cannot read it in place (Core Animation's at offset 32, or the caller's memory that does not start on 256): a copy
 	if (((buffer.gpuAddress + offset) & 255) || (bpr & 127) || bpr % _fm->bpp) {
@@ -4600,7 +4602,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 
 - (id<MTLDevice>)device { return _device; }
-- (MTLTextureType)textureType { return _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
+- (MTLTextureType)textureType { return _row ? MTLTextureTypeTextureBuffer : _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
 - (MTLPixelFormat)pixelFormat { return _format; }
 - (NSUInteger)width { return _width; }
 - (NSUInteger)height { return _height; }
@@ -9076,6 +9078,12 @@ static uint32_t lodClamps(float lo, float hi)   // word 1: MIN_LOD [12:0], MAX_L
 	// maxAnisotropy as Mesa's ac_build_sampler_descriptor: MAX_ANISO_RATIO its log2, ANISO_THRESHOLD, ANISO_BIAS, the XY filters' ANISO_* kind
 	if (const uint32_t ratio = d.maxAnisotropy > 1 ? 31 - __builtin_clz((uint32_t)MIN(d.maxAnisotropy, (NSUInteger)16)) : 0)
 		_s[0] |= ratio << 9 | ratio >> 1 << 16 | ratio << 21, _s[2] |= 2u << 20 | 2u << 22;
+	else if (d.minFilter == MTLSamplerMinMagFilterNearest && d.magFilter == MTLSamplerMinMagFilterNearest)
+		_s[0] |= 1u << 27;   // TRUNC_COORD: the texel a place is in, not the next one from half a 256th before it on (as Mesa)
+	if (@available(macOS 26.0, *)) {   // FILTER_MODE: the texels' weighted average, least or greatest; LOD_BIAS in 256ths
+		_s[0] |= (uint32_t)(d.reductionMode & 3) << 29;
+		_s[2] |= (uint32_t)(int)(MAX(-32.f, MIN(d.lodBias, 31.f)) * 256) & 0x3fff;
+	}
 	// BORDER_COLOR_TYPE: transparent black, opaque black, opaque white, as MTLSamplerBorderColor; clamp to zero is the border's too, always the first
 	const BOOL border = d.sAddressMode == MTLSamplerAddressModeClampToBorderColor || d.tAddressMode == MTLSamplerAddressModeClampToBorderColor ||
 	                    d.rAddressMode == MTLSamplerAddressModeClampToBorderColor;
@@ -20472,6 +20480,12 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	    descriptor.width && descriptor.height && descriptor.width <= 16384 && descriptor.height <= 16384 && descriptor.arrayLength && descriptor.arrayLength <= 2048 &&
 	    descriptor.mipmapLevelCount && (n > 1 ? descriptor.mipmapLevelCount == 1 : (MAX(descriptor.width, descriptor.height) >> (descriptor.mipmapLevelCount - 1))))
 		return [[RDNA4MTLTexture alloc] initDepthWithDevice:self descriptor:descriptor place:place];
+	if (descriptor.textureType == MTLTextureTypeTextureBuffer && descriptor.height == 1 && !place) {   // one over a buffer of its own
+		const TextureFormat *fm = colourFormat(f);
+		const NSUInteger row = fm ? (descriptor.width * fm->bpp + 255) & ~(NSUInteger)255 : 0;
+		RDNA4MTLBuffer *memory = row ? [[RDNA4MTLBuffer alloc] initWithDevice:self length:row options:descriptor.resourceOptions] : nil;
+		return memory ? [[RDNA4MTLTexture alloc] initWithBuffer:memory descriptor:descriptor offset:0 bytesPerRow:row] : nil;
+	}
 	RDNA4MTLTexture *t = [[RDNA4MTLTexture alloc] initWithDevice:self descriptor:descriptor place:place];
 	if (!t)
 		RTRACE(20, @"no texture of format %lu type %lu %lux%lux%lu, %lu levels, %lu samples, storage %lu", (unsigned long)f,

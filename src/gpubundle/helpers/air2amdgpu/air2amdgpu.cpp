@@ -250,10 +250,60 @@ static Value *asType(IRBuilder<> &b, Type *t, Value *const xyz[3]) {
 	return r;
 }
 
+// sin(x) or cos(x). Fast math's of a float is the hardware's own, which works in turns: exact enough up to pi (Metal asks no more), less so
+// the larger x is. A half's is that of x brought within pi first, as a float: the 16-bit instruction knows 256 turns, coarsely. The precise
+// one: x less the nearest multiple of pi/2, taken in three parts, then a polynomial for that quarter (within 2 ulp).
+// ponytail: exact up to some 1e6; past that a precise one drifts, as it would take pi's further digits
+static Value *trig(IRBuilder<> &b, bool sine, Value *x, bool precise) {
+	Type *t = x->getType(), *ft = t->getWithNewType(b.getFloatTy()), *it = t->getWithNewType(b.getInt32Ty());
+	const Intrinsic::ID id = sine ? Intrinsic::sin : Intrinsic::cos;
+	const bool half = t->getScalarType()->isHalfTy();
+	if (!half && !precise)
+		return b.CreateIntrinsic(id, {t}, {x});
+	auto k = [&](double v) { return ConstantFP::get(ft, v); };
+	auto fma = [&](Value *x, Value *y, Value *z) -> Value * { return b.CreateIntrinsic(Intrinsic::fma, {ft}, {x, y, z}); };
+	auto nearest = [&](Value *v) -> Value * { return b.CreateIntrinsic(Intrinsic::rint, {ft}, {v}); };
+	if (half) {
+		Value *wide = b.CreateFPExt(x, ft), *turns = b.CreateFNeg(nearest(b.CreateFMul(wide, k(0.15915494309189535))));
+		return b.CreateFPTrunc(b.CreateIntrinsic(id, {ft}, {fma(turns, k(-0x1.777a5cp-23), fma(turns, k(0x1.921fb6p+2), wide))}), t);
+	}
+	Value *quarters = nearest(b.CreateFMul(x, k(0.6366197723675814))), *n = b.CreateFNeg(quarters);
+	Value *r = fma(n, k(-0x1.ee59dap-50), fma(n, k(-0x1.777a5cp-25), fma(n, k(0x1.921fb6p+0), x))), *z = b.CreateFMul(r, r);
+	Value *s = fma(b.CreateFMul(r, z), fma(z, fma(z, k(-1.9515295891e-4), k(8.3321608736e-3)), k(-1.6666654611e-1)), r);
+	Value *c = fma(b.CreateFMul(z, z), fma(z, fma(z, k(2.443315711809948e-5), k(-1.388731625493765e-3)), k(4.166664568298827e-2)), fma(z, k(-0.5), k(1)));
+	Value *q = b.CreateIntrinsic(Intrinsic::fptosi_sat, {it, ft}, {quarters});
+	if (!sine)
+		q = b.CreateAdd(q, ConstantInt::get(it, 1));
+	auto bit = [&](unsigned v) { return b.CreateICmpNE(b.CreateAnd(q, ConstantInt::get(it, v)), Constant::getNullValue(it)); };
+	Value *v = b.CreateSelect(bit(1), c, s);
+	return b.CreateSelect(bit(2), b.CreateFNeg(v), v);
+}
+
+// asin(x), or acos(x): up to 1/2 a polynomial, above it by asin(x) = pi/2 - 2 asin(sqrt((1 - x) / 2)) (within 3 ulp). Outside [-1, 1] a NaN,
+// but fast math's as at the end, which a value a rounding error too large then is.
+static Value *arcSine(IRBuilder<> &b, bool sine, Value *x, bool precise) {
+	Type *t = x->getType();
+	auto k = [&](double v) { return ConstantFP::get(t, v); };
+	Value *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x);
+	if (!precise)
+		ax = b.CreateBinaryIntrinsic(Intrinsic::minnum, ax, k(1));
+	Value *steep = b.CreateFCmpOGT(ax, k(0.5)), *rest = b.CreateFMul(b.CreateFSub(k(1), ax), k(0.5));
+	Value *z = b.CreateSelect(steep, rest, b.CreateFMul(ax, ax)), *u = b.CreateSelect(steep, b.CreateUnaryIntrinsic(Intrinsic::sqrt, rest), ax);
+	Value *p = k(4.2163199048e-2);
+	for (double a : {2.4181311049e-2, 4.5470025998e-2, 7.4953002686e-2, 1.6666752422e-1})
+		p = b.CreateFAdd(b.CreateFMul(p, z), k(a));
+	Value *small = b.CreateFAdd(u, b.CreateFMul(b.CreateFMul(u, z), p)), *twice = b.CreateFMul(small, k(2));   // asin(u)
+	auto signOfX = [&](Value *v) { return b.CreateBinaryIntrinsic(Intrinsic::copysign, v, x); };
+	if (sine)
+		return signOfX(b.CreateSelect(steep, b.CreateFSub(k(M_PI / 2), twice), small));
+	Value *behind = b.CreateSelect(b.CreateFCmpOLT(x, k(0)), b.CreateFSub(k(M_PI), twice), twice);
+	return b.CreateSelect(steep, behind, b.CreateFSub(k(M_PI / 2), signOfX(small)));
+}
+
 // The AIR math functions the AMD backend has neither an instruction nor an expansion for, built from the ones it has; computed in float (a
 // half is widened). A series near zero, where the closed form cancels; a few ulp, as fast math. (MPS's AMD convolution with a tanh after
 // it: Geekbench 7.) nullptr, nothing made, for any other function.
-static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
+static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c, bool precise) {
 	static const StringRef known[] = {"exp10", "log10", "tan", "sinpi", "cospi", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "tanpi"};
 	if (!is_contained(known, op) || c->arg_size() != 1 || !c->getType()->isFPOrFPVectorTy() || c->getArgOperand(0)->getType() != c->getType())
 		return nullptr;
@@ -281,7 +331,10 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
 	} else if (op == "log10") {
 		r = b.CreateFMul(of(Intrinsic::log2, x), k(0.30102999566398120));
 	} else if (op == "tan") {
-		r = b.CreateFDiv(of(Intrinsic::sin, x), of(Intrinsic::cos, x));
+		Value *of = c->getArgOperand(0);   // (a half: each rounded to one, then their quotient)
+		r = b.CreateFDiv(trig(b, true, of, precise), trig(b, false, of, precise));
+		if (t != ft)
+			return r;
 	} else if (op == "sinpi" || op == "cospi") {   // of x less the even number nearest it
 		Value *near = b.CreateFMul(of(Intrinsic::floor, b.CreateFAdd(b.CreateFMul(x, k(0.5)), k(0.5))), k(2.0));
 		r = of(op == "sinpi" ? Intrinsic::sin : Intrinsic::cos, b.CreateFMul(b.CreateFSub(x, near), k(3.141592653589793)));
@@ -505,6 +558,14 @@ static Value *simdOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 	auto ballot = [&](Value *cond) { return b.CreateIntrinsic(Intrinsic::amdgcn_ballot, {b.getInt32Ty()}, {cond}); };
 	const auto [what, sign] = op.drop_front(5).split('.');   // "sum" and "u", "max" and "", ...
 	const bool fp = t->isFPOrFPVectorTy();
+	if (what == "vote_any")   // (votes as the ballot gave them)
+		return b.CreateICmpNE(x, Constant::getNullValue(x->getType()));
+	if (what == "vote_all") {   // every active thread's is there
+		Value *active = ballot(b.getTrue()), *votes = b.CreateZExtOrTrunc(x, b.getInt32Ty());
+		if (op.starts_with("quad_"))
+			active = b.CreateAnd(b.CreateLShr(active, b.CreateAnd(lane, ~3u)), 15);
+		return b.CreateICmpEQ(b.CreateAnd(votes, active), active);
+	}
 	if (op.starts_with("quad_") && (what == "broadcast" || what == "shuffle"))   // lane `index` (0-3) of the caller's quad, lanes 4n .. 4n + 3 (MPS's AMD convolution kernels)
 		return shuffle(x, b.CreateOr(b.CreateAnd(lane, ~3u), b.CreateAnd(index(), 3)));
 	if (op.starts_with("quad_") && (what == "sum" || what == "product" || what == "min" || what == "max" || what == "and" || what == "or" || what == "xor")) {
@@ -1059,9 +1120,11 @@ static bool matrixUnits(Function &k, FunctionAnalysisManager &fam) {
 //  - local arrays: AMDGPU's allocas live in address space 5 (private), seen through a flat pointer.
 //  - air.* functions: LLVM intrinsics, fences and barriers, atomics.
 // A Metal sampler as gfx12's sampler descriptor (S#, SQ_IMG_SAMP_WORD0-3), from AIR's packed constexpr sampler state (measured against the
-// Metal compiler, 2026-10-22): address s [2:0], t [5:3], r [8:6] (0 zero/border, 1 edge, 2 repeat, 3 mirror), mag [9], min [11] linear, mip
+// Metal compiler, 2026-10-22): address s [2:0], t [5:3], r [8:6] (0 zero/border, 1 edge, 2 repeat, 3 mirror), mag [10:9], min [12:11] (0
+// nearest, 1 linear, 2 bicubic: bicubicSample, else as linear), mip
 // [14:13] (0 none, 1 nearest, 2 linear), pixel coordinates [15], compare function [19:16] (MSL's order: 1 less .. 7 always, 8 never and
-// the default), anisotropy [23:19] = 2n - 1, min / max LOD halves at [39:24] / [55:40], border colour [57:56].
+// the default), anisotropy [23:19] = 2n - 1, min / max LOD halves at [39:24] / [55:40], border colour [57:56],
+// reduction [59:58] (0 the weighted average, 1 the minimum, 2 the maximum); in a second word `more` the LOD bias, a half.
 static uint32_t lod48(uint16_t half) {   // a half's value as gfx12's 4.8 fixed LOD, clamped to [0, 15.996]
 	const int e = (half >> 10) & 31, m = half & 1023;
 	if ((half & 0x8000) || !e)
@@ -1231,7 +1294,7 @@ static bool imageCall(IRBuilder<> &b, CallInst *c, StringRef name, bool quads, f
 			args.append(coords);
 			args.append({t, rounding, rounding});
 			Value *old = b.CreateIntrinsic(it, id, args);
-			b.CreateStore(old, expected);
+			b.CreateStore(b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0)), expected);
 			r = b.CreateICmpEQ(old, want);
 			return true;
 		}
@@ -1272,7 +1335,7 @@ static bool imageCall(IRBuilder<> &b, CallInst *c, StringRef name, bool quads, f
 				args.append({t, rounding, rounding});
 				old = b.CreateIntrinsic(it, id, args);
 			}
-			r = b.CreateInsertElement(Constant::getNullValue(vt), old, uint64_t(0));
+			r = b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0));   // (as a read's)
 			return true;
 		}
 		Value *value = nullptr;
@@ -1419,16 +1482,20 @@ static Value *samplerLod(IRBuilder<> &b, Value *sm, Value *lod) {
 	Value *filter = b.CreateAnd(b.CreateLShr(b.CreateExtractElement(sm, uint64_t(2)), 26), b.getInt32(3));
 	return b.CreateSelect(b.CreateICmpEQ(filter, b.getInt32(1)), b.CreateUnaryIntrinsic(Intrinsic::floor, b.CreateFAdd(lod, ConstantFP::get(ft, 0.5))), lod);
 }
-static Constant *airSampler(LLVMContext &ctx, uint64_t st) {
+static Constant *airSampler(LLVMContext &ctx, uint64_t st, uint64_t more = 0) {
 	static const uint32_t clamp[4] = {6, 2, 0, 1};   // zero -> CLAMP_BORDER, edge -> CLAMP_LAST_TEXEL, repeat -> WRAP, mirror -> MIRROR
 	// less, less_equal, greater, greater_equal, equal, not_equal, always, never -> SQ_TEX_DEPTH_COMPARE
 	static const uint32_t compare[16] = {0, 1, 3, 4, 6, 2, 5, 7, 0};
 	const uint32_t aniso = ((st >> 19) & 31) / 2 + 1, ratio = aniso >= 16 ? 4 : aniso >= 8 ? 3 : aniso >= 4 ? 2 : aniso >= 2 ? 1 : 0;
+	APFloat half(APFloat::IEEEhalf(), APInt(16, more & 0xffff));
+	bool lost;
+	half.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &lost);
+	const uint32_t bias = static_cast<uint32_t>(static_cast<int>(std::clamp(half.convertToDouble(), -32.0, 31.0) * 256)) & 0x3fff;   // LOD_BIAS
 	const uint32_t w[4] = {
 		clamp[st & 3] | clamp[(st >> 3) & 3] << 3 | clamp[(st >> 6) & 3] << 6 | ratio << 9 | ratio >> 1 << 16 | ratio << 21 | compare[(st >> 16) & 15] << 12 |
-			uint32_t((st >> 15) & 1) << 15,
+			uint32_t((st >> 15) & 1) << 15 | (st >> 9 & 15 || ratio ? 0 : 1u << 27) | uint32_t((st >> 58) & 3) << 29,   // TRUNC_COORD, FILTER_MODE
 		lod48(uint16_t(st >> 24)) | lod48(uint16_t(st >> 40)) << 13,
-		uint32_t((st >> 9) & 1) << 20 | uint32_t((st >> 11) & 1) << 22 | uint32_t((st >> 13) & 3) << 26 | (ratio ? 2u << 20 | 2u << 22 : 0),   // XY filters ANISO_*
+		bias | uint32_t(((st >> 9) & 3) != 0) << 20 | uint32_t(((st >> 11) & 3) != 0) << 22 | uint32_t((st >> 13) & 3) << 26 | (ratio ? 2u << 20 | 2u << 22 : 0),   // XY filters ANISO_*
 		uint32_t((st >> 56) & 3) << 30};   // BORDER_COLOR_TYPE: 0 transparent black, 1 opaque black, 2 opaque white
 	Type *i32 = Type::getInt32Ty(ctx);
 	return ConstantVector::get({ConstantInt::get(i32, w[0]), ConstantInt::get(i32, w[1]), ConstantInt::get(i32, w[2]), ConstantInt::get(i32, w[3])});
@@ -1918,6 +1985,50 @@ static unsigned gTableArg = 0;
 // WindowServer of the driver before hung the gfx ring, 2026-12-04).
 static bool gHighLevels = false;
 
+// A 2D texture's sample (air.sample_texture_2d[_array].v4f*) with a bicubic constexpr sampler of state `st`, which the hardware has no filter
+// for: the 4 x 4 texels around the place, each a sample by `st` with the nearest filter (so the address modes are its own), weighted as
+// Catmull and Rom's spline, as an M5 does (which takes the linear filter for 32-bit floats). Such a sampler has no mip filter: level 0.
+// ponytail: 3D, cube and depth textures are filtered linearly
+static void bicubicSample(CallInst *c, uint64_t st, std::map<CallInst *, Value *> &constSampler) {
+	Module *m = c->getModule();
+	IRBuilder<> b(c);
+	b.setFastMathFlags(FastMathFlags::getFast());
+	Type *ft = b.getFloatTy(), *it = b.getInt32Ty(), *v2 = FixedVectorType::get(ft, 2);
+	auto k = [&](Type *t, double v) { return ConstantFP::get(t, v); };
+	Value *size = k(v2, 1);
+	const StringRef shape = c->getCalledFunction()->getName().contains("_2d_array.") ? "_texture_2d_array" : "_texture_2d";
+	for (uint64_t i = 0; !(st >> 15 & 1) && i < 2; i++) {   // (not pixel coordinates)
+		FunctionCallee of = m->getOrInsertFunction(("air.get_" + Twine(i ? "height" : "width") + shape).str(), it, c->getArgOperand(0)->getType(), it);
+		size = b.CreateInsertElement(size, b.CreateUIToFP(b.CreateCall(of, {c->getArgOperand(0), b.getInt32(0)}), ft), i);
+	}
+	unsigned offsetAt = 3;
+	while (!c->getArgOperand(offsetAt)->getType()->isVectorTy())
+		offsetAt++;
+	Value *place = b.CreateFSub(b.CreateFMul(c->getArgOperand(2), size), k(v2, 0.5)), *first = b.CreateUnaryIntrinsic(Intrinsic::floor, place);
+	Value *t = b.CreateFSub(place, first), *tt = b.CreateFMul(t, t), *centre = b.CreateFDiv(b.CreateFAdd(first, k(v2, 0.5)), size);
+	auto line = [&](Value *x, double a, double d) { return b.CreateFAdd(b.CreateFMul(x, k(v2, a)), k(v2, d)); };   // a x + d
+	Value *weights[4] = {b.CreateFMul(b.CreateFAdd(b.CreateFMul(line(t, -0.5, 1), t), k(v2, -0.5)), t), b.CreateFAdd(b.CreateFMul(line(t, 1.5, -2.5), tt), k(v2, 1)),
+	                     b.CreateFMul(b.CreateFAdd(b.CreateFMul(line(t, -1.5, 2), t), k(v2, 0.5)), t), b.CreateFMul(line(t, 0.5, -0.5), tt)};
+	Value *sum = nullptr, *last = nullptr;
+	Type *texel = c->getType()->isStructTy() ? c->getType()->getStructElementType(0) : c->getType(), *wide = texel->getWithNewType(ft);
+	for (unsigned n = 0; n < 16; n++) {
+		CallInst *one = cast<CallInst>(b.Insert(c->clone()));
+		Value *offset = c->getArgOperand(offsetAt);
+		one->setArgOperand(2, centre);
+		one->setArgOperand(offsetAt, b.CreateAdd(offset, ConstantVector::get({b.getInt32(n % 4 - 1), b.getInt32(n / 4 - 1)})));
+		one->moveBefore(b.GetInsertPoint());
+		constSampler[one] = airSampler(b.getContext(), st & ~(uint64_t(63) << 9));
+		last = one;
+		Value *weight = b.CreateFMul(b.CreateExtractElement(weights[n % 4], uint64_t(0)), b.CreateExtractElement(weights[n / 4], 1));
+		Value *part = b.CreateFMul(b.CreateFPCast(c->getType()->isStructTy() ? b.CreateExtractValue(one, 0) : one, wide), b.CreateVectorSplat(4, weight));
+		sum = sum ? b.CreateFAdd(sum, part) : part;
+	}
+	sum = b.CreateFPCast(sum, texel);
+	c->replaceAllUsesWith(c->getType()->isStructTy() ? b.CreateInsertValue(last, sum, 0) : sum);
+	constSampler.erase(c);
+	c->eraseFromParent();
+}
+
 static std::string legalize(Function &k) {
 	LLVMContext &ctx = k.getContext();
 	PointerType *global = PointerType::get(ctx, 1);
@@ -1925,17 +2036,23 @@ static std::string legalize(Function &k) {
 	// Constexpr samplers first: their state global (AIR's constant address space) becomes the S# constant of the call. Every sampling call's,
 	// depth ones too (MetalGraphicsPlayground's shadow lookups: air.sample_depth_2d refused as "a constant table", 2026-11-24).
 	std::map<CallInst *, Value *> constSampler;
-	std::function<Value *(Value *, IRBuilder<> &)> literalSampler = [&](Value *v, IRBuilder<> &b) -> Value * {
+	auto literalState = [](Value *v) -> std::optional<std::pair<uint64_t, uint64_t>> {
 		if (auto *g = dyn_cast<GlobalVariable>(v->stripPointerCasts()); g && g->hasInitializer()) {
 			// The state word: an i64, or the first of an array of them (both seen from the Metal compiler).
 			auto *a = dyn_cast<ConstantDataArray>(g->getInitializer());
 			auto *one = dyn_cast<ConstantInt>(g->getInitializer());
 			if ((a && a->getNumElements() >= 1 && a->getElementType()->isIntegerTy(64)) || (one && one->getBitWidth() == 64))
-				return airSampler(ctx, a ? a->getElementAsInteger(0) : one->getZExtValue());
+				return std::pair(a ? a->getElementAsInteger(0) : one->getZExtValue(), a && a->getNumElements() > 1 ? a->getElementAsInteger(1) : 0);
 		} else if (auto *e = dyn_cast<ConstantExpr>(v); e && e->getOpcode() == Instruction::IntToPtr) {
 			// older AIR's literal sampler (Cubase's blits): the state word itself as the pointer, bit 63 set
 			if (auto *word = dyn_cast<ConstantInt>(e->getOperand(0)); word && word->getBitWidth() == 64)
-				return airSampler(ctx, word->getZExtValue());
+				return std::pair(word->getZExtValue(), uint64_t(0));
+		}
+		return std::nullopt;
+	};
+	std::function<Value *(Value *, IRBuilder<> &)> literalSampler = [&](Value *v, IRBuilder<> &b) -> Value * {
+		if (const auto state = literalState(v)) {
+			return airSampler(ctx, state->first, state->second);
 		} else if (auto *s = dyn_cast<SelectInst>(v)) {   // one of two (linear or nearest: RealityKit's crop)
 			Value *one = literalSampler(s->getTrueValue(), b), *other = one ? literalSampler(s->getFalseValue(), b) : nullptr;
 			return other ? b.CreateSelect(s->getCondition(), one, other) : nullptr;
@@ -1943,6 +2060,7 @@ static std::string legalize(Function &k) {
 		return nullptr;
 	};
 	SmallVector<WeakTrackingVH, 8> unused;   // the selects between samplers
+	SmallVector<std::pair<CallInst *, uint64_t>, 2> bicubic;
 	for (Instruction &i : instructions(k))
 		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->arg_size() > 1 &&
 		                                        (c->getCalledFunction()->getName().starts_with("air.sample_") ||
@@ -1950,12 +2068,17 @@ static std::string legalize(Function &k) {
 		                                         c->getCalledFunction()->getName().starts_with("air.gather_"))) {
 			IRBuilder<> b(c);
 			if (Value *literal = literalSampler(c->getArgOperand(1), b)) {
+				if (const auto state = literalState(c->getArgOperand(1)); state && (state->first >> 9 & 3) == 2 && c->getCalledFunction()->getName().starts_with("air.sample_texture_2d") &&
+				                                                          c->getCalledFunction()->getName().contains(".v4f"))
+					bicubic.push_back({c, state->first});
 				unused.push_back(c->getArgOperand(1));
 				constSampler[c] = literal;
 				c->setArgOperand(1, ConstantPointerNull::get(cast<PointerType>(c->getArgOperand(1)->getType())));
 			}
 		}
 	RecursivelyDeleteTriviallyDeadInstructionsPermissive(unused);
+	for (auto [c, state] : bicubic)
+		bicubicSample(c, state, constSampler);
 	if (lowerTables(k)) {   // after the samplers: theirs are constant globals too
 		unrollLoops(k);
 		if (lowerTables(k)) {
@@ -2058,6 +2181,23 @@ static std::string legalize(Function &k) {
 			// a pause in a loop that waits for another threadgroup (MPS's decoupledLookback_scan_*): of 64 clocks or so here
 			IRBuilder<>(c).CreateIntrinsic(Intrinsic::amdgcn_s_sleep, {}, {ConstantInt::get(Type::getInt32Ty(c->getContext()), 1)});
 			gone.push_back(c);
+		} else if (c && c->getCalledFunction() && (c->getCalledFunction()->getName().starts_with("___metal_frexp_") ||
+		                                           c->getCalledFunction()->getName().starts_with("___metal_ilogb_"))) {
+			// frexp(x, &exponent) and ilogb(x, fast): the exponent for a mantissa of [0.5, 1), or of [1, 2) and Metal's own for 0, infinity and NaN
+			IRBuilder<> b(c);
+			Value *x = c->getArgOperand(0), *r;
+			Type *exponents = x->getType()->getWithNewType(b.getInt32Ty());
+			Value *both = b.CreateIntrinsic(Intrinsic::frexp, {x->getType(), exponents}, {x}), *exponent = b.CreateExtractValue(both, 1);
+			if (c->getType()->isIntOrIntVectorTy()) {
+				Value *finite = b.CreateFCmpOLT(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::getInfinity(x->getType()));
+				r = b.CreateSelect(finite, b.CreateSub(exponent, ConstantInt::get(exponents, 1)), ConstantInt::get(exponents, INT_MAX));
+				r = b.CreateSelect(b.CreateFCmpOEQ(x, Constant::getNullValue(x->getType())), ConstantInt::get(exponents, INT_MIN, true), r);
+			} else {
+				b.CreateStore(exponent, c->getArgOperand(1));
+				r = b.CreateExtractValue(both, 0);
+			}
+			c->replaceAllUsesWith(r);
+			gone.push_back(c);
 		}
 	for (CallInst *c : airCalls) {
 		Function *f = c->getCalledFunction();
@@ -2070,6 +2210,10 @@ static std::string legalize(Function &k) {
 		b.setFastMathFlags(fmf);
 		Value *r = nullptr;
 		const auto [op, type] = name.rsplit('.');   // e.g. "min.s" and "i32", "sqrt" and "f32", "wg" and "barrier"
+		if (static const StringRef exact[] = {"acos", "asin", "atan", "atan2", "pow", "powr", "fmod", "fract"}; !fast && type.ends_with("f32") && is_contained(exact, op)) {
+			fmf.setNoNaNs(false), fmf.setNoInfs(false);   // (their precise forms, NaN and infinity among what they take)
+			b.setFastMathFlags(fmf);
+		}
 		// no intersection functions: rtlib.c's traversal takes none. A null texture: what MPS's depthwise convolution fills the slots of
 		// a texture array it does not use with.
 		// A null event: every event is one, as what makes others (simdgroup_async_copy) is refused, and waiting for them is nothing.
@@ -2240,6 +2384,8 @@ static std::string legalize(Function &k) {
 				return n > 2 && !tex.contains("_buffer_") && !match(c->getArgOperand(n - 2), m_Zero());
 			if (!tex.starts_with("sample_") || tex.starts_with("sample_texture_2d.") || n < 7)
 				return false;
+			if (tex.starts_with("sample_texture_2d_grad."))   // (.., minimum LOD, i1, offset, access)
+				return n > 8 && (!isa<Constant>(c->getArgOperand(7)) || !match(c->getArgOperand(5), m_AnyZeroFP()));
 			// (.., [i1, offset], i1 level, bias or LOD, minimum LOD, access)
 			Value *minLod = c->getArgOperand(n - 2), *offset = c->getArgOperand(n - 6)->getType()->isIntegerTy(1) ? c->getArgOperand(n - 5) : nullptr;
 			return (minLod->getType()->isFloatTy() && c->getArgOperand(n - 3)->getType()->isFloatTy() && !match(minLod, m_AnyZeroFP())) ||
@@ -2262,30 +2408,11 @@ static std::string legalize(Function &k) {
 			Value *texel;
 			if (sample) {
 				// (the oldest AIR, Cubase's: seven operands, ending with the bias or LOD)
-				auto *offset = c->arg_size() > 6 ? dyn_cast<Constant>(c->getArgOperand(4)) : nullptr;
+				Value *offset = c->arg_size() > 6 ? c->getArgOperand(4) : nullptr;
 				auto *level = c->arg_size() > 6 ? dyn_cast<ConstantInt>(c->getArgOperand(5)) : nullptr;
 				Value *value = c->arg_size() > 6 ? c->getArgOperand(6) : nullptr;
-				// A run-time offset (MPS's Lanczos scale steps through its taps with one: Weather's wind map came out black) moves the
-				// coordinates instead: by the offset itself for a sampler of pixel coordinates (S# FORCE_UNNORMALIZED, word 0 bit 15),
-				// else by offset / size, the size of the T#'s first visible level as get_width_texture_2d's.
-				if (!offset && level && !cube) {
-					Value *off = c->getArgOperand(4), *w1 = b.CreateExtractElement(t, 1), *w2 = b.CreateExtractElement(t, 2);
-					Value *samp = constSampler.count(c) ? static_cast<Value *>(constSampler[c]) : descriptor(c->getArgOperand(1), 4);
-					Value *pixels = b.CreateICmpNE(b.CreateAnd(b.CreateExtractElement(samp, uint64_t(0)), b.getInt32(1u << 15)), b.getInt32(0));
-					Value *first = b.CreateAnd(b.CreateLShr(w1, 25), 31);
-					auto step = [&](Value *minus1) {   // one texel in the sampler's coordinates
-						Value *s = b.CreateIntrinsic(Intrinsic::umax, {b.getInt32Ty()}, {b.CreateLShr(b.CreateAdd(minus1, b.getInt32(1)), first), b.getInt32(1)});
-						Value *one = ConstantFP::get(b.getFloatTy(), 1.0);
-						return b.CreateSelect(pixels, one, b.CreateFDiv(one, b.CreateUIToFP(s, b.getFloatTy())));
-					};
-					Value *sx = step(b.CreateOr(b.CreateLShr(w1, 30), b.CreateShl(b.CreateAnd(w2, 0x3fff), 2)));
-					Value *sy = step(b.CreateAnd(b.CreateLShr(w2, 14), 0x3fff));
-					x = b.CreateFAdd(x, b.CreateFMul(b.CreateSIToFP(b.CreateExtractElement(off, uint64_t(0)), b.getFloatTy()), sx));
-					y = b.CreateFAdd(y, b.CreateFMul(b.CreateSIToFP(b.CreateExtractElement(off, 1), b.getFloatTy()), sy));
-					offset = ConstantAggregateZero::get(off->getType());
-				}
 				if (!offset || !level)
-					return f->getName().str() + " with a run-time offset or level kind is not supported yet";
+					return f->getName().str() + " of a level kind not supported yet";
 				// A minimum LOD (min_lod_clamp): the _cl forms for an implicit LOD or a bias, an explicit LOD raised to it; outside a fragment
 				// shader (level 0 otherwise) the minimum itself as the explicit LOD. Older AIR (Waves' plugin windows) has no minimum: its
 				// eighth operand is the trailing i32, and it returns the texel alone.
@@ -2296,11 +2423,14 @@ static std::string legalize(Function &k) {
 					value = level->isOne() ? b.CreateBinaryIntrinsic(Intrinsic::maxnum, value, minLod) : minLod;
 					level = b.getTrue();
 				}
-				// The offset as the hardware takes it: x [5:0], y [13:8], 6-bit signed.
-				uint32_t packed = 0;
-				for (unsigned k = 0; k < (cube ? 3u : 2u); k++)
-					if (auto *e = dyn_cast_or_null<ConstantInt>(offset->getAggregateElement(k)))
-						packed |= (static_cast<uint32_t>(e->getSExtValue()) & 0x3f) << (8 * k);
+				// The offset as the hardware takes it: x [5:0], y [13:8], 6-bit signed; at run time too (MPS's Lanczos scale steps through its
+				// taps with one: Weather's wind map), of the level sampled.
+				Value *packed = nullptr;
+				if (!match(offset, m_Zero())) {
+					packed = b.getInt32(0);
+					for (unsigned k = 0; k < (cube ? 3u : 2u); k++)
+						packed = b.CreateOr(packed, b.CreateShl(b.CreateAnd(b.CreateSExtOrTrunc(b.CreateExtractElement(offset, k), b.getInt32Ty()), 0x3f), 8 * k));
+				}
 				const bool zero = match(value, m_AnyZeroFP()), lod = level->isOne(), bias = !lod && !zero;
 				static const Intrinsic::ID ids[2][2][4] = {   // [3D][offset][plain, bias, lod, lod zero]
 					{{Intrinsic::amdgcn_image_sample_2d, Intrinsic::amdgcn_image_sample_b_2d, Intrinsic::amdgcn_image_sample_l_2d, Intrinsic::amdgcn_image_sample_lz_2d},
@@ -2321,7 +2451,7 @@ static std::string legalize(Function &k) {
 				SmallVector<Type *, 5> types = {v4f};   // the overloads: the texel, [the bias], the coordinates, the descriptors
 				SmallVector<Value *, 11> args = {b.getInt32(15)};
 				if (packed)
-					args.push_back(b.getInt32(packed));
+					args.push_back(packed);
 				if (mode == 1) {
 					types.push_back(b.getFloatTy());
 					args.push_back(value);
@@ -2343,12 +2473,12 @@ static std::string legalize(Function &k) {
 						Value *lt = levelDescriptor(c->getArgOperand(0), level);
 						SmallVector<Value *, 10> la = {b.getInt32(15)};
 						if (packed)
-							la.push_back(b.getInt32(packed));
+							la.push_back(packed);
 						la.append({x, y, lt, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
-						return b.CreateIntrinsic(ids[0][packed != 0][3], {v4f, b.getFloatTy(), lt->getType(), sm->getType()}, la);
+						return b.CreateIntrinsic(ids[0][packed != nullptr][3], {v4f, b.getFloatTy(), lt->getType(), sm->getType()}, la);
 					});
 				} else
-					texel = b.CreateIntrinsic(cl ? clIds[cube][packed != 0][mode] : ids[cube][packed != 0][mode], types, args);
+					texel = b.CreateIntrinsic(cl ? clIds[cube][packed != nullptr][mode] : ids[cube][packed != nullptr][mode], types, args);
 			} else {
 				// The offset is added to the coordinates; a level other than 0 reads that mip level (image_load_mip).
 				if (!samplerless && c->arg_size() < 5)
@@ -2674,7 +2804,7 @@ static std::string legalize(Function &k) {
 			Value *value = b.CreateExtractElement(c->getArgOperand(valueAt), uint64_t(0));
 			Value *old = b.CreateIntrinsic(op, {b.getInt32Ty(), b.getInt32Ty(), t->getType()},
 			                               {value, x, y, t, b.getInt32(0), b.getInt32(0)});
-			r = b.CreateInsertElement(PoisonValue::get(vt), old, uint64_t(0));
+			r = b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0));
 		} else if (tex.starts_with("read_texture_buffer_1d.v4f") || tex.starts_with("read_texture_buffer_1d.u.v4i") ||
 		           tex.starts_with("read_texture_buffer_1d.s.v4i")) {
 			// (texture, uint coord, i32), or (texture, sampler, uint coord, i32) from newer compilers (AIR 2.8, macOS Tahoe 26.7): a texture
@@ -2971,6 +3101,11 @@ static std::string legalize(Function &k) {
 					       : what == AtomicRMWInst::Max ? AtomicRMWInst::FMax : what == AtomicRMWInst::Min ? AtomicRMWInst::FMin : what;
 				r = b.CreateAtomicRMW(what, c->getArgOperand(0), c->getArgOperand(1), MaybeAlign(), AtomicOrdering::Monotonic, scope);
 			}
+		} else if (op == "sin" || op == "cos") {
+			r = trig(b, op == "sin", c->getArgOperand(0), !fast);
+		} else if (op == "exp" && c->getType()->getScalarType()->isHalfTy()) {   // (as a float: a half's x log2(e) is too coarse)
+			Value *x = b.CreateFPExt(c->getArgOperand(0), c->getType()->getWithNewType(b.getFloatTy()));
+			r = b.CreateFPTrunc(b.CreateUnaryIntrinsic(Intrinsic::exp, x), c->getType());
 		} else if (same.count(op.str())) {
 			SmallVector<Value *, 3> args;   // one to three operands of the call's type; AIR's i1 flags have no counterpart
 			for (Value *v : c->args())
@@ -2979,19 +3114,11 @@ static std::string legalize(Function &k) {
 			r = b.CreateIntrinsic(same.at(op.str()), {c->getType()}, args);
 		} else if (op == "get_num_samples") {   // ANGLE's (WebGL)
 			r = passSamples();
+		} else if (op == "get_num_patch_control_points" && k.getCallingConv() != CallingConv::AMDGPU_KERNEL) {   // the patches' block, its fourth word
+			Value *patches = b.CreateIntToPtr(fragmentWord(RDNA4_MTLC_TABLE_PATCHES, b.getInt64Ty()), PointerType::get(ctx, 4));
+			r = b.CreateZExtOrTrunc(b.CreateAlignedLoad(b.getInt32Ty(), b.CreateConstInBoundsGEP1_32(b.getInt32Ty(), patches, 3), Align(4)), c->getType());
 		} else if (op == "acos" || op == "asin") {
-			// acos(|x|) = sqrt(1 - |x|) * p(|x|), Abramowitz and Stegun 4.4.46 (error 2e-8), pi minus it for x < 0; asin = pi/2 - acos (Dawn's)
-			static const double a[] = {1.5707963050, -0.2145988016, 0.0889789874, -0.0501743046, 0.0308918810, -0.0170881256, 0.0066700901, -0.0012624911};
-			Type *t = c->getType();
-			Value *x = c->getArgOperand(0);
-			Value *ax = b.CreateIntrinsic(Intrinsic::minnum, {t}, {b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::get(t, 1.0)});
-			Value *p = ConstantFP::get(t, a[7]);
-			for (int k = 6; k >= 0; k--)
-				p = b.CreateFAdd(b.CreateFMul(p, ax), ConstantFP::get(t, a[k]));
-			Value *pos = b.CreateFMul(b.CreateUnaryIntrinsic(Intrinsic::sqrt, b.CreateFSub(ConstantFP::get(t, 1.0), ax)), p);
-			r = b.CreateSelect(b.CreateFCmpOLT(x, ConstantFP::get(t, 0.0)), b.CreateFSub(ConstantFP::get(t, M_PI), pos), pos);
-			if (op == "asin")
-				r = b.CreateFSub(ConstantFP::get(t, M_PI / 2), r);
+			r = arcSine(b, op == "asin", c->getArgOperand(0), !fast && !c->getType()->getScalarType()->isHalfTy());
 		} else if (op == "ldexp") {   // (x, n): x * 2^n (Dawn's, Chrome's compositor)
 			r = b.CreateIntrinsic(Intrinsic::ldexp, {c->getType(), c->getArgOperand(1)->getType()}, {c->getArgOperand(0), c->getArgOperand(1)});
 		} else if (op == "clz" || op == "ctz") {   // (x, is zero poison)
@@ -3186,7 +3313,21 @@ static std::string legalize(Function &k) {
 			for (unsigned k = 1; k < cast<FixedVectorType>(p->getType())->getNumElements(); k++)
 				r = b.CreateFAdd(r, b.CreateExtractElement(p, k));
 		} else if (op == "fmod") {   // C's fmod, as Metal's: x - y * trunc(x / y) (16-bit ones: remaindersOf16)
-			r = b.CreateFRem(c->getArgOperand(0), c->getArgOperand(1));
+			Value *x = c->getArgOperand(0), *y = c->getArgOperand(1);
+			if (fast || !c->getType()->getScalarType()->isFloatTy())
+				r = b.CreateFRem(x, y);
+			else {
+				// the precise one: x less that multiple, by a fused operation exact, and one y more or less where the quotient was rounded to
+				// the next whole number; x itself for an infinite y. ponytail: for quotients up to 2^24, past that a loop as C's fmod
+				Type *t = c->getType();
+				Value *ay = b.CreateUnaryIntrinsic(Intrinsic::fabs, y), *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x);
+				Value *n = b.CreateFNeg(b.CreateUnaryIntrinsic(Intrinsic::trunc, b.CreateFDiv(ax, ay)));
+				r = b.CreateIntrinsic(Intrinsic::fma, {t}, {n, ay, ax});
+				r = b.CreateSelect(b.CreateFCmpOLT(r, Constant::getNullValue(t)), b.CreateFAdd(r, ay), r);
+				r = b.CreateSelect(b.CreateFCmpOGE(r, ay), b.CreateFSub(r, ay), r);
+				r = b.CreateSelect(b.CreateFCmpOLT(ax, ay), ax, r);
+				r = b.CreateBinaryIntrinsic(Intrinsic::copysign, r, x);
+			}
 		} else if (op == "rsqrt") {
 			Type *t = c->getType(), *st = t->getScalarType();
 			if (st->isFloatTy() || st->isHalfTy()) {
@@ -3203,8 +3344,8 @@ static std::string legalize(Function &k) {
 				r = b.CreateFDiv(ConstantFP::get(t, 1.0), b.CreateIntrinsic(Intrinsic::sqrt, {t}, {c->getArgOperand(0)}));
 			}
 		} else if (op == "sincos") {   // (x, ptr cos): the sine returned, the cosine stored (the Sequoia wallpaper's drawVertex)
-			b.CreateStore(b.CreateIntrinsic(Intrinsic::cos, {c->getType()}, {c->getArgOperand(0)}), c->getArgOperand(1));
-			r = b.CreateIntrinsic(Intrinsic::sin, {c->getType()}, {c->getArgOperand(0)});
+			b.CreateStore(trig(b, false, c->getArgOperand(0), !fast), c->getArgOperand(1));
+			r = trig(b, true, c->getArgOperand(0), !fast);
 		} else if (op == "pow" || op == "powr") {   // fast math's x^y = 2^(y log2 x); integer pow exact & safe for negative/zero bases
 			Value *base = c->getArgOperand(0), *exp = c->getArgOperand(1);
 			Type *t = c->getType();
@@ -3231,9 +3372,22 @@ static std::string legalize(Function &k) {
 				}
 				r = acc;
 			} else {
-				Value *posBase = b.CreateIntrinsic(Intrinsic::maxnum, {t}, {base, ConstantFP::get(t, 0.0)});
-				r = b.CreateIntrinsic(Intrinsic::exp2, {t},
-				                      {b.CreateFMul(exp, b.CreateIntrinsic(Intrinsic::log2, {t}, {posBase}))});
+				// |x|^y, for a pow of a negative x the sign of an odd y; for another y (and any powr of a negative x) Metal's precise ones
+				// return a NaN, fast math's and a half's here 0
+				const bool powr = op == "powr", strict = !fast && !t->getScalarType()->isHalfTy();
+				const double e = cfp ? [&] { bool lost; APFloat v = cfp->getValueAPF(); v.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &lost); return v.convertToDouble(); }() : 0;
+				const bool never = powr || (cfp && e != std::trunc(e));   // no y a negative x has a power for
+				Value *zero = Constant::getNullValue(t), *other = !strict ? zero : ConstantFP::getNaN(t);
+				Value *ax = never && !strict ? b.CreateBinaryIntrinsic(Intrinsic::maxnum, base, zero) : b.CreateUnaryIntrinsic(Intrinsic::fabs, base);
+				r = b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(exp, b.CreateUnaryIntrinsic(Intrinsic::log2, ax)));
+				if (!never)
+					r = b.CreateSelect(b.CreateFCmpOEQ(exp, zero), ConstantFP::get(t, 1.0), r);   // (0 to the 0th)
+				if (!never || strict) {
+					Value *half = b.CreateFMul(exp, ConstantFP::get(t, 0.5));
+					auto whole = [&](Value *v) { return b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::trunc, v), v); };
+					Value *negative = never ? other : b.CreateSelect(whole(exp), b.CreateSelect(whole(half), r, b.CreateFNeg(r)), other);
+					r = b.CreateSelect(b.CreateFCmpOLT(base, zero), negative, r);
+				}
 			}
 		} else if (op == "fmax3" || op == "fmin3") {   // (a, b, c): the largest or smallest of the three
 			const Intrinsic::ID id = op == "fmax3" ? Intrinsic::maxnum : Intrinsic::minnum;
@@ -3248,23 +3402,32 @@ static std::string legalize(Function &k) {
 			Type *t = c->getType();
 			Value *x = c->getArgOperand(0);
 			r = b.CreateFSub(x, b.CreateIntrinsic(Intrinsic::floor, {t}, {x}));
-			r = b.CreateIntrinsic(Intrinsic::minnum, {t}, {r, ConstantFP::get(t, t->getScalarType()->isHalfTy() ? 0.99951171875 : 0.99999994039535522)});
+			if (!fast)   // (of an infinity: 0)
+				r = b.CreateSelect(b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::getInfinity(t)), Constant::getNullValue(t), r);
+			Value *below = ConstantFP::get(t, t->getScalarType()->isHalfTy() ? 0.99951171875 : 0.99999994039535522);
+			r = fast ? b.CreateBinaryIntrinsic(Intrinsic::minnum, r, below) : b.CreateSelect(b.CreateFCmpOGT(r, below), below, r);   // (a NaN: itself)
 		} else if (op == "atan2" || op == "atan") {
-			// atan(min / max) of |y|, |x| as a polynomial (error under 1e-5), then moved to its octant and quadrant; atan(x) is atan2(x, 1)
+			// atan(min / max) of |y|, |x| as a polynomial (error 1.1e-7, fitted for the least), then moved to its octant and quadrant; atan(x) is
+			// atan2(x, 1). The precise one takes infinities, NaN and the sign of a zero x as C's does.
 			Type *t = c->getType();
-			Value *y = c->getArgOperand(0), *x = op == "atan" ? ConstantFP::get(t, 1.0) : c->getArgOperand(1);
-			Value *ax = b.CreateIntrinsic(Intrinsic::fabs, {t}, {x}), *ay = b.CreateIntrinsic(Intrinsic::fabs, {t}, {y});
-			Value *hi = b.CreateIntrinsic(Intrinsic::maxnum, {t}, {ax, ay}), *lo = b.CreateIntrinsic(Intrinsic::minnum, {t}, {ax, ay});
-			Value *zero = ConstantFP::get(t, 0.0);
-			Value *a = b.CreateSelect(b.CreateFCmpOEQ(hi, zero), zero, b.CreateFDiv(lo, hi));
-			Value *sq = b.CreateFMul(a, a), *p = ConstantFP::get(t, -0.0464964749);
-
-			p = b.CreateFAdd(b.CreateFMul(p, sq), ConstantFP::get(t, 0.15931422));
-			p = b.CreateFAdd(b.CreateFMul(p, sq), ConstantFP::get(t, -0.327622764));
+			const bool precise = !fast && !t->getScalarType()->isHalfTy();
+			auto k = [&](double v) -> Value * { return ConstantFP::get(t, v); };
+			Value *y = c->getArgOperand(0), *x = op == "atan" ? k(1) : c->getArgOperand(1);
+			Value *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x), *ay = b.CreateUnaryIntrinsic(Intrinsic::fabs, y);
+			Value *hi = b.CreateBinaryIntrinsic(Intrinsic::maxnum, ax, ay), *lo = b.CreateBinaryIntrinsic(Intrinsic::minnum, ax, ay);
+			Value *a = b.CreateSelect(b.CreateFCmpOEQ(hi, k(0)), k(0), b.CreateFDiv(lo, hi));
+			if (precise)
+				a = b.CreateSelect(b.CreateFCmpOEQ(lo, ConstantFP::getInfinity(t)), k(1), a);
+			Value *sq = b.CreateFMul(a, a), *p = k(-0.00482253451);
+			for (double v : {0.0247340649, -0.0602031313, 0.0996847302, -0.140413284, 0.199742138, -0.333323926})
+				p = b.CreateFAdd(b.CreateFMul(p, sq), k(v));
 			r = b.CreateFAdd(b.CreateFMul(b.CreateFMul(p, sq), a), a);
-			r = b.CreateSelect(b.CreateFCmpOGT(ay, ax), b.CreateFSub(ConstantFP::get(t, 1.5707963267948966), r), r);
-			r = b.CreateSelect(b.CreateFCmpOLT(x, zero), b.CreateFSub(ConstantFP::get(t, 3.141592653589793), r), r);
-			r = b.CreateSelect(b.CreateFCmpOLT(y, zero), b.CreateFNeg(r), r);
+			r = b.CreateSelect(b.CreateFCmpOGT(ay, ax), b.CreateFSub(k(M_PI / 2), r), r);
+			Value *side = precise ? b.CreateBinaryIntrinsic(Intrinsic::copysign, k(1), x) : x;
+			r = b.CreateSelect(b.CreateFCmpOLT(side, k(0)), b.CreateFSub(k(M_PI), r), r);
+			if (precise)
+				r = b.CreateSelect(b.CreateFCmpUNO(x, y), ConstantFP::getNaN(t), r);
+			r = b.CreateBinaryIntrinsic(Intrinsic::copysign, r, y);
 		} else if (op == "max3.u" || op == "max3.s" || op == "min3.u" || op == "min3.s" || op == "median3.u" || op == "median3.s") {
 			// (a, b, c) of integers; the median: max(min(a, b), min(max(a, b), c))
 			const bool u = op.ends_with(".u");
@@ -3289,7 +3452,7 @@ static std::string legalize(Function &k) {
 			r = c->getArgOperand(0);
 		} else if (op == "abs.s") {
 			r = b.CreateIntrinsic(Intrinsic::abs, {c->getType()}, {c->getArgOperand(0), b.getFalse()});
-		} else if (Value *derived = derivedMath(b, op, c)) {
+		} else if (Value *derived = derivedMath(b, op, c, !fast)) {
 			r = derived;
 		} else if (op == "abs_diff.s" || op == "abs_diff.u") {
 			// Metal absdiff(a, b): unsigned |a - b| without signed overflow (AppleGVAHEVCEncoder's frameStats16x16Tex)
