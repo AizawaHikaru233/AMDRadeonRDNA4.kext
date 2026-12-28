@@ -132,6 +132,16 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
  * function that reads them. The PV host leaves them 0. */
 #define RDNA4_MTLC_STATE_VIEW 0xd30u
 #define RDNA4_MTLC_STATE_INTO 0xd34u /* u32 layer, u32 viewport */
+/* The u64 address of the command buffer's log, for shaders that write one (os_log), 0: none. Of the state page for a draw's stages, of a
+ * kernel's table past its samplers; the native driver's only. The log: {u32 bytes of room for records, u32 the least level written (0 debug,
+ * info, notice, error, 4 fault), u32 bytes used, more than the room once a record did not fit, u32 0}, then the records, one after the other
+ * (air2amdgpu.cpp's lowerLogs). */
+#define RDNA4_MTLC_STATE_LOG 0xd40u
+#define RDNA4_MTLC_KERNEL_TABLE_LOG 0x3f8u
+#define RDNA4_MTLC_LOG_CAPACITY 0u
+#define RDNA4_MTLC_LOG_LEVEL 4u
+#define RDNA4_MTLC_LOG_USED 8u
+#define RDNA4_MTLC_LOG_RECORDS 16u
 /* An indirect command buffer that shaders encode into (Metal's command_buffer): its handle is the address of a header, the u32 count of its
  * commands first, and a record a command after it. A command's record, as u32 (the 64-bit ones two of them): what a shader or the CPU has
  * set of it, everything else 0. Reset clears the first RDNA4_MTLC_ICB_CLEARED, the masks of what is set past them included. */

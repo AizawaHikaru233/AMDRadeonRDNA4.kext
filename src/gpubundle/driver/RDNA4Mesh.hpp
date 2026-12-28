@@ -156,8 +156,6 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 - (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return _maxGroups; }
 - (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return _maxMeshThreads; }
 - (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return _object ? _maxObjectThreads : 0; }
-- (NSUInteger)meshThreadExecutionWidth { return 32; }
-- (NSUInteger)objectThreadExecutionWidth { return _object ? 32 : 0; }
 - (MTLSize)requiredThreadsPerMeshThreadgroup { return MTLSizeMake(0, 0, 0); }
 - (MTLSize)requiredThreadsPerObjectThreadgroup { return MTLSizeMake(0, 0, 0); }
 @end
@@ -501,7 +499,12 @@ static NSMutableArray<RDNA4MTLBuffer *> *gMeshArenas;   // (gMeshArenaLock) unus
 	}                                                                                                                                  \
 	-(void)set##Stage##SamplerState : (id<MTLSamplerState>)s lodMinClamp : (float)lo lodMaxClamp : (float)hi atIndex : (NSUInteger)i    \
 	{                                                                                                                                  \
-		[[self meshStages]->stage setSamplerState:s atIndex:i]; /* (the sampler's own clamps, as the vertex stage's) */               \
+		[[self meshStages]->stage setSamplerState:s lodMinClamp:lo lodMaxClamp:hi atIndex:i];                                          \
+	}                                                                                                                                  \
+	-(void)set##Stage##SamplerStates : (const id<MTLSamplerState> __unsafe_unretained[])s lodMinClamps : (const float[])lo              \
+	                    lodMaxClamps : (const float[])hi withRange : (NSRange)r                                                        \
+	{                                                                                                                                  \
+		[[self meshStages]->stage setSamplerStates:s lodMinClamps:lo lodMaxClamps:hi withRange:r];                                     \
 	}
 RDNA4_MESH_STAGE(Mesh, mesh)
 RDNA4_MESH_STAGE(Object, object)

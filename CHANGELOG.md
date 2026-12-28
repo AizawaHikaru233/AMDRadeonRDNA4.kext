@@ -32,6 +32,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
 - #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
   a GPU hang or a crash.
+- **Metal 3 methods that were missing**: shader logging (`MTLLogState`, `os_log` in shaders), shared texture handles, memory owners
+  (`setOwnerWithIdentity:`), errors that name the encoder that failed, the limits a render pipeline reports, sampler settings with
+  their own level-of-detail range for mesh and object functions, and what Metal's API validation asks a driver.
+  - `MTL_SHADER_VALIDATION=1` runs but reports nothing on this driver, so a command buffer's `logs` stay empty: Metal's own compiler puts
+    those checks into the shader, and this driver translates shaders itself.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2: `metal3-gaps-probe` and `shader-log-probe` 0 wrong, both of Metal's validation layers run, every
+    other probe as before, muted suite clean.
 - **5120x1440 monitors get their native size at 60 Hz** (issue 193; not yet run on such a monitor). The rule for request timings goes to
   5120 pixels across, and the surface for modes larger than the console is made for a 3840x2160 console too, as wide as the monitor's
   widest mode. DisplayPort, the only display at boot. `checkrule.py`: 0 of 66,000 values differ from Linux's in 3,000 random timings,

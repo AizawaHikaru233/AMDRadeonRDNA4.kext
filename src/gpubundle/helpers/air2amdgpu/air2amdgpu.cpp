@@ -2789,6 +2789,19 @@ static std::string legalize(Function &k) {
 			r = wrapTexel(texel);   // {texel, i8 0}
 		} else if (name.starts_with("fence_texture_")) {   // the thread's texture writes seen by its reads after: their memory, in order
 			b.CreateFence(AtomicOrdering::AcquireRelease, ctx.getOrInsertSyncScopeID("agent"));
+		} else if (name == "rdna4_log") {   // (lowerLogs) the address of the command buffer's log, from the stage's table
+			static const bool native = getenv("RDNA4_DRAW_SCRATCH") != nullptr;   // (the paravirtual host's tables have none)
+			unsigned sizes = 0;
+			if (!native) {
+				r = b.getInt64(0);
+			} else if (k.getCallingConv() == CallingConv::AMDGPU_PS) {   // (a helper lane's writes are dropped, so are its logs)
+				r = b.CreateSelect(b.CreateIntrinsic(Intrinsic::amdgcn_ps_live, {}), fragmentWord(RDNA4_MTLC_STATE_LOG - 0x800u, b.getInt64Ty()), b.getInt64(0));
+			} else if (!k.getFnAttribute("rdna4-size-x-arg").getValueAsString().getAsInteger(10, sizes)) {
+				Value *at = b.CreateIntToPtr(b.CreateAdd(k.getArg(sizes + 6), b.getInt64(RDNA4_MTLC_KERNEL_TABLE_LOG)), PointerType::get(ctx, 4));
+				r = b.CreateAlignedLoad(b.getInt64Ty(), at, Align(8));
+			} else {
+				r = fragmentWord(RDNA4_MTLC_STATE_LOG - 0x400u, b.getInt64Ty());   // (the vertex stage's table)
+			}
 		} else if (name.starts_with("get_sample_position.")) {   // the pass's, as the rasteriser has them (RDNA4_MTLC_TABLE_SAMPLE_POSITIONS)
 			Value *all = k.getCallingConv() == CallingConv::AMDGPU_PS ? fragmentWord(RDNA4_MTLC_TABLE_SAMPLE_POSITIONS, b.getInt64Ty()) : b.getInt64(0);
 			Value *sample = b.CreateShl(b.CreateAnd(c->getArgOperand(0), 7), 3);
@@ -6765,6 +6778,109 @@ static std::string lowerIndirectCommands(Module &m) {
 	return "";
 }
 
+// Shader logging (metal_logging, -fmetal-enable-logging): os_log's methods take their arguments as a C variadic function does and give
+// them to air.os_log. Each call becomes a record in the command buffer's log (RDNA4_MTLC_LOG_*; air.rdna4_log is its address, 0 none),
+// laid out as Metal's own decoder reads it: {u32 bytes, u32 bytes of arguments, u32 os_log type, u8 1: the default logger, u8 written,
+// u16 0}, then the logger's subsystem and category (not the default one's) and the format as C strings, then the arguments, each at its
+// natural alignment from the first. "" or why not.
+static std::string lowerLogs(Module &m) {
+	Function *log = m.getFunction("air.os_log");
+	if (!log)
+		return "";
+	const DataLayout &dl = m.getDataLayout();
+	SmallVector<Function *, 6> methods;
+	for (User *u : log->users())
+		if (auto *c = dyn_cast<CallInst>(u); c && c->getCalledFunction() == log && c->getFunction()->isVarArg() && c->arg_size() == 6)
+			methods.push_back(c->getFunction());
+		else
+			return "a log call of a form not supported yet";
+	FunctionCallee address = m.getOrInsertFunction("air.rdna4_log", Type::getInt64Ty(m.getContext()));
+	for (Function *f : methods) {
+		const CallInst *inner = nullptr;
+		for (const Instruction &i : instructions(*f))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() == log)
+				inner = c;
+		for (User *u : make_early_inc_range(f->users())) {
+			auto *c = dyn_cast<CallInst>(u);
+			if (!c || c->getCalledFunction() != f)
+				return "a log method used as a pointer is not supported";
+			// what the method gives air.os_log: a constant, or an argument of its own
+			auto given = [&](unsigned i) -> Value * {
+				Value *v = inner->getArgOperand(i)->stripPointerCasts();
+				auto *a = dyn_cast<Argument>(v);
+				return a ? c->getArgOperand(a->getArgNo()) : isa<Constant>(v) ? v : nullptr;
+			};
+			auto *logger = dyn_cast<GlobalVariable>(c->getArgOperand(0)->stripPointerCasts());
+			if (!logger)
+				return "a log through a logger that is not one of the program's is not supported";
+			const auto *names = logger->hasInitializer() ? dyn_cast<ConstantStruct>(logger->getInitializer()) : nullptr;
+			Value *type = given(2);
+			const auto *size = dyn_cast_or_null<ConstantInt>(given(5));
+			StringRef strings[3];   // the subsystem, the category, the format
+			if (!type || !given(3) || !getConstantStringInfo(given(3), strings[2]))
+				return "a log whose format is not a literal is not supported";
+			for (unsigned i = 0; names && i < 2; i++)
+				if (!getConstantStringInfo(names->getOperand(i), strings[i]))
+					names = nullptr;
+			if (logger->getName().contains("os_log_disabled")) {
+				c->eraseFromParent();
+				continue;
+			}
+			IRBuilder<> b(c);
+			Type *const u8 = b.getInt8Ty(), *const u32 = b.getInt32Ty(), *const u64 = b.getInt64Ty();
+			SmallVector<Value *, 128> bytes(16, b.getInt8(0));
+			bytes[12] = b.getInt8(!names), bytes[13] = b.getInt8(1);
+			for (unsigned i = names ? 0 : 2; i < 3; i++) {
+				for (const char ch : strings[i])
+					bytes.push_back(b.getInt8(static_cast<uint8_t>(ch)));
+				bytes.push_back(b.getInt8(0));
+			}
+			const size_t first = bytes.size();
+			for (unsigned i = f->arg_size(); i < c->arg_size(); i++) {
+				Value *v = c->getArgOperand(i);
+				bytes.resize(first + alignTo(bytes.size() - first, dl.getABITypeAlign(v->getType())), b.getInt8(0));
+				const size_t end = bytes.size() + dl.getTypeAllocSize(v->getType());
+				Type *whole = b.getIntNTy(static_cast<unsigned>(dl.getTypeSizeInBits(v->getType())));
+				v = v->getType()->isPointerTy() ? b.CreatePtrToInt(v, whole) : b.CreateBitCast(v, whole);
+				for (unsigned bit = 0; bit < whole->getIntegerBitWidth(); bit += 8)
+					bytes.push_back(b.CreateZExtOrTrunc(b.CreateLShr(v, bit), u8));
+				bytes.resize(end, b.getInt8(0));
+			}
+			const uint32_t arguments = static_cast<uint32_t>(bytes.size() - first);
+			if (size && size->getZExtValue() != arguments && !size->isMinusOne())
+				return "a log's arguments of a type not supported yet";
+			bytes.resize((bytes.size() + 4) & ~size_t(3), b.getInt8(0));
+			const uint32_t total = static_cast<uint32_t>(bytes.size());
+
+			Value *at = b.CreateCall(address);
+			b.SetInsertPoint(SplitBlockAndInsertIfThen(b.CreateICmpNE(at, b.getInt64(0)), c, false));
+			auto word = [&](Value *offset) { return b.CreateIntToPtr(b.CreateAdd(at, b.CreateZExt(offset, u64)), PointerType::get(m.getContext(), 1)); };
+			auto read = [&](unsigned offset) { return b.CreateAlignedLoad(u32, word(b.getInt32(offset)), Align(4)); };
+			// from debug (2) through info (1), default (0) and error (16) to fault (17): 0 to 4
+			type = b.CreateZExtOrTrunc(type, u32);
+			Value *level = b.CreateSelect(b.CreateICmpUGE(type, b.getInt32(16)), b.CreateSub(type, b.getInt32(13)), b.CreateSub(b.getInt32(2), type));
+			Value *capacity = read(RDNA4_MTLC_LOG_CAPACITY);
+			Value *wanted = b.CreateAnd(b.CreateICmpUGE(level, read(RDNA4_MTLC_LOG_LEVEL)), b.CreateICmpULT(read(RDNA4_MTLC_LOG_USED), capacity));
+			b.SetInsertPoint(SplitBlockAndInsertIfThen(wanted, b.GetInsertPoint(), false));
+			Value *used = b.CreateAtomicRMW(AtomicRMWInst::Add, word(b.getInt32(RDNA4_MTLC_LOG_USED)), b.getInt32(total), Align(4), AtomicOrdering::Monotonic,
+			                                m.getContext().getOrInsertSyncScopeID("agent"));
+			b.SetInsertPoint(SplitBlockAndInsertIfThen(b.CreateICmpULE(b.CreateAdd(used, b.getInt32(total)), capacity), b.GetInsertPoint(), false));
+			for (uint32_t i = 0; i < total; i += 4) {
+				Value *w = i == 0 ? b.getInt32(total) : i == 4 ? b.getInt32(arguments) : i == 8 ? type : nullptr;
+				for (unsigned k = 0; k < 4 && i >= 12; k++) {
+					Value *one = b.CreateShl(b.CreateZExt(bytes[i + k], u32), 8 * k);
+					w = w ? b.CreateOr(w, one) : one;
+				}
+				b.CreateAlignedStore(w, word(b.CreateAdd(used, b.getInt32(RDNA4_MTLC_LOG_RECORDS + i))), Align(4));
+			}
+			c->eraseFromParent();
+		}
+		f->eraseFromParent();
+	}
+	log->eraseFromParent();
+	return "";
+}
+
 static std::string translate(StringRef input, StringRef requested, Kernel &out) {
 	const bool primitiveId = requested.consume_back(kPrimitiveId);
 	const bool drawsMesh = requested.consume_back(kMeshVertex);   // the vertex function that draws what this mesh function makes
@@ -6800,6 +6916,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		if (const std::string why = linkLibraries(*m, libraries, fname); !why.empty())
 			return why;
 	if (const std::string why = lowerIndirectCommands(*m); !why.empty())
+		return why;
+	if (const std::string why = lowerLogs(*m); !why.empty())
 		return why;
 	Function *air = m->getFunction(fname);
 	for (const char *list : {"air.vertex", "air.fragment"})
