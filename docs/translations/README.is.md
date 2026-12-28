@@ -131,7 +131,7 @@ og hjálparforrit þýðir þá yfir í gfx1201 (`src/gpubundle/helpers/air2amdg
   litaviðhengi (colour attachments), blöndun (líka dual-source blending), dýptar- og stencil-prófanir, 2x, 4x og 8x
   fjölsýnataka (multisampling), sRGB, áferðir (textures) með mip-stigum, áferðarsýnir og -fylki, þrívíðar áferðir,
   IOSurfaces.
-- **Geislarakning**: hröðunarformgerðir (acceleration structures, fyrir þríhyrninga, afmörkunarkassa og tilvik),
+- **Geislarakning**: hröðunarformgerðir (acceleration structures, fyrir þríhyrninga, afmörkunarkassa, ferla og tilvik),
   geislafyrirspurnir (ray queries) og skurðföll (intersection functions) í shaderum, á geislahröðlum kortsins —
   geislaraktir skuggar MetalQuake.
 - Þrívíddarleikir: MetalQuake með HDR á 4K-skjá á um 160 römmum á sekúndu.

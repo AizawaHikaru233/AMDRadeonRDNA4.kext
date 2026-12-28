@@ -32,6 +32,15 @@ otherwise). The newest version is on top. How versions and branches work is in `
   @shaderforge). `huge-grid-probe`: 0 of 11 grids wrong.
 - #202 to #206 together on the RX 9070 XT, macOS Tahoe 26.6.2: sleep and wake, every probe, the MLX checks and the muted suite, without
   a GPU hang or a crash.
+- **Curves in ray tracing** (`MTLAccelerationStructureCurveGeometryDescriptor`): round and flat, every basis (B-spline, Catmull-Rom, linear,
+  Bezier) and end cap, for intersectors, intersection queries and intersection function tables, through instances, with primitive data. A
+  ray is tested against the curve itself (`rtcurve.h`), not against triangles made of it. A shader has to ask for `curve_data` or say
+  that it expects curves (`assume_geometry_type`), otherwise it passes them over; Apple's GPUs find them either way. Where two flat
+  straight segments overlap on the inside of a bend, the nearer hit is taken, which can be the other segment than on Apple's. Curves in
+  motion are not supported, as nothing in motion is.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2: `curve-probe` 0 wrong, 36 kinds of curves with 4,096 rays each, every hit where the CPU's
+    reference has it. The reference itself was compared with an M5. Every other probe as before, muted suite clean. Ray shaders
+    without curves compile to the same instructions as before.
 - **Metal 3 methods that were missing**: shader logging (`MTLLogState`, `os_log` in shaders), shared texture handles, memory owners
   (`setOwnerWithIdentity:`), errors that name the encoder that failed, the limits a render pipeline reports, sampler settings with
   their own level-of-detail range for mesh and object functions, and what Metal's API validation asks a driver.

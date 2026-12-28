@@ -127,7 +127,7 @@ AIR and are translated to gfx1201 by a helper (`src/gpubundle/helpers/air2amdgpu
   vertex descriptors (dynamic strides too), up to eight colour attachments, blending (dual-source blending too), the
   depth and stencil tests, 2x, 4x and 8x multisampling, sRGB, textures with mip levels, texture views and arrays, 3D
   textures, IOSurfaces.
-- **Ray tracing**: acceleration structures (triangles, bounding boxes and instances), ray queries and intersection
+- **Ray tracing**: acceleration structures (triangles, bounding boxes, curves and instances), ray queries and intersection
   functions in shaders, on the card's ray accelerators — MetalQuake's ray-traced shadows.
 - 3D games: MetalQuake in HDR on a 4K display at about 160 frames a second.
 - Mesh and object shaders, tessellation, function pointers, dynamic libraries, binary archives, indirect command buffers

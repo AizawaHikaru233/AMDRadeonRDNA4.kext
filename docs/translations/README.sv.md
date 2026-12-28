@@ -130,7 +130,7 @@ som Apples AIR och översätts till gfx1201 av ett hjälpprogram (`src/gpubundle
   restart), vertex descriptors (även med dynamiska strides), upp till åtta färgbilagor (colour attachments), blending
   (även dual-source blending), djup- och stenciltester, 2x, 4x och 8x multisampling, sRGB, texturer med mip-nivåer,
   texturvyer och -arrayer, 3D-texturer, IOSurfaces.
-- **Ray tracing**: accelerationsstrukturer (trianglar, bounding boxes och instanser), ray queries och intersection
+- **Ray tracing**: accelerationsstrukturer (trianglar, bounding boxes, kurvor och instanser), ray queries och intersection
   functions i shaders, på kortets ray accelerators — MetalQuakes ray-tracade skuggor.
 - 3D-spel: MetalQuake med HDR på en 4K-skärm i omkring 160 bildrutor per sekund.
 - Mesh- och object-shaders, tessellering, funktionspekare, dynamiska bibliotek, binary archives, indirect command

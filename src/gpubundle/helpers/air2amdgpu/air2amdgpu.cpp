@@ -1684,14 +1684,16 @@ static void loadsThroughSelects(Function &k) {
 }
 
 // An intersector's or a query's settings as rtlib.c takes them (RtHow in rtquery.h), from the call's nine words before its last one or two
-// flags: winding, triangle cull mode, geometry cull mode, opacity cull mode, forced opacity, the geometry's types, then curves' (none here).
+// flags: winding, triangle cull mode, geometry cull mode, opacity cull mode, forced opacity, the geometry's types, then curves' (promises, not kept).
 // With instances the first flag is identity transforms; accept any intersection is the last.
 static constexpr struct RtSetting { unsigned mask, shift; } kRtSettings[] = {{1, 1}, {3, kRtCullShift}, {7, kRtGeometryShift}, {3, kRtOpacityShift}, {3, kRtForcedShift}, {7, kRtTypeShift}};
 static Value *raySettings(IRBuilder<> &b, CallInst *c, bool instances) {
+	const bool curves = c->getCalledFunction()->getName().contains(".curve_data");
 	const unsigned last = c->arg_size() - 1, first = last - (instances ? 1 : 0) - 9;
 	Value *how = b.CreateZExt(c->getArgOperand(last), b.getInt32Ty());
 	for (unsigned i = 0; i < 6; i++)
 		how = b.CreateOr(how, b.CreateShl(b.CreateAnd(c->getArgOperand(first + i), kRtSettings[i].mask), kRtSettings[i].shift));
+	how = b.CreateOr(how, curves ? b.getInt32(kRtCurves) : b.CreateShl(b.CreateAnd(c->getArgOperand(first + 5), 4), 13));
 	return instances ? b.CreateOr(how, b.CreateShl(b.CreateZExt(c->getArgOperand(last - 1), b.getInt32Ty()), kRtIdentityShift)) : how;
 }
 
@@ -1725,23 +1727,24 @@ static Value *callRtlib(IRBuilder<> &b, const char *name, Type *result, ArrayRef
 
 static Value *lanes3(IRBuilder<> &b, Value *v, int first) { return b.CreateShuffleVector(v, {first, first + 1, first + 2}); }
 
-// Metal's ray query (air.intersect[.instancing][.triangle_data][.world_space_data]: rayArguments, then the intersection function table,
+// Metal's ray query (air.intersect[.instancing][.triangle_data][.curve_data][.world_space_data]: rayArguments, then the intersection function table,
 // which is null: the only one taken) as a call of rtlib.c's rdna4_rt_intersect, which linkRayQueries links in after retargeting; its
 // lanes into AIR's result {i32 type, float distance, i32 primitive id, i32 geometry index, ptr primitive data}, then with instancing
-// {i32 instance id, i32 user instance id}, with triangle data {<2 x float> barycentrics, i1 front facing}, with world space data the hit
+// {i32 instance id, i32 user instance id}, with triangle data {<2 x float> barycentrics, i1 front facing}, with curve data {float curve parameter}, with world space data the hit
 // instance's world-to-object and object-to-world transforms as 4 + 4 float3 columns. Null for another shape.
 static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty();
 	auto *st = dyn_cast<StructType>(c->getType());
 	auto *v2 = FixedVectorType::get(f32, 2), *v3 = FixedVectorType::get(f32, 3), *v16 = FixedVectorType::get(f32, 16);
-	const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), world = name.ends_with(".world_space_data");
-	const unsigned at = instances ? 7 : 5;   // the triangle data's first field
-	const unsigned fields = at + (triangles ? 2 : 0) + (world ? 8 : 0);
+	const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
+	           world = name.ends_with(".world_space_data");
+	const unsigned at = instances ? 7 : 5, more = at + (triangles ? 2 : 0), matrices = more + (curves ? 1 : 0);   // the triangle data's first field, the curve's, the transforms'
+	const unsigned fields = matrices + (world ? 8 : 0);
 	if (!st || st->getNumElements() != fields || st->getElementType(0) != i32 || st->getElementType(1) != f32 || !st->getElementType(4)->isPointerTy() ||
 	    (instances && (st->getElementType(5) != i32 || st->getElementType(6) != i32)) ||
-	    (triangles && (st->getElementType(at) != v2 || !st->getElementType(at + 1)->isIntegerTy(1))))
+	    (triangles && (st->getElementType(at) != v2 || !st->getElementType(at + 1)->isIntegerTy(1))) || (curves && st->getElementType(more) != f32))
 		return nullptr;
-	for (unsigned i = at + (triangles ? 2 : 0); i < fields; i++)
+	for (unsigned i = matrices; i < fields; i++)
 		if (st->getElementType(i) != v3)
 			return nullptr;
 	const SmallVector<Value *, 12> args = rayArguments(b, c, 0, instances);
@@ -1761,22 +1764,25 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 		r = b.CreateInsertValue(b.CreateInsertValue(r, bitsOf(7), 5), bitsOf(8), 6);
 	if (triangles)
 		r = b.CreateInsertValue(b.CreateInsertValue(r, b.CreateShuffleVector(h, {4, 5}), at), b.CreateTrunc(bitsOf(6), b.getInt1Ty()), at + 1);
+	if (curves)
+		r = b.CreateInsertValue(r, b.CreateSelect(b.CreateICmpEQ(bitsOf(0), b.getInt32(3)), lane(4), ConstantFP::get(f32, 0)), more);
 	if (world) {
 		const char *names[2] = {"rdna4_rt_world_to_object", "rdna4_rt_object_to_world"};
 		for (unsigned t = 0; t < 2; t++) {
 			Value *mat = callRtlib(b, names[t], v16, {args[8], bitsOf(7)});
 			for (unsigned col = 0; col < 4; col++)
-				r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), at + 2 + 4 * t + col);
+				r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), matrices + 4 * t + col);
 		}
 	}
 	return r;
 }
 
-// A function of Metal's intersection_query (air.<function>_intersection_query[.instancing][.triangle_data], its first argument the query)
+// A function of Metal's intersection_query (air.<function>_intersection_query[.instancing][.triangle_data][.curve_data], its first argument the query)
 // on an RtQuery (rtquery.h): what walks is rtlib.c's, what asks for a field reads it. Null for one that is not supported.
 static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	LLVMContext &ctx = b.getContext();
-	const auto [function, tags] = name.split("_intersection_query");
+	auto [function, tags] = name.split("_intersection_query");
+	tags.consume_back(".curve_data");
 	if (tags != "" && tags != ".instancing" && tags != ".triangle_data" && tags != ".instancing.triangle_data")
 		return nullptr;
 	const bool instances = tags.contains("instancing");
@@ -1809,7 +1815,7 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	}
 	if (function == "next")
 		return b.CreateTrunc(callRtlib(b, "rdna4_rq_next", i32, {q}), b.getInt1Ty());
-	if (function == "commit_triangle_intersection")
+	if (function == "commit_triangle_intersection" || function == "commit_curve_intersection")
 		return callRtlib(b, "rdna4_rq_commit", none, {q, ConstantFP::get(f32, 0)});
 	if (function == "commit_bounding_box_intersection")
 		return callRtlib(b, "rdna4_rq_commit", none, {q, c->getArgOperand(1)});
@@ -1838,7 +1844,7 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	const size_t hit = committed ? offsetof(RtQuery, committed) : offsetof(RtQuery, candidate);
 	const StringRef what = function.split(committed ? "_committed_" : "_candidate_").second;
 	static const std::map<std::string, size_t> words = {   // (each of the type the call returns: a word or a float)
-		{"intersection_type", offsetof(RtHit, type)}, {"distance", offsetof(RtHit, distance)}, {"triangle_distance", offsetof(RtHit, distance)},
+		{"intersection_type", offsetof(RtHit, type)}, {"distance", offsetof(RtHit, distance)}, {"triangle_distance", offsetof(RtHit, distance)}, {"curve_distance", offsetof(RtHit, distance)}, {"curve_parameter", offsetof(RtHit, u)},
 		{"primitive_id", offsetof(RtHit, primitive)}, {"geometry_id", offsetof(RtHit, geometry)}, {"instance_id", offsetof(RtHit, instance)},
 		{"user_instance_id", offsetof(RtHit, user)}};
 	if (auto at = words.find(what.str()); at != words.end() && (c->getType() == i32 || c->getType() == f32))
@@ -6065,7 +6071,7 @@ static std::string lowerTableAccess(CallInst *c) {
 }
 
 // Intersections with an intersection function table, as Metal's own intersection_query (rayQueryCall): its walk stops at every box and every
-// triangle that is not opaque, and there the function the table has for it (src/kext/include/rdna4mtlc.h) says whether it is hit, in a
+// triangle or curve that is not opaque, and there the function the table has for it (src/kext/include/rdna4mtlc.h) says whether it is hit, in a
 // switch as lowerFunctionTables'. `targets`: the linked functions by their numbers.
 static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_t, Function *>> targets, uint32_t tag) {
 	LLVMContext &ctx = m.getContext();
@@ -6095,8 +6101,9 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 				return why;
 			continue;
 		}
-		const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), world = name.ends_with(".world_space_data");
-		std::string tags = (instances ? ".instancing" : "") + std::string(triangles ? ".triangle_data" : "");
+		const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
+		           world = name.ends_with(".world_space_data");
+		std::string tags = (instances ? ".instancing" : "") + std::string(triangles ? ".triangle_data" : "") + (curves ? ".curve_data" : "");
 		const unsigned at = instances ? 6 : 5;   // the table; its payload and the payload's size follow
 		auto *result = dyn_cast<StructType>(c->getType());
 		if (name != "intersect" + tags + (world ? ".world_space_data" : "") || c->arg_size() < at + 13 || !result)
@@ -6137,7 +6144,7 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 		SwitchInst *which = b.CreateSwitch(b.CreateSelect(has, b.CreateAlignedLoad(i64, slot, Align(8)), b.getInt64(0)), opaque);
 		b.SetInsertPoint(opaque);
 		BasicBlock *take = block("ray.take");
-		b.CreateCondBr(b.CreateICmpEQ(kind, b.getInt32(1)), take, loop);
+		b.CreateCondBr(b.CreateICmpNE(kind, b.getInt32(2)), take, loop);
 		b.SetInsertPoint(take);
 		call(b, "commit_triangle_intersection", none);
 		b.CreateBr(loop);
@@ -6148,13 +6155,14 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 				continue;
 			const std::string named = "the intersection function " + fn->getName().str();
 			const std::string of = mdString(md->second, 3);
-			if (of != "air.triangle" && of != "air.bounding_box")
+			const unsigned takes = of == "air.triangle" ? 1 : of == "air.bounding_box" ? 2 : of == "air.curve" ? 3 : 0;   // (RtHit's type)
+			if (!takes)
 				return named + " is for " + of + ", which is not supported yet";
-			const bool box = of == "air.bounding_box";
+			const bool box = takes == 2;
 			BasicBlock *begin = block("ray.function"), *body = block("ray.call"), *accepted = block("ray.accepted"), *went = block("ray.went");
 			which->addCase(b.getInt64(n), begin);
 			b.SetInsertPoint(begin);
-			b.CreateCondBr(b.CreateICmpEQ(kind, b.getInt32(box ? 2 : 1)), body, loop);
+			b.CreateCondBr(b.CreateICmpEQ(kind, b.getInt32(takes)), body, loop);
 			b.SetInsertPoint(body);
 			SmallVector<Value *, 16> args(fn->arg_size(), nullptr);
 			Value *nearest = call(b, "get_ray_min_distance", f32), *farthest = call(b, "get_committed_distance", f32);
@@ -6170,6 +6178,7 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 					{"air.geometry_intersection_function_table_offset", {"get_candidate_geometry_function", 'i'}},
 					{"air.instance_intersection_function_table_offset", {"get_candidate_instance_function", 'i'}},
 					{"air.distance", {"get_candidate_triangle_distance", 'f'}}, {"air.barycentric_coord", {"get_candidate_triangle_barycentric_coord", '2'}},
+					{"air.curve_parameter", {"get_candidate_curve_parameter", 'f'}},
 					{"air.front_facing", {"is_candidate_triangle_front_facing", 'b'}}, {"air.opaque_primitive", {"is_candidate_opaque", 'b'}},
 					{"air.primitive_data", {"get_candidate_primitive_data", 'p'}},
 					{"air.object_to_world_transform", {"get_candidate_object_to_world_transform", 'm'}},
@@ -6250,6 +6259,8 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 			put(call(b, "get_committed_triangle_barycentric_coord", v2));
 			put(call(b, "is_committed_triangle_front_facing", i1));
 		}
+		if (curves)
+			put(b.CreateSelect(b.CreateICmpEQ(b.CreateExtractValue(r, 0), b.getInt32(3)), call(b, "get_committed_curve_parameter", f32), ConstantFP::get(f32, 0)));
 		for (const char *matrix : {"get_committed_world_to_object_transform", "get_committed_object_to_world_transform"})
 			for (unsigned col = 0; world && col < 4; col++)
 				put(b.CreateExtractValue(call(b, matrix, columns), col));

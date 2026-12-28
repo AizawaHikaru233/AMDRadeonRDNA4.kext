@@ -129,7 +129,7 @@ d'AIR d'Apple et sont traduits en gfx1201 par un utilitaire (`src/gpubundle/help
   indirects, primitive restart), les vertex descriptors (strides dynamiques compris), jusqu'à huit attachements de
   couleur, le blending (dual-source blending compris), les tests de profondeur et de stencil, le multisampling 2x, 4x et
   8x, le sRGB, les textures avec niveaux de mip, les vues et tableaux de textures, les textures 3D, les IOSurfaces.
-- **Ray tracing** : structures d'accélération (triangles, boîtes englobantes et instances), ray queries et fonctions
+- **Ray tracing** : structures d'accélération (triangles, boîtes englobantes, courbes et instances), ray queries et fonctions
   d'intersection dans les shaders, sur les accélérateurs de rayons de la carte — les ombres en ray tracing de
   MetalQuake.
 - Jeux 3D : MetalQuake en HDR sur un écran 4K à environ 160 images par seconde.

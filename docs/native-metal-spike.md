@@ -191,8 +191,9 @@ Intersection function tables, also 2026-12-26: an intersection that has a table 
 table is memory: `src/kext/include/rdna4mtlc.h` has its layout. Where it has no function a triangle is hit and a box is not, as on an M5.
 A mesh pipeline's object and mesh functions take only private linked functions (`test/intersection-function-probe.mm`).
 
-Not yet: motion, curves, refits that keep the tree (one is a build afresh), RDNA4's hardware BVH instructions
-(`image_bvh*_intersect_ray`, which want the hardware's node format), building on the GPU.
+Curves: a segment is kept as a cubic Bezier curve in front of its primitive data, and the shader tests the ray against that
+(`rtcurve.h`, `test/curve-probe.mm`).
+Not yet: motion, refits that keep the tree (one is a build afresh), the card's own triangle tests, building on the GPU.
 
 ## Gate 6: apps, not only root
 

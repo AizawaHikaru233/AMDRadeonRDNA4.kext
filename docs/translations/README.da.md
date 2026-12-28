@@ -128,7 +128,7 @@ AIR og oversættes til gfx1201 af et hjælpeprogram (`src/gpubundle/helpers/air2
   restart), vertex descriptors (også med dynamiske strides), op til otte farve-attachments, blending (også dual-source
   blending), dybde- og stenciltest, 2x, 4x og 8x multisampling, sRGB, teksturer med mip-niveauer, teksturvisninger og
   -arrays, 3D-teksturer, IOSurfaces.
-- **Ray tracing**: accelerationsstrukturer (trekanter, bounding boxes og instanser), ray queries og intersection
+- **Ray tracing**: accelerationsstrukturer (trekanter, bounding boxes, kurver og instanser), ray queries og intersection
   functions i shadere, på kortets ray accelerators — MetalQuakes ray-tracede skygger.
 - 3D-spil: MetalQuake i HDR på en 4K-skærm med omkring 160 billeder i sekundet.
 - Mesh- og object-shadere, tessellation, funktionspointere, dynamiske biblioteker, binary archives, indirect command

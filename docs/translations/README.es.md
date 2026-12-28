@@ -129,7 +129,7 @@ AIR de Apple y un programa auxiliar los traduce a gfx1201 (`src/gpubundle/helper
   instanciados, indirectos, reinicio de primitivas), descriptores de vértices (también con pasos dinámicos), hasta ocho
   adjuntos de color, fusión (también fusión de doble fuente), las pruebas de profundidad y de stencil, multimuestreo 2x,
   4x y 8x, sRGB, texturas con niveles de mip, vistas y arreglos de texturas, texturas 3D, IOSurfaces.
-- **Trazado de rayos**: estructuras de aceleración (triángulos, cajas delimitadoras e instancias), consultas de rayos y
+- **Trazado de rayos**: estructuras de aceleración (triángulos, cajas delimitadoras, curvas e instancias), consultas de rayos y
   funciones de intersección en los shaders, con los aceleradores de rayos de la tarjeta: las sombras con trazado de
   rayos de MetalQuake.
 - Juegos 3D: MetalQuake en HDR en una pantalla 4K a unos 160 fotogramas por segundo.

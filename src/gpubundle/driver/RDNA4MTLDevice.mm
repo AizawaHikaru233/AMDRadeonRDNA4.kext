@@ -45,7 +45,7 @@
  *
  * Gate 5: ray queries. Acceleration structures of triangle geometry are the device's own format (a stackless BVH, built by the CPU
  * as a command buffer's step, below); a kernel's intersect is translated into src/gpubundle/helpers/air2amdgpu/rtlib.c's traversal of it.
- * Instances since 4b18ea6; a refit is a build afresh. ponytail: no motion or curves.
+ * Instances since 4b18ea6; a refit is a build afresh. ponytail: no motion.
  *
  * The device exists only in processes started with RDNA4_NATIVE_MTL=1 (the init returns nil elsewhere, which Metal skips): published
  * for every process, it was made in ControlCenter and the like, which crashed on the first missing message (2026-11-19).
@@ -5413,11 +5413,21 @@ RDNA4_ANSWER_MISSING
 
 // ---- acceleration structures (gate 5)
 
+// A geometry of curves, or nil
+static MTLAccelerationStructureCurveGeometryDescriptor *rtCurveGeometry(MTLAccelerationStructureGeometryDescriptor *g) API_AVAILABLE(macos(14.0))
+{
+	return [g isKindOfClass:[MTLAccelerationStructureCurveGeometryDescriptor class]] ? (MTLAccelerationStructureCurveGeometryDescriptor *)g : nil;
+}
+
+// The bytes a primitive's data takes: what the app gave, after a curve's own (rtquery.h)
 static uint64_t rtDataStride(MTLAccelerationStructureGeometryDescriptor *g)
 {
+	uint64_t own = 0;
+	if (@available(macOS 14.0, *))
+		own = rtCurveGeometry(g) ? kRtCurveBytes : 0;
 	if (@available(macOS 13.0, *))
-		return g.primitiveDataBuffer ? (g.primitiveDataElementSize + 15) & ~15ull : 0;
-	return 0;
+		return own + (g.primitiveDataBuffer ? (g.primitiveDataElementSize + 15) & ~15ull : 0);
+	return own;
 }
 
 // What a build reads of a buffer from an offset on: the CPU's view, or `staged`, a copy out of the card's memory. Nil: *why says it.
@@ -5498,7 +5508,61 @@ static void rtMatrix(const uint8_t *from, BOOL rows, float m[3][4])
 			m[r][c] = rows ? f[4 * r + c] : f[3 * c + r];
 }
 
-// The triangles and boxes a descriptor describes, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
+// The segments of a geometry of curves: their boxes to `to`, their control points and what they are to `data`, `stride` bytes a segment
+static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uint32_t geom, RtTri *to, uint8_t *data, uint64_t stride) API_AVAILABLE(macos(14.0))
+{
+	const NSUInteger count = g.segmentCount, n = g.segmentControlPointCount;
+	const RtFormat format = rtFormat(g.controlPointFormat);
+	const BOOL half = g.radiusFormat == MTLAttributeFormatHalf, straight = g.curveBasis == MTLCurveBasisLinear;
+	if (!format.type || (g.radiusFormat != MTLAttributeFormatFloat && !half))
+		return rdna4Error([NSString stringWithFormat:@"a curve geometry's control points in format %lu, radii in %lu", (unsigned long)g.controlPointFormat,
+		                                             (unsigned long)g.radiusFormat], 0);
+	if (n < 2 || n > 4 || straight != (n == 2) || (g.curveBasis == MTLCurveBasisCatmullRom && n != 4))
+		return rdna4Error([NSString stringWithFormat:@"a curve geometry of basis %ld with %lu control points a segment", (long)g.curveBasis, (unsigned long)n], 0);
+	std::vector<uint8_t> pStaged, rStaged, iStaged;
+	NSError *why = nil;
+	const NSUInteger points = g.controlPointCount, step = g.controlPointStride ?: (NSUInteger)format.bytes, width = half ? 2 : 4, radiusStep = g.radiusStride ?: width;
+	const BOOL wide = g.indexType == MTLIndexTypeUInt32;
+	const uint8_t *at = points ? rtInput(g.controlPointBuffer, g.controlPointBufferOffset, (points - 1) * step + format.bytes, pStaged, &why) : nullptr;
+	const uint8_t *radii = at ? rtInput(g.radiusBuffer, g.radiusBufferOffset, (points - 1) * radiusStep + width, rStaged, &why) : nullptr;
+	const uint8_t *ib = radii ? rtInput(g.indexBuffer, g.indexBufferOffset, count * (wide ? 4 : 2), iStaged, &why) : nullptr;
+	if (!ib)
+		return why ?: rdna4Error(@"a curve geometry without control points", 0);
+	auto index = [&](NSUInteger i) { return wide ? (uint64_t)((const uint32_t *)ib)[i] : (uint64_t)((const uint16_t *)ib)[i]; };
+	const uint64_t next = g.curveBasis == MTLCurveBasisBezier ? n - 1 : 1;   // from a segment's index to that of the one it is connected to
+	const RtFormat radius = { 1, half ? 'h' : 'f', (int)width };
+	for (NSUInteger i = 0; i < count; i++, to++, data += stride) {
+		const uint64_t first = index(i);
+		if (first + n > points)
+			return rdna4Error([NSString stringWithFormat:@"curve segment %lu of geometry %u reads past its control points", (unsigned long)i, geom], 0);
+		float p[4][4] = {}, b[4][4], r[3], lo[3], hi[3], widest = 0;
+		for (NSUInteger k = 0; k < n; k++) {
+			rtVertex(at + (first + k) * step, format, p[k]);
+			rtVertex(radii + (first + k) * radiusStep, radius, r);
+			p[k][3] = r[0];
+		}
+		rtBezier(p, (int)n, (int)g.curveBasis, b);
+		for (int k = 0; k < 4; k++)
+			widest = MAX(widest, fabsf(b[k][3]));
+		for (int a = 0; a < 3; a++) {
+			lo[a] = MIN(MIN(b[0][a], b[1][a]), MIN(b[2][a], b[3][a])) - widest;
+			hi[a] = MAX(MAX(b[0][a], b[1][a]), MAX(b[2][a], b[3][a])) + widest;
+			if (!(b[0][a] + b[1][a] + b[2][a] + b[3][a] + widest < INFINITY))   // (MIN and MAX pass a NaN over: rtPlaceable shall see it)
+				lo[a] = NAN;
+		}
+		memcpy(to->v, lo, 12), memcpy(to->v + 3, hi, 12), memcpy(to->v + 6, lo, 12);
+		// caps where no segment follows on; the straight pieces of one line are joined round, whatever the caps
+		const BOOL before = i && index(i - 1) + next == first, after = i + 1 < count && first + next == index(i + 1);
+		const uint32_t cap = (uint32_t)g.curveEndCaps, joint = straight ? 2 : 0;
+		const uint32_t what = (g.curveType == MTLCurveTypeFlat ? kRtCurveFlat : 0) | (straight ? kRtCurveStraight : 0) | (stride > kRtCurveBytes ? kRtCurveHasData : 0) |
+		                      (before ? joint : cap) << kRtCurveStartShift | (after ? joint : cap) << kRtCurveEndShift;
+		memcpy(data, b, sizeof b), memcpy(data + sizeof b, &what, 4);
+		rtPlaceable(to);
+	}
+	return nil;
+}
+
+// The triangles, boxes and curves a descriptor describes, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
 // an error.
 static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSMutableData *out, NSMutableData *data)
 {
@@ -5509,24 +5573,41 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 			[g isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]] ? (MTLAccelerationStructureTriangleGeometryDescriptor *)g : nil;
 		MTLAccelerationStructureBoundingBoxGeometryDescriptor *box =
 			[g isKindOfClass:[MTLAccelerationStructureBoundingBoxGeometryDescriptor class]] ? (MTLAccelerationStructureBoundingBoxGeometryDescriptor *)g : nil;
-		if (!t && !box)
-			return rdna4Error(@"only triangle and bounding box geometry so far", 0);
-		const NSUInteger count = t ? t.triangleCount : box.boundingBoxCount;
-		const uint32_t flags = (g.opaque ? kRtOpaque : 0) | (box ? kRtBox : 0);
+		NSUInteger count = t ? t.triangleCount : box.boundingBoxCount;
+		uint32_t flags = (g.opaque ? kRtOpaque : 0) | (box ? kRtBox : 0);
+		if (@available(macOS 14.0, *))
+			if (rtCurveGeometry(g))
+				count = rtCurveGeometry(g).segmentCount, flags |= kRtCurve;
+		if (!t && !box && !(flags & kRtCurve))
+			return rdna4Error(@"only triangle, bounding box and curve geometry so far", 0);
 		std::vector<uint8_t> vStaged, iStaged, mStaged, dStaged;
 
 		const uint64_t stride = rtDataStride(g);
 		const NSUInteger first = data.length / 16 + 1;
-		if (stride && count) {
+		const NSUInteger own = flags & kRtCurve ? kRtCurveBytes : 0;
+		[data increaseLengthBy:count * stride];
+		uint8_t *kept = (uint8_t *)data.mutableBytes + (first - 1) * 16;
+		if (stride > own && count) {
 			if (@available(macOS 13.0, *)) {
 				const NSUInteger size = g.primitiveDataElementSize, from = g.primitiveDataStride ?: size;
 				const uint8_t *bytes = rtInput(g.primitiveDataBuffer, g.primitiveDataBufferOffset, (count - 1) * from + size, dStaged, &why);
 				if (!bytes)
 					return why;
-				[data increaseLengthBy:count * stride];
 				for (NSUInteger i = 0; i < count; i++)
-					memcpy((uint8_t *)data.mutableBytes + (first - 1) * 16 + i * stride, bytes + i * from, size);
+					memcpy(kept + i * stride + own, bytes + i * from, size);
 			}
+		}
+		if (flags & kRtCurve) {
+			const NSUInteger at = out.length;
+			[out increaseLengthBy:count * sizeof(RtTri)];
+			RtTri *to = (RtTri *)((uint8_t *)out.mutableBytes + at);
+			for (NSUInteger i = 0; i < count; i++)
+				to[i].prim = (uint32_t)i, to[i].geom = geom, to[i].flags = flags | (uint32_t)(first + i * (stride / 16)) << kRtDataShift;
+			if (@available(macOS 14.0, *))
+				if (count && (why = rtCurves(rtCurveGeometry(g), geom, to, kept, stride)))
+					return why;
+			geom++;
+			continue;
 		}
 		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 'f', 24 };
 		if (!format.type)
@@ -5796,7 +5877,7 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 		rtBuild(rtTris, 0, count, two.data());
 	for (uint32_t i = 0; i < count; i++)
 		for (int k = 0; k < 3; k++) {
-			if (!(rtTris[i].flags & kRtBox))
+			if (!(rtTris[i].flags & kRtCorners))
 				rtTris[i].v[3 + k] -= rtTris[i].v[k];
 			rtTris[i].v[6 + k] -= rtTris[i].v[k];   // (a box's: 0)
 		}
@@ -6872,6 +6953,15 @@ RDNA4_ANSWER_MISSING
 {
 	for (NSUInteger i = 0; i < range.length; i++)
 		[self setNumber:0 atIndex:range.location + i];
+}
+// (as of a triangle: with number 0 what is no box is hit)
+- (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)signature atIndex:(NSUInteger)index
+{
+	[self setNumber:0 atIndex:index];
+}
+- (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)signature withRange:(NSRange)range
+{
+	[self setOpaqueTriangleIntersectionFunctionWithSignature:signature withRange:range];
 }
 
 RDNA4_ANSWER_MISSING
@@ -20225,6 +20315,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 				count = ((MTLAccelerationStructureTriangleGeometryDescriptor *)g).triangleCount;
 			else if ([g isKindOfClass:[MTLAccelerationStructureBoundingBoxGeometryDescriptor class]])
 				count = ((MTLAccelerationStructureBoundingBoxGeometryDescriptor *)g).boundingBoxCount;
+			else if (@available(macOS 14.0, *))
+				count = rtCurveGeometry(g).segmentCount;
 			primitives += count;
 			geometries++;
 			data += count * rtDataStride(g);
