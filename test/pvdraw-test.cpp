@@ -303,7 +303,7 @@ int main() {
 		CHECK(rec[1][2] == 0 && rec[2][2] == 0 && rec[4][2] == 0);
 		readBlendState(pb, sizeof(pb), blend);
 		CHECK(blend[1] == 80 && blend[2] == 0 && blend[3] == 1 && blend[9] == 0xf);
-		CHECK(vertexFormat(42) == (2 | 4u << 4 | 1u << 7) && vertexFormat(31) == (0 | 4u << 4) && vertexFormat(40) == 0);
+		CHECK(vertexFormat(42) == (2 | 4u << 4 | 1u << 7) && vertexFormat(31) == (0 | 4u << 4) && vertexFormat(40) == (12 | 4u << 4) && vertexFormat(56) == 0);
 	}
 	if (failures) {
 		std::printf("pvdraw: %d check(s) FAILED\n", failures);

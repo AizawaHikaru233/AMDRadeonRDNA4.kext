@@ -1188,6 +1188,10 @@ private:
 	static constexpr uint64_t kHostMaxTotal = 10ull << 30;
 	static uint64_t hostMaxTotal();
 	static uint64_t hostMaxClient() { return kHostMaxClient < hostMaxTotal() ? kHostMaxClient : hostMaxTotal(); }
+	// ImportHost with RDNA4_HOST_OWNED: the driver's buffers over kHostMaxBuffer, which are not counted above. The driver holds one
+	// program to a quarter of the Mac's memory (4 GiB at least, 12 at most); all programs together get that too, or each one whose
+	// buffers did not fit the card wired another quarter of the Mac.
+	static uint64_t hostMaxOwned();
 	static constexpr uint32_t kMaxIbOutstanding = 16;
 	static constexpr uint32_t kMaxGfxIbOutstanding = 128;  // a client's gfx IBs in flight: the paravirtual host submits draws without waiting,
 	                                                       // the native device up to 64 (its draws' slots)
@@ -1202,6 +1206,7 @@ private:
 		bool        mapped { false };          // rtMapPages: pages the runtime did not allocate, not counted in the host quota
 		IOMemoryDescriptor *hostMemory { nullptr };
 		bool        hostImported { false };   // rtImportHost: the client's own range, prepared (wired) here
+		bool        hostOwned { false };      // an import with RDNA4_HOST_OWNED: in hostOwnedTotal
 		IODMACommand *hostDma { nullptr };
 		IOMemoryMap *hostMap { nullptr };
 		uint64_t    hostUser { 0 };
@@ -1298,6 +1303,7 @@ private:
 	uint32_t       bufferNextHint { 0 };
 	uint32_t       orphanCount { 0 };
 	uint64_t       hostBytesTotal { 0 };
+	uint64_t       hostOwnedTotal { 0 };
 	RtProgram      programs[kProgramSlots] {};
 	bool           presentActive { false };
 	const void    *presentOwner { nullptr };

@@ -315,7 +315,7 @@ Metal-driveren fra pakken. Slå derefter kexten til, og installér pakken.
 | `boot-args` | `amfi_get_out_of_my_way=0x1` (eller AMFIPass), ingen gamle `rdna4-*`-indstillinger | Standardværdierne kræver ingen driverindstillinger |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | angiv `boot-args` og `csr-active-config` | Ellers beholder OpenCore den gemte værdi og logger `ignored, exists` |
 | BIOS | Above 4G Decoding slået til, CSM slået fra | Kortets aperturer kræver det |
-| Resizable BAR | Til eller fra i BIOS. Når den er slået til: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (de fulde 16 GiB) på macOS 26.5 og 26.6, `10` (1 GiB) på andre; `0` giver 256 MiB | Apples PCI-driver begrænser en BAR til 1 GiB; kexten ophæver den grænse på macOS 26.5 og 26.6 (`rdna4-rebar=0` lader den blive). Andre steder giver `-1` med Resizable BAR slået til intet skrivebord. Med den fulde BAR ligger upload-buffere i VRAM. 256 MiB, 1 GiB og 16 GiB er testet |
+| Resizable BAR | Til eller fra i BIOS. Når den er slået til: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (de fulde 16 GiB) på macOS 26.5, 26.6 og 26.7.3, `10` (1 GiB) på andre; `0` giver 256 MiB | Apples PCI-driver begrænser en BAR til 1 GiB; kexten ophæver den grænse på macOS 26.5, 26.6 og 26.7.3 (`rdna4-rebar=0` lader den blive). Andre steder giver `-1` med Resizable BAR slået til intet skrivebord. Med den fulde BAR ligger upload-buffere i VRAM. 256 MiB, 1 GiB og 16 GiB er testet |
 | USB | Et port map (på Tahoe USBToolBox 1.2.0 eller nyere) | Uden et virker tastatur og mus måske slet ikke |
 | Systemdvale | Hvis USB ikke vækker maskinen: USBWakeFixup og en `SSDT-USBW` til dit bundkorts GPE | Nogle bundkort vækker USB via en GPE, som intet gør krav på (GPE 8 på det primære testsystem) |
 

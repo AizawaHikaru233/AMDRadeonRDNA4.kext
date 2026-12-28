@@ -5,6 +5,51 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Apps are told the card's video memory.** `recommendedMaxWorkingSetSize` answers what the kext gives programs for buffers
+  (15104 MiB on a 16 GB card) instead of 3 GiB; WindowServer still gets 3 GiB.
+- **Large buffers are counted over all programs.** A buffer over 256 MiB that did not fit the card is the program's own memory
+  imported into the GPU, which the kext did not count: only each program's own cap held, so two could wire half the Mac between
+  them. The driver now marks them (`RDNA4_HOST_OWNED`) and the kext holds all of them together to a quarter of the Mac's
+  memory (4 to 12 GiB), the cap one program already had. Memory a program lends (`newBufferWithBytesNoCopy:`) is not counted.
+- **The installer keeps the full BAR on macOS 26.7.3**, where the kext's patch applies too.
+  The three above ran on an RX 9070 XT, Ryzen 5 9600X with 32 GB, macOS Tahoe 26.7.3, as 0.6.0 with 4d22733c and these
+  changes: `test/working-set-probe.m` alone, in pairs (five times at the full size) and three at once, nothing wrong and no
+  hang. Not run: other cards, a system sleep with the card full. On the 16 GB Ryzen 7 9700X, macOS Tahoe 26.6.2: alone and in pairs
+  at the full size nothing wrong, and with the pieces the driver holds aside counted once, 0 of 48 large buffers refused (16 to 20
+  before); probes and muted suite clean.
+- **Metal's shader library, checked function by function against an M5.** 5,060 small shaders cover it; 4,442 of them ran as kernels on
+  both GPUs with the same inputs. What was wrong or missing:
+  - `atan`, `atan2` and `asin` were up to 3,400 units in the last place off, now under 3. `precise::` sine, cosine and tangent, and a
+    half's, lost accuracy with large angles (a half's `sin(100.5)` was 0). `pow` of a negative number to a whole power known at run
+    time was 0. `precise::fmod`, `atan2` and `fract` take infinities and NaN as they should.
+  - `frexp`, `ilogb`, `simd_any`, `simd_all`, `quad_any`, `quad_all` and a patch's number of control points.
+  - Bicubic samplers (Catmull-Rom, as Apple's GPUs), samplers that return the least or greatest texel, a sampler's LOD bias, and the
+    nearest texel right before the next one's edge.
+  - Run-time offsets of samples from smaller levels, and with gradients; the y, z and w that texture atomics return; texture buffers
+    made by the device instead of over a buffer.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2, and an M5: `shader-library-probe` 0 of 30 wrong, `tessellation-probe` 0 of 132. What still
+    differs between the two GPUs are races, ties and results Metal leaves undefined.
+- **Ray tracing: motion blur and instances of instances.** `supportsPrimitiveMotionBlur` is YES now: triangles, boxes and curves that move
+  over any number of keyframes, instances that move by matrices or by components (scale, shear, turn, place), borders that clamp or vanish,
+  `extended_limits`, and `max_levels` for intersectors and queries, with the instances' IDs as arrays in results and intersection
+  functions. A ray that does none of this costs what it did.
+  `test/ray-motion-probe.mm` works out 20,000 rays a scene on the CPU: 19 scenes and 4 function tables, 0 wrong on the RX 9070 XT, macOS
+  Tahoe 26.6.2, and on an M5; the older ray probes 0 wrong.
+- **Draws whose shaders need more scratch memory.** A vertex or fragment shader may use 4 KB of it a lane instead of 520 bytes (a large
+  local array, a ray through several levels); before, such a draw was left out. The larger ring, 134 MB of VRAM, is made by the first
+  program that needs it, for itself. `test/draw-scratch-probe.m`: 0 of 6 wrong.
+- **Every vertex attribute format.** The 10-10-10-2, 11-11-10 float and 9-9-9-5 formats were read as 0 by vertex functions and refused for
+  kernels. Ray tracing takes a triangle's corners in the whole-number, BGRA and 10-10-10-2 formats too, as an M5 does.
+  `test/vertex-format-probe.m`: 0 of 217 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and on an M5.
+- **Textures that stayed black after streaming.** A new managed texture or buffer filled by one queue while a command buffer committed
+  before waited for that (an event) was overwritten with the zeros a new resource starts with. So was every managed texture that Metal's
+  own file loading (`MTLIOCommandQueue`) filled. Those zeros are now written before anything can overtake them. `test/new-managed-probe.m`:
+  12 of 24 wrong before, now 0. `test/file-loading-probe.m`, files plain and in five compressions into buffers, textures and memory: 25 of
+  44 wrong before, now 0. Both on the RX 9070 XT, macOS Tahoe 26.6.2.
+- **Shader functions that call themselves** or each other, however deep the data takes them, in kernels and in shaders of draws; before, such
+  a pipeline was refused. Each thread has a stack for them (7680 bytes in a kernel, 1920 in a draw); a call that no longer fits returns 0.
+  `test/recursion-probe.m`: 0 of 12 cases wrong on an M5 and on the RX 9070 XT, macOS Tahoe 26.6.2.
+
 - **HDCP on DisplayPort, on by default.** A lit monitor's link is encrypted by itself within a few seconds, with HDCP 2.2 if the
   monitor has it, otherwise 1.4, and checked every 2 seconds. Encryption ends before a mode switch, display sleep, an unplug or any
   other training of the link, and starts again after it. `rdna4-hdcp=0` turns it off, `rdna4-hdcp=2` leaves it to

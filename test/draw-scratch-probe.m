@@ -30,7 +30,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 "}\n";
 
 static uint32_t mixed(uint32_t id, uint32_t step, uint32_t n) {
-	uint32_t a[1024], s = 0;
+	uint32_t a[2048], s = 0;
 	for (uint32_t i = 0; i < n; i++) a[i] = i;
 	for (uint32_t i = 0; i < n; i++) a[(i * step + id) % n] = id + i;
 	for (uint32_t i = 0; i < n; i++) s += a[(i * 5 + id) % n] * (i + 1);
@@ -39,7 +39,7 @@ static uint32_t mixed(uint32_t id, uint32_t step, uint32_t n) {
 
 int main(void) {
 	static const struct { uint32_t n, width, height; BOOL refused; } kCases[] = {
-		{ 32, 64, 64, NO }, { 64, 1024, 1024, NO }, { 100, 1920, 1080, NO }, { 512, 64, 64, YES } };
+		{ 32, 64, 64, NO }, { 64, 1024, 1024, NO }, { 100, 1920, 1080, NO }, { 512, 64, 64, NO }, { 1000, 1024, 1024, NO }, { 2048, 64, 64, YES } };
 	id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 	id<MTLCommandQueue> queue = [device newCommandQueue];
 	int wrong = 0, cases = 0;

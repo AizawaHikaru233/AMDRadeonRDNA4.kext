@@ -209,7 +209,7 @@ Radeon RX 9060 | Radeon RX 9060 XT | Radeon RX 9070 | Radeon RX 9070 XT | Radeon
 | `boot-args` | `amfi_get_out_of_my_way=0x1` (أو AMFIPass)، دون خيارات `rdna4-*` القديمة | الإعدادات الافتراضية لا تحتاج إلى خيارات لبرنامج التشغيل |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | أدرج `boot-args` و`csr-active-config` | وإلا احتفظ OpenCore بالقيمة المخزنة وسجّل `ignored, exists` |
 | BIOS | تفعيل Above 4G Decoding، وتعطيل CSM | تحتاج إليه فتحات الذاكرة (apertures) في البطاقة |
-| Resizable BAR | مفعّل أو معطّل في BIOS. عند تفعيله: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (كامل 16 GiB) على macOS 26.5 و26.6، و`10` ‏(1 GiB) على غيرهما؛ والقيمة `0` تعطي 256 MiB | يحدّ برنامج تشغيل PCI من Apple حجم BAR بـ 1 GiB؛ ويرفع الـkext هذا الحد على macOS 26.5 و26.6 (ويتركه `rdna4-rebar=0` كما هو). وفي غيرهما لا يظهر سطح مكتب مع `-1` وتفعيل Resizable BAR. ومع BAR الكامل توضع مخازن الرفع (upload buffers) في VRAM. اختُبرت الأحجام 256 MiB و1 GiB و16 GiB |
+| Resizable BAR | مفعّل أو معطّل في BIOS. عند تفعيله: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (كامل 16 GiB) على macOS 26.5، 26.6 و26.7.3، و`10` ‏(1 GiB) على غيرهما؛ والقيمة `0` تعطي 256 MiB | يحدّ برنامج تشغيل PCI من Apple حجم BAR بـ 1 GiB؛ ويرفع الـkext هذا الحد على macOS 26.5، 26.6 و26.7.3 (ويتركه `rdna4-rebar=0` كما هو). وفي غيرهما لا يظهر سطح مكتب مع `-1` وتفعيل Resizable BAR. ومع BAR الكامل توضع مخازن الرفع (upload buffers) في VRAM. اختُبرت الأحجام 256 MiB و1 GiB و16 GiB |
 | USB | خريطة منافذ (port map) (على Tahoe: USBToolBox 1.2.0 أو أحدث) | بدونها قد لا تعمل لوحة المفاتيح والفأرة إطلاقاً |
 | سكون النظام | إذا لم يوقظ USB الجهاز: USBWakeFixup و`SSDT-USBW` لحدث GPE الخاص بلوحتك الأم | بعض اللوحات توقظ USB عبر GPE لا يستحوذ عليه شيء (GPE 8 على نظام الاختبار الرئيسي) |
 

@@ -250,10 +250,60 @@ static Value *asType(IRBuilder<> &b, Type *t, Value *const xyz[3]) {
 	return r;
 }
 
+// sin(x) or cos(x). Fast math's of a float is the hardware's own, which works in turns: exact enough up to pi (Metal asks no more), less so
+// the larger x is. A half's is that of x brought within pi first, as a float: the 16-bit instruction knows 256 turns, coarsely. The precise
+// one: x less the nearest multiple of pi/2, taken in three parts, then a polynomial for that quarter (within 2 ulp).
+// ponytail: exact up to some 1e6; past that a precise one drifts, as it would take pi's further digits
+static Value *trig(IRBuilder<> &b, bool sine, Value *x, bool precise) {
+	Type *t = x->getType(), *ft = t->getWithNewType(b.getFloatTy()), *it = t->getWithNewType(b.getInt32Ty());
+	const Intrinsic::ID id = sine ? Intrinsic::sin : Intrinsic::cos;
+	const bool half = t->getScalarType()->isHalfTy();
+	if (!half && !precise)
+		return b.CreateIntrinsic(id, {t}, {x});
+	auto k = [&](double v) { return ConstantFP::get(ft, v); };
+	auto fma = [&](Value *x, Value *y, Value *z) -> Value * { return b.CreateIntrinsic(Intrinsic::fma, {ft}, {x, y, z}); };
+	auto nearest = [&](Value *v) -> Value * { return b.CreateIntrinsic(Intrinsic::rint, {ft}, {v}); };
+	if (half) {
+		Value *wide = b.CreateFPExt(x, ft), *turns = b.CreateFNeg(nearest(b.CreateFMul(wide, k(0.15915494309189535))));
+		return b.CreateFPTrunc(b.CreateIntrinsic(id, {ft}, {fma(turns, k(-0x1.777a5cp-23), fma(turns, k(0x1.921fb6p+2), wide))}), t);
+	}
+	Value *quarters = nearest(b.CreateFMul(x, k(0.6366197723675814))), *n = b.CreateFNeg(quarters);
+	Value *r = fma(n, k(-0x1.ee59dap-50), fma(n, k(-0x1.777a5cp-25), fma(n, k(0x1.921fb6p+0), x))), *z = b.CreateFMul(r, r);
+	Value *s = fma(b.CreateFMul(r, z), fma(z, fma(z, k(-1.9515295891e-4), k(8.3321608736e-3)), k(-1.6666654611e-1)), r);
+	Value *c = fma(b.CreateFMul(z, z), fma(z, fma(z, k(2.443315711809948e-5), k(-1.388731625493765e-3)), k(4.166664568298827e-2)), fma(z, k(-0.5), k(1)));
+	Value *q = b.CreateIntrinsic(Intrinsic::fptosi_sat, {it, ft}, {quarters});
+	if (!sine)
+		q = b.CreateAdd(q, ConstantInt::get(it, 1));
+	auto bit = [&](unsigned v) { return b.CreateICmpNE(b.CreateAnd(q, ConstantInt::get(it, v)), Constant::getNullValue(it)); };
+	Value *v = b.CreateSelect(bit(1), c, s);
+	return b.CreateSelect(bit(2), b.CreateFNeg(v), v);
+}
+
+// asin(x), or acos(x): up to 1/2 a polynomial, above it by asin(x) = pi/2 - 2 asin(sqrt((1 - x) / 2)) (within 3 ulp). Outside [-1, 1] a NaN,
+// but fast math's as at the end, which a value a rounding error too large then is.
+static Value *arcSine(IRBuilder<> &b, bool sine, Value *x, bool precise) {
+	Type *t = x->getType();
+	auto k = [&](double v) { return ConstantFP::get(t, v); };
+	Value *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x);
+	if (!precise)
+		ax = b.CreateBinaryIntrinsic(Intrinsic::minnum, ax, k(1));
+	Value *steep = b.CreateFCmpOGT(ax, k(0.5)), *rest = b.CreateFMul(b.CreateFSub(k(1), ax), k(0.5));
+	Value *z = b.CreateSelect(steep, rest, b.CreateFMul(ax, ax)), *u = b.CreateSelect(steep, b.CreateUnaryIntrinsic(Intrinsic::sqrt, rest), ax);
+	Value *p = k(4.2163199048e-2);
+	for (double a : {2.4181311049e-2, 4.5470025998e-2, 7.4953002686e-2, 1.6666752422e-1})
+		p = b.CreateFAdd(b.CreateFMul(p, z), k(a));
+	Value *small = b.CreateFAdd(u, b.CreateFMul(b.CreateFMul(u, z), p)), *twice = b.CreateFMul(small, k(2));   // asin(u)
+	auto signOfX = [&](Value *v) { return b.CreateBinaryIntrinsic(Intrinsic::copysign, v, x); };
+	if (sine)
+		return signOfX(b.CreateSelect(steep, b.CreateFSub(k(M_PI / 2), twice), small));
+	Value *behind = b.CreateSelect(b.CreateFCmpOLT(x, k(0)), b.CreateFSub(k(M_PI), twice), twice);
+	return b.CreateSelect(steep, behind, b.CreateFSub(k(M_PI / 2), signOfX(small)));
+}
+
 // The AIR math functions the AMD backend has neither an instruction nor an expansion for, built from the ones it has; computed in float (a
 // half is widened). A series near zero, where the closed form cancels; a few ulp, as fast math. (MPS's AMD convolution with a tanh after
 // it: Geekbench 7.) nullptr, nothing made, for any other function.
-static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
+static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c, bool precise) {
 	static const StringRef known[] = {"exp10", "log10", "tan", "sinpi", "cospi", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "tanpi"};
 	if (!is_contained(known, op) || c->arg_size() != 1 || !c->getType()->isFPOrFPVectorTy() || c->getArgOperand(0)->getType() != c->getType())
 		return nullptr;
@@ -281,7 +331,10 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c) {
 	} else if (op == "log10") {
 		r = b.CreateFMul(of(Intrinsic::log2, x), k(0.30102999566398120));
 	} else if (op == "tan") {
-		r = b.CreateFDiv(of(Intrinsic::sin, x), of(Intrinsic::cos, x));
+		Value *of = c->getArgOperand(0);   // (a half: each rounded to one, then their quotient)
+		r = b.CreateFDiv(trig(b, true, of, precise), trig(b, false, of, precise));
+		if (t != ft)
+			return r;
 	} else if (op == "sinpi" || op == "cospi") {   // of x less the even number nearest it
 		Value *near = b.CreateFMul(of(Intrinsic::floor, b.CreateFAdd(b.CreateFMul(x, k(0.5)), k(0.5))), k(2.0));
 		r = of(op == "sinpi" ? Intrinsic::sin : Intrinsic::cos, b.CreateFMul(b.CreateFSub(x, near), k(3.141592653589793)));
@@ -505,6 +558,14 @@ static Value *simdOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 	auto ballot = [&](Value *cond) { return b.CreateIntrinsic(Intrinsic::amdgcn_ballot, {b.getInt32Ty()}, {cond}); };
 	const auto [what, sign] = op.drop_front(5).split('.');   // "sum" and "u", "max" and "", ...
 	const bool fp = t->isFPOrFPVectorTy();
+	if (what == "vote_any")   // (votes as the ballot gave them)
+		return b.CreateICmpNE(x, Constant::getNullValue(x->getType()));
+	if (what == "vote_all") {   // every active thread's is there
+		Value *active = ballot(b.getTrue()), *votes = b.CreateZExtOrTrunc(x, b.getInt32Ty());
+		if (op.starts_with("quad_"))
+			active = b.CreateAnd(b.CreateLShr(active, b.CreateAnd(lane, ~3u)), 15);
+		return b.CreateICmpEQ(b.CreateAnd(votes, active), active);
+	}
 	if (op.starts_with("quad_") && (what == "broadcast" || what == "shuffle"))   // lane `index` (0-3) of the caller's quad, lanes 4n .. 4n + 3 (MPS's AMD convolution kernels)
 		return shuffle(x, b.CreateOr(b.CreateAnd(lane, ~3u), b.CreateAnd(index(), 3)));
 	if (op.starts_with("quad_") && (what == "sum" || what == "product" || what == "min" || what == "max" || what == "and" || what == "or" || what == "xor")) {
@@ -1059,9 +1120,11 @@ static bool matrixUnits(Function &k, FunctionAnalysisManager &fam) {
 //  - local arrays: AMDGPU's allocas live in address space 5 (private), seen through a flat pointer.
 //  - air.* functions: LLVM intrinsics, fences and barriers, atomics.
 // A Metal sampler as gfx12's sampler descriptor (S#, SQ_IMG_SAMP_WORD0-3), from AIR's packed constexpr sampler state (measured against the
-// Metal compiler, 2026-10-22): address s [2:0], t [5:3], r [8:6] (0 zero/border, 1 edge, 2 repeat, 3 mirror), mag [9], min [11] linear, mip
+// Metal compiler, 2026-10-22): address s [2:0], t [5:3], r [8:6] (0 zero/border, 1 edge, 2 repeat, 3 mirror), mag [10:9], min [12:11] (0
+// nearest, 1 linear, 2 bicubic: bicubicSample, else as linear), mip
 // [14:13] (0 none, 1 nearest, 2 linear), pixel coordinates [15], compare function [19:16] (MSL's order: 1 less .. 7 always, 8 never and
-// the default), anisotropy [23:19] = 2n - 1, min / max LOD halves at [39:24] / [55:40], border colour [57:56].
+// the default), anisotropy [23:19] = 2n - 1, min / max LOD halves at [39:24] / [55:40], border colour [57:56],
+// reduction [59:58] (0 the weighted average, 1 the minimum, 2 the maximum); in a second word `more` the LOD bias, a half.
 static uint32_t lod48(uint16_t half) {   // a half's value as gfx12's 4.8 fixed LOD, clamped to [0, 15.996]
 	const int e = (half >> 10) & 31, m = half & 1023;
 	if ((half & 0x8000) || !e)
@@ -1231,7 +1294,7 @@ static bool imageCall(IRBuilder<> &b, CallInst *c, StringRef name, bool quads, f
 			args.append(coords);
 			args.append({t, rounding, rounding});
 			Value *old = b.CreateIntrinsic(it, id, args);
-			b.CreateStore(old, expected);
+			b.CreateStore(b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0)), expected);
 			r = b.CreateICmpEQ(old, want);
 			return true;
 		}
@@ -1272,7 +1335,7 @@ static bool imageCall(IRBuilder<> &b, CallInst *c, StringRef name, bool quads, f
 				args.append({t, rounding, rounding});
 				old = b.CreateIntrinsic(it, id, args);
 			}
-			r = b.CreateInsertElement(Constant::getNullValue(vt), old, uint64_t(0));
+			r = b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0));   // (as a read's)
 			return true;
 		}
 		Value *value = nullptr;
@@ -1419,16 +1482,20 @@ static Value *samplerLod(IRBuilder<> &b, Value *sm, Value *lod) {
 	Value *filter = b.CreateAnd(b.CreateLShr(b.CreateExtractElement(sm, uint64_t(2)), 26), b.getInt32(3));
 	return b.CreateSelect(b.CreateICmpEQ(filter, b.getInt32(1)), b.CreateUnaryIntrinsic(Intrinsic::floor, b.CreateFAdd(lod, ConstantFP::get(ft, 0.5))), lod);
 }
-static Constant *airSampler(LLVMContext &ctx, uint64_t st) {
+static Constant *airSampler(LLVMContext &ctx, uint64_t st, uint64_t more = 0) {
 	static const uint32_t clamp[4] = {6, 2, 0, 1};   // zero -> CLAMP_BORDER, edge -> CLAMP_LAST_TEXEL, repeat -> WRAP, mirror -> MIRROR
 	// less, less_equal, greater, greater_equal, equal, not_equal, always, never -> SQ_TEX_DEPTH_COMPARE
 	static const uint32_t compare[16] = {0, 1, 3, 4, 6, 2, 5, 7, 0};
 	const uint32_t aniso = ((st >> 19) & 31) / 2 + 1, ratio = aniso >= 16 ? 4 : aniso >= 8 ? 3 : aniso >= 4 ? 2 : aniso >= 2 ? 1 : 0;
+	APFloat half(APFloat::IEEEhalf(), APInt(16, more & 0xffff));
+	bool lost;
+	half.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &lost);
+	const uint32_t bias = static_cast<uint32_t>(static_cast<int>(std::clamp(half.convertToDouble(), -32.0, 31.0) * 256)) & 0x3fff;   // LOD_BIAS
 	const uint32_t w[4] = {
 		clamp[st & 3] | clamp[(st >> 3) & 3] << 3 | clamp[(st >> 6) & 3] << 6 | ratio << 9 | ratio >> 1 << 16 | ratio << 21 | compare[(st >> 16) & 15] << 12 |
-			uint32_t((st >> 15) & 1) << 15,
+			uint32_t((st >> 15) & 1) << 15 | (st >> 9 & 15 || ratio ? 0 : 1u << 27) | uint32_t((st >> 58) & 3) << 29,   // TRUNC_COORD, FILTER_MODE
 		lod48(uint16_t(st >> 24)) | lod48(uint16_t(st >> 40)) << 13,
-		uint32_t((st >> 9) & 1) << 20 | uint32_t((st >> 11) & 1) << 22 | uint32_t((st >> 13) & 3) << 26 | (ratio ? 2u << 20 | 2u << 22 : 0),   // XY filters ANISO_*
+		bias | uint32_t(((st >> 9) & 3) != 0) << 20 | uint32_t(((st >> 11) & 3) != 0) << 22 | uint32_t((st >> 13) & 3) << 26 | (ratio ? 2u << 20 | 2u << 22 : 0),   // XY filters ANISO_*
 		uint32_t((st >> 56) & 3) << 30};   // BORDER_COLOR_TYPE: 0 transparent black, 1 opaque black, 2 opaque white
 	Type *i32 = Type::getInt32Ty(ctx);
 	return ConstantVector::get({ConstantInt::get(i32, w[0]), ConstantInt::get(i32, w[1]), ConstantInt::get(i32, w[2]), ConstantInt::get(i32, w[3])});
@@ -1687,24 +1754,49 @@ static void loadsThroughSelects(Function &k) {
 // flags: winding, triangle cull mode, geometry cull mode, opacity cull mode, forced opacity, the geometry's types, then curves' (promises, not kept).
 // With instances the first flag is identity transforms; accept any intersection is the last.
 static constexpr struct RtSetting { unsigned mask, shift; } kRtSettings[] = {{1, 1}, {3, kRtCullShift}, {7, kRtGeometryShift}, {3, kRtOpacityShift}, {3, kRtForcedShift}, {7, kRtTypeShift}};
-static Value *raySettings(IRBuilder<> &b, CallInst *c, bool instances) {
-	const bool curves = c->getCalledFunction()->getName().contains(".curve_data");
+// What the tags in the name of an intersection say of it (.instancing.triangle_data...). known: no others. extended_limits is one that needs
+// nothing: every structure here has them.
+struct RayTags { bool instances = false, levels = false, triangles = false, curves = false, world = false, moves = false, instancesMove = false, known = true; };
+static RayTags rayTags(StringRef tags) {
+	RayTags t;
+	SmallVector<StringRef, 8> each;
+	tags.split(each, '.', -1, false);
+	for (StringRef tag : each) {
+		bool *const is = StringSwitch<bool *>(tag).Cases({"instancing", "multi_level_instancing"}, &t.instances).Case("triangle_data", &t.triangles)
+		                     .Case("curve_data", &t.curves).Case("world_space_data", &t.world).Case("primitive_motion", &t.moves)
+		                     .Case("instance_motion", &t.instancesMove).Default(nullptr);
+		if (is)
+			*is = true;
+		else if (tag != "extended_limits")
+			t.known = false;
+		t.levels |= tag == "multi_level_instancing";
+	}
+	return t;
+}
+
+static Value *raySettings(IRBuilder<> &b, CallInst *c, const RayTags &tags) {
+	const bool curves = tags.curves, instances = tags.instances;
 	const unsigned last = c->arg_size() - 1, first = last - (instances ? 1 : 0) - 9;
 	Value *how = b.CreateZExt(c->getArgOperand(last), b.getInt32Ty());
 	for (unsigned i = 0; i < 6; i++)
 		how = b.CreateOr(how, b.CreateShl(b.CreateAnd(c->getArgOperand(first + i), kRtSettings[i].mask), kRtSettings[i].shift));
+	how = b.CreateOr(how, (tags.moves ? kRtPrimitiveMotion : 0) | (tags.instancesMove ? kRtInstanceMotion : 0));
 	how = b.CreateOr(how, curves ? b.getInt32(kRtCurves) : b.CreateShl(b.CreateAnd(c->getArgOperand(first + 5), 4), 13));
 	return instances ? b.CreateOr(how, b.CreateShl(b.CreateZExt(c->getArgOperand(last - 1), b.getInt32Ty()), kRtIdentityShift)) : how;
 }
 
-// The ray, its distances, the structure, the settings and the instance mask: what rdna4_rt_intersect and rdna4_rq_reset take. at: the
-// call's origin; its direction, minimum and maximum distance, structure and, with instancing, mask follow. Empty for another shape.
-static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsigned at, bool instances) {
+// The ray, its distances, the structure, the settings, the instance mask and the time: what rdna4_rt_intersect and rdna4_rq_reset take. at: the
+// call's origin; its direction, minimum and maximum distance, structure and, with instancing, mask and, with motion, time follow. Empty for
+// another shape.
+static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsigned at, const RayTags &tags) {
+	const bool instances = tags.instances, moves = tags.moves || tags.instancesMove;
+	const unsigned when = at + 5 + (instances ? 1 : 0);
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty(), *v3 = FixedVectorType::get(f32, 3);
 	const unsigned last = c->arg_size() - 1;
 	auto type = [&](unsigned i) { return c->getArgOperand(i)->getType(); };
 	if (c->arg_size() < at + 5 + 11 + (instances ? 1 : 0) - 1 || type(at) != v3 || type(at + 1) != v3 || type(at + 2) != f32 || type(at + 3) != f32 ||
-	    !type(at + 4)->isPointerTy() || (instances && type(at + 5) != i32) || !type(last)->isIntegerTy(1) || (instances && !type(last - 1)->isIntegerTy(1)))
+	    !type(at + 4)->isPointerTy() || (instances && type(at + 5) != i32) || !type(last)->isIntegerTy(1) || (instances && !type(last - 1)->isIntegerTy(1)) ||
+	    (moves && type(when) != f32))
 		return {};
 	for (unsigned i = 0; i < 9; i++)
 		if (type(last - (instances ? 1 : 0) - 9 + i) != i32)
@@ -1714,7 +1806,7 @@ static SmallVector<Value *, 12> rayArguments(IRBuilder<> &b, CallInst *c, unsign
 		for (unsigned i = 0; i < 3; i++)
 			args.push_back(b.CreateExtractElement(c->getArgOperand(at + v), i));
 	args.append({c->getArgOperand(at + 2), c->getArgOperand(at + 3), b.CreatePointerCast(c->getArgOperand(at + 4), PointerType::get(b.getContext(), 1)),
-	             raySettings(b, c, instances), instances ? c->getArgOperand(at + 5) : b.getInt32(~0u)});
+	             raySettings(b, c, tags), instances ? c->getArgOperand(at + 5) : b.getInt32(~0u), moves ? c->getArgOperand(when) : ConstantFP::get(f32, 0)});
 	return args;
 }
 
@@ -1727,7 +1819,7 @@ static Value *callRtlib(IRBuilder<> &b, const char *name, Type *result, ArrayRef
 
 static Value *lanes3(IRBuilder<> &b, Value *v, int first) { return b.CreateShuffleVector(v, {first, first + 1, first + 2}); }
 
-// Metal's ray query (air.intersect[.instancing][.triangle_data][.curve_data][.world_space_data]: rayArguments, then the intersection function table,
+// Metal's ray query (air.intersect with rayTags' but for levels: rayArguments, then the intersection function table,
 // which is null: the only one taken) as a call of rtlib.c's rdna4_rt_intersect, which linkRayQueries links in after retargeting; its
 // lanes into AIR's result {i32 type, float distance, i32 primitive id, i32 geometry index, ptr primitive data}, then with instancing
 // {i32 instance id, i32 user instance id}, with triangle data {<2 x float> barycentrics, i1 front facing}, with curve data {float curve parameter}, with world space data the hit
@@ -1736,8 +1828,10 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty();
 	auto *st = dyn_cast<StructType>(c->getType());
 	auto *v2 = FixedVectorType::get(f32, 2), *v3 = FixedVectorType::get(f32, 3), *v16 = FixedVectorType::get(f32, 16);
-	const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
-	           world = name.ends_with(".world_space_data");
+	const RayTags tags = rayTags(name.drop_front(strlen("intersect")));
+	const bool instances = tags.instances, triangles = tags.triangles, curves = tags.curves, world = tags.world;
+	if (!tags.known || tags.levels)
+		return nullptr;
 	const unsigned at = instances ? 7 : 5, more = at + (triangles ? 2 : 0), matrices = more + (curves ? 1 : 0);   // the triangle data's first field, the curve's, the transforms'
 	const unsigned fields = matrices + (world ? 8 : 0);
 	if (!st || st->getNumElements() != fields || st->getElementType(0) != i32 || st->getElementType(1) != f32 || !st->getElementType(4)->isPointerTy() ||
@@ -1747,7 +1841,7 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	for (unsigned i = matrices; i < fields; i++)
 		if (st->getElementType(i) != v3)
 			return nullptr;
-	const SmallVector<Value *, 12> args = rayArguments(b, c, 0, instances);
+	const SmallVector<Value *, 12> args = rayArguments(b, c, 0, tags);
 	if (args.empty())
 		return nullptr;
 	Value *h = callRtlib(b, "rdna4_rt_intersect", v16, args);
@@ -1769,7 +1863,7 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	if (world) {
 		const char *names[2] = {"rdna4_rt_world_to_object", "rdna4_rt_object_to_world"};
 		for (unsigned t = 0; t < 2; t++) {
-			Value *mat = callRtlib(b, names[t], v16, {args[8], bitsOf(7)});
+			Value *mat = callRtlib(b, names[t], v16, {args[8], bitsOf(7), args[9], args[11]});
 			for (unsigned col = 0; col < 4; col++)
 				r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), matrices + 4 * t + col);
 		}
@@ -1777,20 +1871,28 @@ static Value *rayQuery(IRBuilder<> &b, CallInst *c, StringRef name) {
 	return r;
 }
 
-// A function of Metal's intersection_query (air.<function>_intersection_query[.instancing][.triangle_data][.curve_data], its first argument the query)
+// A function of Metal's intersection_query (air.<function>_intersection_query with rayTags', its first argument the query, but the number of levels
+// for an allocate)
 // on an RtQuery (rtquery.h): what walks is rtlib.c's, what asks for a field reads it. Null for one that is not supported.
 static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	LLVMContext &ctx = b.getContext();
-	auto [function, tags] = name.split("_intersection_query");
-	tags.consume_back(".curve_data");
-	if (tags != "" && tags != ".instancing" && tags != ".triangle_data" && tags != ".instancing.triangle_data")
+	auto [function, tagged] = name.split("_intersection_query");
+	const RayTags tags = rayTags(tagged);
+	if (!tags.known)
 		return nullptr;
-	const bool instances = tags.contains("instancing");
+	const bool instances = tags.instances;
 	Type *f32 = b.getFloatTy(), *i32 = b.getInt32Ty(), *none = b.getVoidTy(), *v16 = FixedVectorType::get(f32, 16);
 	PointerType *priv = PointerType::get(ctx, 5);
+	// max_levels counts the primitive structure too (an argument of an allocate and of a next, a constant)
+	auto levelsAt = [&](unsigned i) { return tags.levels && i < c->arg_size() && isa<ConstantInt>(c->getArgOperand(i)) ? std::max<unsigned>(cast<ConstantInt>(c->getArgOperand(i))->getZExtValue(), 2) - 1 : 0; };
 	if (function == "allocate") {
+		const unsigned levels = levelsAt(0);
+		if (tags.levels && !levels)
+			return nullptr;
 		IRBuilder<> entry(&*c->getFunction()->getEntryBlock().begin());
-		Value *made = entry.CreateAlloca(ArrayType::get(i32, sizeof(RtQuery) / 4), 5);
+		AllocaInst *made = entry.CreateAlloca(ArrayType::get(i32, (sizeof(RtQuery) + levels * sizeof(RtLevel)) / 4), 5);
+		if (levels)
+			made->setAlignment(Align(8));
 		b.CreateStore(b.getInt32(1), b.CreateConstInBoundsGEP1_32(i32, made, offsetof(RtQuery, done) / 4));   // (next before a reset: none)
 		return entry.CreateAddrSpaceCast(made, c->getType());
 	}
@@ -1807,20 +1909,27 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 		return v;
 	};
 	if (function == "reset") {
-		SmallVector<Value *, 12> args = rayArguments(b, c, 1, instances);
+		SmallVector<Value *, 12> args = rayArguments(b, c, 1, tags);
 		if (args.empty())
 			return nullptr;
 		args.insert(args.begin(), q);
 		return callRtlib(b, "rdna4_rq_reset", none, args);
 	}
+	if (function == "next" && tags.levels)
+		return b.CreateTrunc(callRtlib(b, "rdna4_rq_next_levels", i32, {q, b.getInt32(std::max(levelsAt(1), 1u))}), b.getInt1Ty());
+	const char *const commit = tags.levels ? "rdna4_rq_commit_levels" : "rdna4_rq_commit";
 	if (function == "next")
 		return b.CreateTrunc(callRtlib(b, "rdna4_rq_next", i32, {q}), b.getInt1Ty());
 	if (function == "commit_triangle_intersection" || function == "commit_curve_intersection")
-		return callRtlib(b, "rdna4_rq_commit", none, {q, ConstantFP::get(f32, 0)});
+		return callRtlib(b, commit, none, {q, ConstantFP::get(f32, 0)});
 	if (function == "commit_bounding_box_intersection")
-		return callRtlib(b, "rdna4_rq_commit", none, {q, c->getArgOperand(1)});
+		return callRtlib(b, commit, none, {q, c->getArgOperand(1)});
 	if (function == "abort")
 		return b.CreateStore(b.getInt32(1), b.CreateConstInBoundsGEP1_32(i32, q, offsetof(RtQuery, done) / 4));
+	if (function == "get_time")   // (lowerIntersectionTables' own, and the next three)
+		return field(offsetof(RtQuery, time), f32);
+	if (function == "get_keyframes" || function == "get_motion_start" || function == "get_motion_end")
+		return b.CreateBitCast(callRtlib(b, "rdna4_rq_motion", i32, {q, b.getInt32(function == "get_keyframes" ? 0 : function == "get_motion_start" ? 1 : 2)}), c->getType());
 	if (function == "get_ray_min_distance")
 		return field(offsetof(RtQuery, nearest), f32);
 	if (function == "get_world_space_ray_origin")
@@ -1847,10 +1956,16 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 		{"intersection_type", offsetof(RtHit, type)}, {"distance", offsetof(RtHit, distance)}, {"triangle_distance", offsetof(RtHit, distance)}, {"curve_distance", offsetof(RtHit, distance)}, {"curve_parameter", offsetof(RtHit, u)},
 		{"primitive_id", offsetof(RtHit, primitive)}, {"geometry_id", offsetof(RtHit, geometry)}, {"instance_id", offsetof(RtHit, instance)},
 		{"user_instance_id", offsetof(RtHit, user)}};
+	if (tags.levels && what == "instance_count")
+		return b.CreateTrunc(field(hit + offsetof(RtHit, instance), i32), c->getType());
+	if (tags.levels && what == "instances")   // (lowerIntersectionTables' own: all of them, to two arrays)
+		return callRtlib(b, "rdna4_rq_instances", none, {q, b.getInt32(committed), c->getArgOperand(1), c->getArgOperand(2)});
+	if (tags.levels && (what == "instance_id" || what == "user_instance_id"))
+		return callRtlib(b, what[0] == 'i' ? "rdna4_rq_instance" : "rdna4_rq_user", i32, {q, b.getInt32(committed), c->getArgOperand(1)});
 	if (auto at = words.find(what.str()); at != words.end() && (c->getType() == i32 || c->getType() == f32))
 		return field(hit + at->second, c->getType());
 	if (what == "geometry_function" || what == "instance_function")   // (lowerIntersectionTables' own two, and the next)
-		return callRtlib(b, "rdna4_rq_function", i32, {q, b.getInt32(what[0] == 'i')});
+		return callRtlib(b, tags.levels ? "rdna4_rq_function_levels" : "rdna4_rq_function", i32, {q, b.getInt32(what[0] == 'i')});
 	if (what == "opaque")
 		return b.CreateICmpNE(field(hit + offsetof(RtHit, opaque), i32), b.getInt32(0));
 	if (what == "triangle_front_facing")
@@ -1864,11 +1979,12 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	if (what == "primitive_data")
 		return b.CreateIntToPtr(field(hit + offsetof(RtHit, data), b.getInt64Ty()), c->getType());
 	if (what == "ray_origin" || what == "ray_direction")
-		return lanes3(b, callRtlib(b, "rdna4_rq_ray", v16, {q, b.getInt32(committed)}), what == "ray_origin" ? 0 : 4);
+		return lanes3(b, callRtlib(b, tags.levels ? "rdna4_rq_ray_levels" : "rdna4_rq_ray", v16, {q, b.getInt32(committed)}), what == "ray_origin" ? 0 : 4);
 	if (what == "object_to_world_transform" || what == "world_to_object_transform") {
 		Value *as = b.CreateIntToPtr(field(offsetof(RtQuery, as), b.getInt64Ty()), PointerType::get(ctx, 1));
-		Value *mat = callRtlib(b, what[0] == 'o' ? "rdna4_rt_object_to_world" : "rdna4_rt_world_to_object", v16,
-		                       {as, field(hit + offsetof(RtHit, instance), i32)});
+		Value *mat = tags.levels ? callRtlib(b, what[0] == 'o' ? "rdna4_rq_object_to_world" : "rdna4_rq_world_to_object", v16, {q, b.getInt32(committed)})
+		                         : callRtlib(b, what[0] == 'o' ? "rdna4_rt_object_to_world" : "rdna4_rt_world_to_object", v16,
+		                                     {as, field(hit + offsetof(RtHit, instance), i32), field(offsetof(RtQuery, how), i32), field(offsetof(RtQuery, time), f32)});
 		Value *r = PoisonValue::get(c->getType());
 		for (unsigned col = 0; col < 4; col++)
 			r = b.CreateInsertValue(r, lanes3(b, mat, 3 * col), col);
@@ -1918,6 +2034,50 @@ static unsigned gTableArg = 0;
 // WindowServer of the driver before hung the gfx ring, 2026-12-04).
 static bool gHighLevels = false;
 
+// A 2D texture's sample (air.sample_texture_2d[_array].v4f*) with a bicubic constexpr sampler of state `st`, which the hardware has no filter
+// for: the 4 x 4 texels around the place, each a sample by `st` with the nearest filter (so the address modes are its own), weighted as
+// Catmull and Rom's spline, as an M5 does (which takes the linear filter for 32-bit floats). Such a sampler has no mip filter: level 0.
+// ponytail: 3D, cube and depth textures are filtered linearly
+static void bicubicSample(CallInst *c, uint64_t st, std::map<CallInst *, Value *> &constSampler) {
+	Module *m = c->getModule();
+	IRBuilder<> b(c);
+	b.setFastMathFlags(FastMathFlags::getFast());
+	Type *ft = b.getFloatTy(), *it = b.getInt32Ty(), *v2 = FixedVectorType::get(ft, 2);
+	auto k = [&](Type *t, double v) { return ConstantFP::get(t, v); };
+	Value *size = k(v2, 1);
+	const StringRef shape = c->getCalledFunction()->getName().contains("_2d_array.") ? "_texture_2d_array" : "_texture_2d";
+	for (uint64_t i = 0; !(st >> 15 & 1) && i < 2; i++) {   // (not pixel coordinates)
+		FunctionCallee of = m->getOrInsertFunction(("air.get_" + Twine(i ? "height" : "width") + shape).str(), it, c->getArgOperand(0)->getType(), it);
+		size = b.CreateInsertElement(size, b.CreateUIToFP(b.CreateCall(of, {c->getArgOperand(0), b.getInt32(0)}), ft), i);
+	}
+	unsigned offsetAt = 3;
+	while (!c->getArgOperand(offsetAt)->getType()->isVectorTy())
+		offsetAt++;
+	Value *place = b.CreateFSub(b.CreateFMul(c->getArgOperand(2), size), k(v2, 0.5)), *first = b.CreateUnaryIntrinsic(Intrinsic::floor, place);
+	Value *t = b.CreateFSub(place, first), *tt = b.CreateFMul(t, t), *centre = b.CreateFDiv(b.CreateFAdd(first, k(v2, 0.5)), size);
+	auto line = [&](Value *x, double a, double d) { return b.CreateFAdd(b.CreateFMul(x, k(v2, a)), k(v2, d)); };   // a x + d
+	Value *weights[4] = {b.CreateFMul(b.CreateFAdd(b.CreateFMul(line(t, -0.5, 1), t), k(v2, -0.5)), t), b.CreateFAdd(b.CreateFMul(line(t, 1.5, -2.5), tt), k(v2, 1)),
+	                     b.CreateFMul(b.CreateFAdd(b.CreateFMul(line(t, -1.5, 2), t), k(v2, 0.5)), t), b.CreateFMul(line(t, 0.5, -0.5), tt)};
+	Value *sum = nullptr, *last = nullptr;
+	Type *texel = c->getType()->isStructTy() ? c->getType()->getStructElementType(0) : c->getType(), *wide = texel->getWithNewType(ft);
+	for (unsigned n = 0; n < 16; n++) {
+		CallInst *one = cast<CallInst>(b.Insert(c->clone()));
+		Value *offset = c->getArgOperand(offsetAt);
+		one->setArgOperand(2, centre);
+		one->setArgOperand(offsetAt, b.CreateAdd(offset, ConstantVector::get({b.getInt32(n % 4 - 1), b.getInt32(n / 4 - 1)})));
+		one->moveBefore(b.GetInsertPoint());
+		constSampler[one] = airSampler(b.getContext(), st & ~(uint64_t(63) << 9));
+		last = one;
+		Value *weight = b.CreateFMul(b.CreateExtractElement(weights[n % 4], uint64_t(0)), b.CreateExtractElement(weights[n / 4], 1));
+		Value *part = b.CreateFMul(b.CreateFPCast(c->getType()->isStructTy() ? b.CreateExtractValue(one, 0) : one, wide), b.CreateVectorSplat(4, weight));
+		sum = sum ? b.CreateFAdd(sum, part) : part;
+	}
+	sum = b.CreateFPCast(sum, texel);
+	c->replaceAllUsesWith(c->getType()->isStructTy() ? b.CreateInsertValue(last, sum, 0) : sum);
+	constSampler.erase(c);
+	c->eraseFromParent();
+}
+
 static std::string legalize(Function &k) {
 	LLVMContext &ctx = k.getContext();
 	PointerType *global = PointerType::get(ctx, 1);
@@ -1925,17 +2085,23 @@ static std::string legalize(Function &k) {
 	// Constexpr samplers first: their state global (AIR's constant address space) becomes the S# constant of the call. Every sampling call's,
 	// depth ones too (MetalGraphicsPlayground's shadow lookups: air.sample_depth_2d refused as "a constant table", 2026-11-24).
 	std::map<CallInst *, Value *> constSampler;
-	std::function<Value *(Value *, IRBuilder<> &)> literalSampler = [&](Value *v, IRBuilder<> &b) -> Value * {
+	auto literalState = [](Value *v) -> std::optional<std::pair<uint64_t, uint64_t>> {
 		if (auto *g = dyn_cast<GlobalVariable>(v->stripPointerCasts()); g && g->hasInitializer()) {
 			// The state word: an i64, or the first of an array of them (both seen from the Metal compiler).
 			auto *a = dyn_cast<ConstantDataArray>(g->getInitializer());
 			auto *one = dyn_cast<ConstantInt>(g->getInitializer());
 			if ((a && a->getNumElements() >= 1 && a->getElementType()->isIntegerTy(64)) || (one && one->getBitWidth() == 64))
-				return airSampler(ctx, a ? a->getElementAsInteger(0) : one->getZExtValue());
+				return std::pair(a ? a->getElementAsInteger(0) : one->getZExtValue(), a && a->getNumElements() > 1 ? a->getElementAsInteger(1) : 0);
 		} else if (auto *e = dyn_cast<ConstantExpr>(v); e && e->getOpcode() == Instruction::IntToPtr) {
 			// older AIR's literal sampler (Cubase's blits): the state word itself as the pointer, bit 63 set
 			if (auto *word = dyn_cast<ConstantInt>(e->getOperand(0)); word && word->getBitWidth() == 64)
-				return airSampler(ctx, word->getZExtValue());
+				return std::pair(word->getZExtValue(), uint64_t(0));
+		}
+		return std::nullopt;
+	};
+	std::function<Value *(Value *, IRBuilder<> &)> literalSampler = [&](Value *v, IRBuilder<> &b) -> Value * {
+		if (const auto state = literalState(v)) {
+			return airSampler(ctx, state->first, state->second);
 		} else if (auto *s = dyn_cast<SelectInst>(v)) {   // one of two (linear or nearest: RealityKit's crop)
 			Value *one = literalSampler(s->getTrueValue(), b), *other = one ? literalSampler(s->getFalseValue(), b) : nullptr;
 			return other ? b.CreateSelect(s->getCondition(), one, other) : nullptr;
@@ -1943,6 +2109,7 @@ static std::string legalize(Function &k) {
 		return nullptr;
 	};
 	SmallVector<WeakTrackingVH, 8> unused;   // the selects between samplers
+	SmallVector<std::pair<CallInst *, uint64_t>, 2> bicubic;
 	for (Instruction &i : instructions(k))
 		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && c->arg_size() > 1 &&
 		                                        (c->getCalledFunction()->getName().starts_with("air.sample_") ||
@@ -1950,12 +2117,17 @@ static std::string legalize(Function &k) {
 		                                         c->getCalledFunction()->getName().starts_with("air.gather_"))) {
 			IRBuilder<> b(c);
 			if (Value *literal = literalSampler(c->getArgOperand(1), b)) {
+				if (const auto state = literalState(c->getArgOperand(1)); state && (state->first >> 9 & 3) == 2 && c->getCalledFunction()->getName().starts_with("air.sample_texture_2d") &&
+				                                                          c->getCalledFunction()->getName().contains(".v4f"))
+					bicubic.push_back({c, state->first});
 				unused.push_back(c->getArgOperand(1));
 				constSampler[c] = literal;
 				c->setArgOperand(1, ConstantPointerNull::get(cast<PointerType>(c->getArgOperand(1)->getType())));
 			}
 		}
 	RecursivelyDeleteTriviallyDeadInstructionsPermissive(unused);
+	for (auto [c, state] : bicubic)
+		bicubicSample(c, state, constSampler);
 	if (lowerTables(k)) {   // after the samplers: theirs are constant globals too
 		unrollLoops(k);
 		if (lowerTables(k)) {
@@ -2058,6 +2230,23 @@ static std::string legalize(Function &k) {
 			// a pause in a loop that waits for another threadgroup (MPS's decoupledLookback_scan_*): of 64 clocks or so here
 			IRBuilder<>(c).CreateIntrinsic(Intrinsic::amdgcn_s_sleep, {}, {ConstantInt::get(Type::getInt32Ty(c->getContext()), 1)});
 			gone.push_back(c);
+		} else if (c && c->getCalledFunction() && (c->getCalledFunction()->getName().starts_with("___metal_frexp_") ||
+		                                           c->getCalledFunction()->getName().starts_with("___metal_ilogb_"))) {
+			// frexp(x, &exponent) and ilogb(x, fast): the exponent for a mantissa of [0.5, 1), or of [1, 2) and Metal's own for 0, infinity and NaN
+			IRBuilder<> b(c);
+			Value *x = c->getArgOperand(0), *r;
+			Type *exponents = x->getType()->getWithNewType(b.getInt32Ty());
+			Value *both = b.CreateIntrinsic(Intrinsic::frexp, {x->getType(), exponents}, {x}), *exponent = b.CreateExtractValue(both, 1);
+			if (c->getType()->isIntOrIntVectorTy()) {
+				Value *finite = b.CreateFCmpOLT(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::getInfinity(x->getType()));
+				r = b.CreateSelect(finite, b.CreateSub(exponent, ConstantInt::get(exponents, 1)), ConstantInt::get(exponents, INT_MAX));
+				r = b.CreateSelect(b.CreateFCmpOEQ(x, Constant::getNullValue(x->getType())), ConstantInt::get(exponents, INT_MIN, true), r);
+			} else {
+				b.CreateStore(exponent, c->getArgOperand(1));
+				r = b.CreateExtractValue(both, 0);
+			}
+			c->replaceAllUsesWith(r);
+			gone.push_back(c);
 		}
 	for (CallInst *c : airCalls) {
 		Function *f = c->getCalledFunction();
@@ -2070,6 +2259,10 @@ static std::string legalize(Function &k) {
 		b.setFastMathFlags(fmf);
 		Value *r = nullptr;
 		const auto [op, type] = name.rsplit('.');   // e.g. "min.s" and "i32", "sqrt" and "f32", "wg" and "barrier"
+		if (static const StringRef exact[] = {"acos", "asin", "atan", "atan2", "pow", "powr", "fmod", "fract"}; !fast && type.ends_with("f32") && is_contained(exact, op)) {
+			fmf.setNoNaNs(false), fmf.setNoInfs(false);   // (their precise forms, NaN and infinity among what they take)
+			b.setFastMathFlags(fmf);
+		}
 		// no intersection functions: rtlib.c's traversal takes none. A null texture: what MPS's depthwise convolution fills the slots of
 		// a texture array it does not use with.
 		// A null event: every event is one, as what makes others (simdgroup_async_copy) is refused, and waiting for them is nothing.
@@ -2240,6 +2433,8 @@ static std::string legalize(Function &k) {
 				return n > 2 && !tex.contains("_buffer_") && !match(c->getArgOperand(n - 2), m_Zero());
 			if (!tex.starts_with("sample_") || tex.starts_with("sample_texture_2d.") || n < 7)
 				return false;
+			if (tex.starts_with("sample_texture_2d_grad."))   // (.., minimum LOD, i1, offset, access)
+				return n > 8 && (!isa<Constant>(c->getArgOperand(7)) || !match(c->getArgOperand(5), m_AnyZeroFP()));
 			// (.., [i1, offset], i1 level, bias or LOD, minimum LOD, access)
 			Value *minLod = c->getArgOperand(n - 2), *offset = c->getArgOperand(n - 6)->getType()->isIntegerTy(1) ? c->getArgOperand(n - 5) : nullptr;
 			return (minLod->getType()->isFloatTy() && c->getArgOperand(n - 3)->getType()->isFloatTy() && !match(minLod, m_AnyZeroFP())) ||
@@ -2262,30 +2457,11 @@ static std::string legalize(Function &k) {
 			Value *texel;
 			if (sample) {
 				// (the oldest AIR, Cubase's: seven operands, ending with the bias or LOD)
-				auto *offset = c->arg_size() > 6 ? dyn_cast<Constant>(c->getArgOperand(4)) : nullptr;
+				Value *offset = c->arg_size() > 6 ? c->getArgOperand(4) : nullptr;
 				auto *level = c->arg_size() > 6 ? dyn_cast<ConstantInt>(c->getArgOperand(5)) : nullptr;
 				Value *value = c->arg_size() > 6 ? c->getArgOperand(6) : nullptr;
-				// A run-time offset (MPS's Lanczos scale steps through its taps with one: Weather's wind map came out black) moves the
-				// coordinates instead: by the offset itself for a sampler of pixel coordinates (S# FORCE_UNNORMALIZED, word 0 bit 15),
-				// else by offset / size, the size of the T#'s first visible level as get_width_texture_2d's.
-				if (!offset && level && !cube) {
-					Value *off = c->getArgOperand(4), *w1 = b.CreateExtractElement(t, 1), *w2 = b.CreateExtractElement(t, 2);
-					Value *samp = constSampler.count(c) ? static_cast<Value *>(constSampler[c]) : descriptor(c->getArgOperand(1), 4);
-					Value *pixels = b.CreateICmpNE(b.CreateAnd(b.CreateExtractElement(samp, uint64_t(0)), b.getInt32(1u << 15)), b.getInt32(0));
-					Value *first = b.CreateAnd(b.CreateLShr(w1, 25), 31);
-					auto step = [&](Value *minus1) {   // one texel in the sampler's coordinates
-						Value *s = b.CreateIntrinsic(Intrinsic::umax, {b.getInt32Ty()}, {b.CreateLShr(b.CreateAdd(minus1, b.getInt32(1)), first), b.getInt32(1)});
-						Value *one = ConstantFP::get(b.getFloatTy(), 1.0);
-						return b.CreateSelect(pixels, one, b.CreateFDiv(one, b.CreateUIToFP(s, b.getFloatTy())));
-					};
-					Value *sx = step(b.CreateOr(b.CreateLShr(w1, 30), b.CreateShl(b.CreateAnd(w2, 0x3fff), 2)));
-					Value *sy = step(b.CreateAnd(b.CreateLShr(w2, 14), 0x3fff));
-					x = b.CreateFAdd(x, b.CreateFMul(b.CreateSIToFP(b.CreateExtractElement(off, uint64_t(0)), b.getFloatTy()), sx));
-					y = b.CreateFAdd(y, b.CreateFMul(b.CreateSIToFP(b.CreateExtractElement(off, 1), b.getFloatTy()), sy));
-					offset = ConstantAggregateZero::get(off->getType());
-				}
 				if (!offset || !level)
-					return f->getName().str() + " with a run-time offset or level kind is not supported yet";
+					return f->getName().str() + " of a level kind not supported yet";
 				// A minimum LOD (min_lod_clamp): the _cl forms for an implicit LOD or a bias, an explicit LOD raised to it; outside a fragment
 				// shader (level 0 otherwise) the minimum itself as the explicit LOD. Older AIR (Waves' plugin windows) has no minimum: its
 				// eighth operand is the trailing i32, and it returns the texel alone.
@@ -2296,11 +2472,14 @@ static std::string legalize(Function &k) {
 					value = level->isOne() ? b.CreateBinaryIntrinsic(Intrinsic::maxnum, value, minLod) : minLod;
 					level = b.getTrue();
 				}
-				// The offset as the hardware takes it: x [5:0], y [13:8], 6-bit signed.
-				uint32_t packed = 0;
-				for (unsigned k = 0; k < (cube ? 3u : 2u); k++)
-					if (auto *e = dyn_cast_or_null<ConstantInt>(offset->getAggregateElement(k)))
-						packed |= (static_cast<uint32_t>(e->getSExtValue()) & 0x3f) << (8 * k);
+				// The offset as the hardware takes it: x [5:0], y [13:8], 6-bit signed; at run time too (MPS's Lanczos scale steps through its
+				// taps with one: Weather's wind map), of the level sampled.
+				Value *packed = nullptr;
+				if (!match(offset, m_Zero())) {
+					packed = b.getInt32(0);
+					for (unsigned k = 0; k < (cube ? 3u : 2u); k++)
+						packed = b.CreateOr(packed, b.CreateShl(b.CreateAnd(b.CreateSExtOrTrunc(b.CreateExtractElement(offset, k), b.getInt32Ty()), 0x3f), 8 * k));
+				}
 				const bool zero = match(value, m_AnyZeroFP()), lod = level->isOne(), bias = !lod && !zero;
 				static const Intrinsic::ID ids[2][2][4] = {   // [3D][offset][plain, bias, lod, lod zero]
 					{{Intrinsic::amdgcn_image_sample_2d, Intrinsic::amdgcn_image_sample_b_2d, Intrinsic::amdgcn_image_sample_l_2d, Intrinsic::amdgcn_image_sample_lz_2d},
@@ -2321,7 +2500,7 @@ static std::string legalize(Function &k) {
 				SmallVector<Type *, 5> types = {v4f};   // the overloads: the texel, [the bias], the coordinates, the descriptors
 				SmallVector<Value *, 11> args = {b.getInt32(15)};
 				if (packed)
-					args.push_back(b.getInt32(packed));
+					args.push_back(packed);
 				if (mode == 1) {
 					types.push_back(b.getFloatTy());
 					args.push_back(value);
@@ -2343,12 +2522,12 @@ static std::string legalize(Function &k) {
 						Value *lt = levelDescriptor(c->getArgOperand(0), level);
 						SmallVector<Value *, 10> la = {b.getInt32(15)};
 						if (packed)
-							la.push_back(b.getInt32(packed));
+							la.push_back(packed);
 						la.append({x, y, lt, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
-						return b.CreateIntrinsic(ids[0][packed != 0][3], {v4f, b.getFloatTy(), lt->getType(), sm->getType()}, la);
+						return b.CreateIntrinsic(ids[0][packed != nullptr][3], {v4f, b.getFloatTy(), lt->getType(), sm->getType()}, la);
 					});
 				} else
-					texel = b.CreateIntrinsic(cl ? clIds[cube][packed != 0][mode] : ids[cube][packed != 0][mode], types, args);
+					texel = b.CreateIntrinsic(cl ? clIds[cube][packed != nullptr][mode] : ids[cube][packed != nullptr][mode], types, args);
 			} else {
 				// The offset is added to the coordinates; a level other than 0 reads that mip level (image_load_mip).
 				if (!samplerless && c->arg_size() < 5)
@@ -2674,7 +2853,7 @@ static std::string legalize(Function &k) {
 			Value *value = b.CreateExtractElement(c->getArgOperand(valueAt), uint64_t(0));
 			Value *old = b.CreateIntrinsic(op, {b.getInt32Ty(), b.getInt32Ty(), t->getType()},
 			                               {value, x, y, t, b.getInt32(0), b.getInt32(0)});
-			r = b.CreateInsertElement(PoisonValue::get(vt), old, uint64_t(0));
+			r = b.CreateInsertElement(ConstantVector::get({b.getInt32(0), b.getInt32(0), b.getInt32(0), b.getInt32(1)}), old, uint64_t(0));
 		} else if (tex.starts_with("read_texture_buffer_1d.v4f") || tex.starts_with("read_texture_buffer_1d.u.v4i") ||
 		           tex.starts_with("read_texture_buffer_1d.s.v4i")) {
 			// (texture, uint coord, i32), or (texture, sampler, uint coord, i32) from newer compilers (AIR 2.8, macOS Tahoe 26.7): a texture
@@ -2971,6 +3150,11 @@ static std::string legalize(Function &k) {
 					       : what == AtomicRMWInst::Max ? AtomicRMWInst::FMax : what == AtomicRMWInst::Min ? AtomicRMWInst::FMin : what;
 				r = b.CreateAtomicRMW(what, c->getArgOperand(0), c->getArgOperand(1), MaybeAlign(), AtomicOrdering::Monotonic, scope);
 			}
+		} else if (op == "sin" || op == "cos") {
+			r = trig(b, op == "sin", c->getArgOperand(0), !fast);
+		} else if (op == "exp" && c->getType()->getScalarType()->isHalfTy()) {   // (as a float: a half's x log2(e) is too coarse)
+			Value *x = b.CreateFPExt(c->getArgOperand(0), c->getType()->getWithNewType(b.getFloatTy()));
+			r = b.CreateFPTrunc(b.CreateUnaryIntrinsic(Intrinsic::exp, x), c->getType());
 		} else if (same.count(op.str())) {
 			SmallVector<Value *, 3> args;   // one to three operands of the call's type; AIR's i1 flags have no counterpart
 			for (Value *v : c->args())
@@ -2979,19 +3163,11 @@ static std::string legalize(Function &k) {
 			r = b.CreateIntrinsic(same.at(op.str()), {c->getType()}, args);
 		} else if (op == "get_num_samples") {   // ANGLE's (WebGL)
 			r = passSamples();
+		} else if (op == "get_num_patch_control_points" && k.getCallingConv() != CallingConv::AMDGPU_KERNEL) {   // the patches' block, its fourth word
+			Value *patches = b.CreateIntToPtr(fragmentWord(RDNA4_MTLC_TABLE_PATCHES, b.getInt64Ty()), PointerType::get(ctx, 4));
+			r = b.CreateZExtOrTrunc(b.CreateAlignedLoad(b.getInt32Ty(), b.CreateConstInBoundsGEP1_32(b.getInt32Ty(), patches, 3), Align(4)), c->getType());
 		} else if (op == "acos" || op == "asin") {
-			// acos(|x|) = sqrt(1 - |x|) * p(|x|), Abramowitz and Stegun 4.4.46 (error 2e-8), pi minus it for x < 0; asin = pi/2 - acos (Dawn's)
-			static const double a[] = {1.5707963050, -0.2145988016, 0.0889789874, -0.0501743046, 0.0308918810, -0.0170881256, 0.0066700901, -0.0012624911};
-			Type *t = c->getType();
-			Value *x = c->getArgOperand(0);
-			Value *ax = b.CreateIntrinsic(Intrinsic::minnum, {t}, {b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::get(t, 1.0)});
-			Value *p = ConstantFP::get(t, a[7]);
-			for (int k = 6; k >= 0; k--)
-				p = b.CreateFAdd(b.CreateFMul(p, ax), ConstantFP::get(t, a[k]));
-			Value *pos = b.CreateFMul(b.CreateUnaryIntrinsic(Intrinsic::sqrt, b.CreateFSub(ConstantFP::get(t, 1.0), ax)), p);
-			r = b.CreateSelect(b.CreateFCmpOLT(x, ConstantFP::get(t, 0.0)), b.CreateFSub(ConstantFP::get(t, M_PI), pos), pos);
-			if (op == "asin")
-				r = b.CreateFSub(ConstantFP::get(t, M_PI / 2), r);
+			r = arcSine(b, op == "asin", c->getArgOperand(0), !fast && !c->getType()->getScalarType()->isHalfTy());
 		} else if (op == "ldexp") {   // (x, n): x * 2^n (Dawn's, Chrome's compositor)
 			r = b.CreateIntrinsic(Intrinsic::ldexp, {c->getType(), c->getArgOperand(1)->getType()}, {c->getArgOperand(0), c->getArgOperand(1)});
 		} else if (op == "clz" || op == "ctz") {   // (x, is zero poison)
@@ -3186,7 +3362,21 @@ static std::string legalize(Function &k) {
 			for (unsigned k = 1; k < cast<FixedVectorType>(p->getType())->getNumElements(); k++)
 				r = b.CreateFAdd(r, b.CreateExtractElement(p, k));
 		} else if (op == "fmod") {   // C's fmod, as Metal's: x - y * trunc(x / y) (16-bit ones: remaindersOf16)
-			r = b.CreateFRem(c->getArgOperand(0), c->getArgOperand(1));
+			Value *x = c->getArgOperand(0), *y = c->getArgOperand(1);
+			if (fast || !c->getType()->getScalarType()->isFloatTy())
+				r = b.CreateFRem(x, y);
+			else {
+				// the precise one: x less that multiple, by a fused operation exact, and one y more or less where the quotient was rounded to
+				// the next whole number; x itself for an infinite y. ponytail: for quotients up to 2^24, past that a loop as C's fmod
+				Type *t = c->getType();
+				Value *ay = b.CreateUnaryIntrinsic(Intrinsic::fabs, y), *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x);
+				Value *n = b.CreateFNeg(b.CreateUnaryIntrinsic(Intrinsic::trunc, b.CreateFDiv(ax, ay)));
+				r = b.CreateIntrinsic(Intrinsic::fma, {t}, {n, ay, ax});
+				r = b.CreateSelect(b.CreateFCmpOLT(r, Constant::getNullValue(t)), b.CreateFAdd(r, ay), r);
+				r = b.CreateSelect(b.CreateFCmpOGE(r, ay), b.CreateFSub(r, ay), r);
+				r = b.CreateSelect(b.CreateFCmpOLT(ax, ay), ax, r);
+				r = b.CreateBinaryIntrinsic(Intrinsic::copysign, r, x);
+			}
 		} else if (op == "rsqrt") {
 			Type *t = c->getType(), *st = t->getScalarType();
 			if (st->isFloatTy() || st->isHalfTy()) {
@@ -3203,8 +3393,8 @@ static std::string legalize(Function &k) {
 				r = b.CreateFDiv(ConstantFP::get(t, 1.0), b.CreateIntrinsic(Intrinsic::sqrt, {t}, {c->getArgOperand(0)}));
 			}
 		} else if (op == "sincos") {   // (x, ptr cos): the sine returned, the cosine stored (the Sequoia wallpaper's drawVertex)
-			b.CreateStore(b.CreateIntrinsic(Intrinsic::cos, {c->getType()}, {c->getArgOperand(0)}), c->getArgOperand(1));
-			r = b.CreateIntrinsic(Intrinsic::sin, {c->getType()}, {c->getArgOperand(0)});
+			b.CreateStore(trig(b, false, c->getArgOperand(0), !fast), c->getArgOperand(1));
+			r = trig(b, true, c->getArgOperand(0), !fast);
 		} else if (op == "pow" || op == "powr") {   // fast math's x^y = 2^(y log2 x); integer pow exact & safe for negative/zero bases
 			Value *base = c->getArgOperand(0), *exp = c->getArgOperand(1);
 			Type *t = c->getType();
@@ -3231,9 +3421,22 @@ static std::string legalize(Function &k) {
 				}
 				r = acc;
 			} else {
-				Value *posBase = b.CreateIntrinsic(Intrinsic::maxnum, {t}, {base, ConstantFP::get(t, 0.0)});
-				r = b.CreateIntrinsic(Intrinsic::exp2, {t},
-				                      {b.CreateFMul(exp, b.CreateIntrinsic(Intrinsic::log2, {t}, {posBase}))});
+				// |x|^y, for a pow of a negative x the sign of an odd y; for another y (and any powr of a negative x) Metal's precise ones
+				// return a NaN, fast math's and a half's here 0
+				const bool powr = op == "powr", strict = !fast && !t->getScalarType()->isHalfTy();
+				const double e = cfp ? [&] { bool lost; APFloat v = cfp->getValueAPF(); v.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &lost); return v.convertToDouble(); }() : 0;
+				const bool never = powr || (cfp && e != std::trunc(e));   // no y a negative x has a power for
+				Value *zero = Constant::getNullValue(t), *other = !strict ? zero : ConstantFP::getNaN(t);
+				Value *ax = never && !strict ? b.CreateBinaryIntrinsic(Intrinsic::maxnum, base, zero) : b.CreateUnaryIntrinsic(Intrinsic::fabs, base);
+				r = b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(exp, b.CreateUnaryIntrinsic(Intrinsic::log2, ax)));
+				if (!never)
+					r = b.CreateSelect(b.CreateFCmpOEQ(exp, zero), ConstantFP::get(t, 1.0), r);   // (0 to the 0th)
+				if (!never || strict) {
+					Value *half = b.CreateFMul(exp, ConstantFP::get(t, 0.5));
+					auto whole = [&](Value *v) { return b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::trunc, v), v); };
+					Value *negative = never ? other : b.CreateSelect(whole(exp), b.CreateSelect(whole(half), r, b.CreateFNeg(r)), other);
+					r = b.CreateSelect(b.CreateFCmpOLT(base, zero), negative, r);
+				}
 			}
 		} else if (op == "fmax3" || op == "fmin3") {   // (a, b, c): the largest or smallest of the three
 			const Intrinsic::ID id = op == "fmax3" ? Intrinsic::maxnum : Intrinsic::minnum;
@@ -3248,23 +3451,32 @@ static std::string legalize(Function &k) {
 			Type *t = c->getType();
 			Value *x = c->getArgOperand(0);
 			r = b.CreateFSub(x, b.CreateIntrinsic(Intrinsic::floor, {t}, {x}));
-			r = b.CreateIntrinsic(Intrinsic::minnum, {t}, {r, ConstantFP::get(t, t->getScalarType()->isHalfTy() ? 0.99951171875 : 0.99999994039535522)});
+			if (!fast)   // (of an infinity: 0)
+				r = b.CreateSelect(b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::getInfinity(t)), Constant::getNullValue(t), r);
+			Value *below = ConstantFP::get(t, t->getScalarType()->isHalfTy() ? 0.99951171875 : 0.99999994039535522);
+			r = fast ? b.CreateBinaryIntrinsic(Intrinsic::minnum, r, below) : b.CreateSelect(b.CreateFCmpOGT(r, below), below, r);   // (a NaN: itself)
 		} else if (op == "atan2" || op == "atan") {
-			// atan(min / max) of |y|, |x| as a polynomial (error under 1e-5), then moved to its octant and quadrant; atan(x) is atan2(x, 1)
+			// atan(min / max) of |y|, |x| as a polynomial (error 1.1e-7, fitted for the least), then moved to its octant and quadrant; atan(x) is
+			// atan2(x, 1). The precise one takes infinities, NaN and the sign of a zero x as C's does.
 			Type *t = c->getType();
-			Value *y = c->getArgOperand(0), *x = op == "atan" ? ConstantFP::get(t, 1.0) : c->getArgOperand(1);
-			Value *ax = b.CreateIntrinsic(Intrinsic::fabs, {t}, {x}), *ay = b.CreateIntrinsic(Intrinsic::fabs, {t}, {y});
-			Value *hi = b.CreateIntrinsic(Intrinsic::maxnum, {t}, {ax, ay}), *lo = b.CreateIntrinsic(Intrinsic::minnum, {t}, {ax, ay});
-			Value *zero = ConstantFP::get(t, 0.0);
-			Value *a = b.CreateSelect(b.CreateFCmpOEQ(hi, zero), zero, b.CreateFDiv(lo, hi));
-			Value *sq = b.CreateFMul(a, a), *p = ConstantFP::get(t, -0.0464964749);
-
-			p = b.CreateFAdd(b.CreateFMul(p, sq), ConstantFP::get(t, 0.15931422));
-			p = b.CreateFAdd(b.CreateFMul(p, sq), ConstantFP::get(t, -0.327622764));
+			const bool precise = !fast && !t->getScalarType()->isHalfTy();
+			auto k = [&](double v) -> Value * { return ConstantFP::get(t, v); };
+			Value *y = c->getArgOperand(0), *x = op == "atan" ? k(1) : c->getArgOperand(1);
+			Value *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x), *ay = b.CreateUnaryIntrinsic(Intrinsic::fabs, y);
+			Value *hi = b.CreateBinaryIntrinsic(Intrinsic::maxnum, ax, ay), *lo = b.CreateBinaryIntrinsic(Intrinsic::minnum, ax, ay);
+			Value *a = b.CreateSelect(b.CreateFCmpOEQ(hi, k(0)), k(0), b.CreateFDiv(lo, hi));
+			if (precise)
+				a = b.CreateSelect(b.CreateFCmpOEQ(lo, ConstantFP::getInfinity(t)), k(1), a);
+			Value *sq = b.CreateFMul(a, a), *p = k(-0.00482253451);
+			for (double v : {0.0247340649, -0.0602031313, 0.0996847302, -0.140413284, 0.199742138, -0.333323926})
+				p = b.CreateFAdd(b.CreateFMul(p, sq), k(v));
 			r = b.CreateFAdd(b.CreateFMul(b.CreateFMul(p, sq), a), a);
-			r = b.CreateSelect(b.CreateFCmpOGT(ay, ax), b.CreateFSub(ConstantFP::get(t, 1.5707963267948966), r), r);
-			r = b.CreateSelect(b.CreateFCmpOLT(x, zero), b.CreateFSub(ConstantFP::get(t, 3.141592653589793), r), r);
-			r = b.CreateSelect(b.CreateFCmpOLT(y, zero), b.CreateFNeg(r), r);
+			r = b.CreateSelect(b.CreateFCmpOGT(ay, ax), b.CreateFSub(k(M_PI / 2), r), r);
+			Value *side = precise ? b.CreateBinaryIntrinsic(Intrinsic::copysign, k(1), x) : x;
+			r = b.CreateSelect(b.CreateFCmpOLT(side, k(0)), b.CreateFSub(k(M_PI), r), r);
+			if (precise)
+				r = b.CreateSelect(b.CreateFCmpUNO(x, y), ConstantFP::getNaN(t), r);
+			r = b.CreateBinaryIntrinsic(Intrinsic::copysign, r, y);
 		} else if (op == "max3.u" || op == "max3.s" || op == "min3.u" || op == "min3.s" || op == "median3.u" || op == "median3.s") {
 			// (a, b, c) of integers; the median: max(min(a, b), min(max(a, b), c))
 			const bool u = op.ends_with(".u");
@@ -3289,7 +3501,7 @@ static std::string legalize(Function &k) {
 			r = c->getArgOperand(0);
 		} else if (op == "abs.s") {
 			r = b.CreateIntrinsic(Intrinsic::abs, {c->getType()}, {c->getArgOperand(0), b.getFalse()});
-		} else if (Value *derived = derivedMath(b, op, c)) {
+		} else if (Value *derived = derivedMath(b, op, c, !fast)) {
 			r = derived;
 		} else if (op == "abs_diff.s" || op == "abs_diff.u") {
 			// Metal absdiff(a, b): unsigned |a - b| without signed overflow (AppleGVAHEVCEncoder's frameStats16x16Tex)
@@ -3835,11 +4047,287 @@ static bool waveOf32(const Function &k) {
 	return false;
 }
 
+// Whether `f` can come to call itself.
+static bool recursive(Function *f) {
+	SmallPtrSet<Function *, 16> seen;
+	SmallVector<Function *, 16> next{f};
+	while (!next.empty())
+		for (Instruction &i : instructions(*next.pop_back_val()))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
+				if (c->getCalledFunction() == f)
+					return true;
+				if (seen.insert(c->getCalledFunction()).second)
+					next.push_back(c->getCalledFunction());
+			}
+	return false;
+}
+
+// Whether the comparisons of one float with constants on the way to `c` exclude each other. PyTorch's gamma(x) from 12 up is
+// exp(log_gamma(x)), and its log_gamma(x) below 12 is log(gamma(x)): inlined into each other they never end, but the third is behind
+// x < 12 and x >= 12.
+static bool neverReached(CallInst *c) {
+	Function &f = *c->getFunction();
+	DominatorTree dt(f);
+	MapVector<Value *, SmallVector<std::pair<FCmpInst *, bool>, 4>> known;   // the comparisons of a value, and their outcomes
+	for (BasicBlock &bb : f) {
+		Instruction *end = bb.getTerminator();
+		Value *condition;
+		BasicBlock *yes, *no;
+		if (!match(end, m_Br(m_Value(condition), yes, no)) || yes == no)
+			continue;
+		auto *cmp = dyn_cast<FCmpInst>(condition);
+		if (!cmp || !isa<ConstantFP>(cmp->getOperand(1)))
+			continue;
+		for (BasicBlock *to : {yes, no})
+			if (dt.dominates(BasicBlockEdge(&bb, to), c->getParent()))
+				known[cmp->getOperand(0)].push_back({cmp, to == yes});
+	}
+	for (auto &comparisons : known) {
+		const auto &all = comparisons.second;
+		// The outcomes change only at the constants: them, their neighbours, the infinities and NaN tried stand for every value.
+		const fltSemantics &type = comparisons.first->getType()->getFltSemantics();
+		SmallVector<APFloat, 16> tries{APFloat::getInf(type), APFloat::getInf(type, true)};
+		if (none_of(all, [](const auto &k) { return k.first->hasNoNaNs(); }))
+			tries.push_back(APFloat::getNaN(type));
+		for (const auto &k : all) {
+			const APFloat at = cast<ConstantFP>(k.first->getOperand(1))->getValueAPF();
+			APFloat below = at, above = at;
+			below.next(true), above.next(false);
+			tries.append({at, below, above});
+		}
+		if (none_of(tries, [&](const APFloat &v) {
+			    return all_of(all, [&](const auto &k) {
+				    return FCmpInst::compare(v, cast<ConstantFP>(k.first->getOperand(1))->getValueAPF(), k.first->getPredicate()) == k.second;
+			    });
+		    }))
+			return true;
+	}
+	return false;
+}
+
+// Every call in `entry` inlined, and in what that brings; `recurses`: which functions it called can come to call themselves. An error: more than
+// `most` calls of those.
+static std::string inlineCalls(Function &entry, unsigned most, std::map<Function *, bool> &recurses) {
+	unsigned deep = 0;
+	for (bool again = true; again;) {
+		again = false;
+		for (Instruction &i : instructions(entry))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
+				Function *callee = c->getCalledFunction();
+				if (!recurses.count(callee))
+					recurses[callee] = recursive(callee);
+				if (recurses[callee]) {
+					if (neverReached(c)) {
+						if (!c->getType()->isVoidTy())
+							c->replaceAllUsesWith(PoisonValue::get(c->getType()));
+						c->eraseFromParent();
+						again = true;
+						break;
+					}
+					if (++deep > most)
+						return callee->getName().str() + " calls itself without a known end, which is not supported yet";
+				}
+				InlineFunctionInfo ifi;
+				if (!InlineFunction(*c, ifi).isSuccess())
+					return "cannot inline " + callee->getName().str();
+				again = true;
+				break;
+			}
+	}
+	return "";
+}
+
+// Whether inlining every call in `f` finds no end, tried on a copy
+static bool endless(Function *f) {
+	ValueToValueMapTy copies;
+	Function *tried = CloneFunction(f, copies);
+	std::map<Function *, bool> recurses;
+	const bool is = !inlineCalls(*tried, 64, recurses).empty();
+	tried->eraseFromParent();
+	return is;
+}
+
+// `f`, which calls itself, as a loop over a stack of its own: every call here is inlined, so a call back into it cannot be one. Each depth
+// has a frame: what the calls after it need (its variables, the values used past a call of itself), its arguments and where it goes on. A
+// call fills the next frame and starts over; a return leaves its result, goes a frame back and on from there. The arguments every call
+// passes on as they are stay arguments. All of these, and the repeats of a loop with a call in it, go through one block (`head`): a loop
+// entered in its middle, by a return, never ended on the card where lanes went different ways. A lane's stack is `bytes` long; deeper than
+// that a call returns 0 (Metal leaves it undefined).
+static std::string onFrames(Function *f, uint64_t bytes) {
+	LLVMContext &ctx = f->getContext();
+	const DataLayout &dl = f->getParent()->getDataLayout();
+	Type *i32 = Type::getInt32Ty(ctx);
+	SmallVector<CallInst *, 8> calls;
+	for (Instruction &i : make_early_inc_range(instructions(*f))) {
+		if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() == f)
+			calls.push_back(c);
+		if (i.isLifetimeStartOrEnd())
+			i.eraseFromParent();
+	}
+	BasicBlock *body = f->getEntryBlock().splitBasicBlock(f->getEntryBlock().getFirstNonPHIOrDbgOrAlloca(), "enter"), *entry = &f->getEntryBlock();
+	SmallVector<BasicBlock *, 8> after;   // where `head` goes on: behind the calls, then the loops' first blocks
+	IRBuilder<> b(entry->getTerminator());
+	AllocaInst *back = b.CreateAlloca(i32), *deep = b.CreateAlloca(i32), *where = b.CreateAlloca(i32);
+	AllocaInst *result = f->getReturnType()->isVoidTy() ? nullptr : b.CreateAlloca(f->getReturnType());
+	b.CreateStore(b.getInt32(0), deep);
+	b.CreateStore(b.getInt32(0), where);
+	for (CallInst *c : calls) {
+		after.push_back(c->getParent()->splitBasicBlock(c->getNextNode(), "after"));
+		b.SetInsertPoint(&after.back()->front());
+		if (result)
+			c->replaceAllUsesWith(b.CreateLoad(c->getType(), result));
+	}
+	SmallVector<AllocaInst *, 32> kept;   // each frame's
+	for (Instruction &i : instructions(*f))
+		if (auto *a = dyn_cast<AllocaInst>(&i)) {
+			if (!a->isStaticAlloca())
+				return f->getName().str() + " calls itself and has an array of a size known at run time, which is not supported yet";
+			if (a != deep && a != where && a != result)
+				kept.push_back(a);
+		}
+	DominatorTree dt(*f);
+	LoopInfo loops(dt);
+	SmallVector<std::pair<BasicBlock *, BasicBlock *>, 8> repeats;   // a loop's last block and its first
+	for (Loop *l : loops.getLoopsInPreorder())
+		if (any_of(calls, [&](CallInst *c) { return l->contains(c); })) {
+			SmallVector<BasicBlock *, 4> last;
+			l->getLoopLatches(last);
+			for (BasicBlock *bb : last)
+				repeats.push_back({bb, l->getHeader()});
+			after.push_back(l->getHeader());
+			while (auto *phi = dyn_cast<PHINode>(&l->getHeader()->front()))
+				kept.push_back(DemotePHIToStack(phi, entry->getTerminator()->getIterator()));
+		}
+	// The values some path from behind a call reads without passing where they are made (again: a PHI in memory leaves one load of it)
+	auto isAcross = [&](Instruction &i) {
+		if (isa<AllocaInst>(i) || i.getType()->isVoidTy())
+			return false;
+		SmallPtrSet<BasicBlock *, 8> reads, seen{i.getParent()};
+		for (Use &use : i.uses())
+			reads.insert(isa<PHINode>(use.getUser()) ? cast<PHINode>(use.getUser())->getIncomingBlock(use) : cast<Instruction>(use.getUser())->getParent());
+		SmallVector<BasicBlock *, 16> next(after.begin(), after.end());
+		while (!next.empty()) {
+			BasicBlock *bb = next.pop_back_val();
+			if (!seen.insert(bb).second)
+				continue;
+			if (reads.count(bb))
+				return true;
+			append_range(next, successors(bb));
+		}
+		return false;
+	};
+	for (bool again = true; again;) {
+		SmallVector<Instruction *, 32> across;
+		for (Instruction &i : instructions(*f))
+			if (isAcross(i))
+				across.push_back(&i);
+		again = !across.empty();
+		for (Instruction *i : across)
+			kept.push_back(isa<PHINode>(i) ? DemotePHIToStack(cast<PHINode>(i), entry->getTerminator()->getIterator()) : DemoteRegToStack(*i, false, entry->getTerminator()->getIterator()));
+	}
+	std::vector<AllocaInst *> passed(f->arg_size(), nullptr);
+	for (Argument &a : f->args()) {
+		if (all_of(calls, [&](CallInst *c) { return c->getArgOperand(a.getArgNo()) == &a; }))
+			continue;
+		b.SetInsertPoint(entry->getTerminator());
+		AllocaInst *slot = passed[a.getArgNo()] = b.CreateAlloca(a.getType());
+		for (Use &u : make_early_inc_range(a.uses())) {
+			auto *user = cast<Instruction>(u.getUser());
+			b.SetInsertPoint(isa<PHINode>(user) ? cast<PHINode>(user)->getIncomingBlock(u)->getTerminator() : user);
+			u.set(b.CreateLoad(a.getType(), slot));
+		}
+		b.SetInsertPoint(entry->getTerminator());
+		b.CreateStore(&a, slot);
+		kept.push_back(slot);
+	}
+	SmallVector<Type *, 32> fields;
+	for (AllocaInst *a : kept)
+		fields.push_back(ArrayType::get(a->getAllocatedType(), cast<ConstantInt>(a->getArraySize())->getZExtValue()));
+	StructType *frame = StructType::get(ctx, fields);
+	const uint64_t most = bytes / dl.getTypeAllocSize(frame);
+	if (most < 2)
+		return f->getName().str() + " calls itself with " + std::to_string(dl.getTypeAllocSize(frame).getFixedValue()) + " bytes of variables, which is not supported yet";
+	b.SetInsertPoint(&entry->front());
+	AllocaInst *frames = b.CreateAlloca(ArrayType::get(frame, most), nullptr, "frames");
+	frames->setAlignment(Align(16));
+	DenseMap<AllocaInst *, unsigned> field;
+	for (unsigned k = 0; k < kept.size(); k++)
+		field[kept[k]] = k;
+	auto at = [&](AllocaInst *a, Value *depth) { return b.CreateInBoundsGEP(frames->getAllocatedType(), frames, {b.getInt32(0), depth, b.getInt32(field[a])}); };
+
+	SmallVector<ReturnInst *, 8> returns;
+	for (BasicBlock &bb : *f)
+		if (auto *ret = dyn_cast<ReturnInst>(bb.getTerminator()))
+			returns.push_back(ret);
+	BasicBlock *leave = BasicBlock::Create(ctx, "return", f), *done = BasicBlock::Create(ctx, "done", f), *on = BasicBlock::Create(ctx, "resume", f);
+	BasicBlock *head = BasicBlock::Create(ctx, "head", f, body);
+	entry->getTerminator()->setSuccessor(0, head);
+	b.SetInsertPoint(head);
+	SwitchInst *to = b.CreateSwitch(b.CreateLoad(i32, where), body);
+	for (unsigned k = 0; k < after.size(); k++)
+		to->addCase(b.getInt32(k + 1), after[k]);
+	for (auto [last, first] : repeats) {
+		BasicBlock *again = BasicBlock::Create(ctx, "again", f);
+		last->getTerminator()->replaceSuccessorWith(first, again);
+		b.SetInsertPoint(again);
+		b.CreateStore(b.getInt32(1 + (find(after, first) - after.begin())), where);
+		b.CreateBr(head);
+	}
+	for (ReturnInst *ret : returns) {
+		b.SetInsertPoint(ret);
+		if (result)
+			b.CreateStore(ret->getReturnValue(), result);
+		b.CreateBr(leave);
+		ret->eraseFromParent();
+	}
+	b.SetInsertPoint(leave);
+	Value *depth = b.CreateLoad(i32, deep);
+	b.CreateCondBr(b.CreateICmpEQ(depth, b.getInt32(0)), done, on);
+	b.SetInsertPoint(done);
+	result ? b.CreateRet(b.CreateLoad(result->getAllocatedType(), result)) : b.CreateRetVoid();
+	b.SetInsertPoint(on);
+	depth = b.CreateSub(depth, b.getInt32(1));
+	b.CreateStore(depth, deep);
+	b.CreateStore(b.CreateLoad(i32, at(back, depth)), where);
+	b.CreateBr(head);
+	for (unsigned k = 0; k < calls.size(); k++) {
+		CallInst *c = calls[k];
+		BasicBlock *from = c->getParent(), *deeper = BasicBlock::Create(ctx, "deeper", f);
+		b.SetInsertPoint(from->getTerminator());
+		Value *now = b.CreateLoad(i32, deep), *next = b.CreateAdd(now, b.getInt32(1));
+		if (result)
+			b.CreateStore(Constant::getNullValue(result->getAllocatedType()), result);
+		Value *fits = b.CreateICmpULT(next, b.getInt32(most));
+		b.CreateStore(b.CreateSelect(fits, b.getInt32(0), b.getInt32(k + 1)), where);
+		b.CreateCondBr(fits, deeper, head);
+		from->getTerminator()->eraseFromParent();
+		b.SetInsertPoint(deeper);
+		b.CreateStore(b.getInt32(k + 1), at(back, now));
+		for (unsigned n = 0; n < passed.size(); n++)
+			if (passed[n])
+				b.CreateStore(c->getArgOperand(n), at(passed[n], next));
+		b.CreateStore(next, deep);
+		b.CreateBr(head);
+		c->eraseFromParent();
+	}
+	for (AllocaInst *a : kept) {
+		for (Use &u : make_early_inc_range(a->uses())) {
+			auto *user = cast<Instruction>(u.getUser());
+			b.SetInsertPoint(isa<PHINode>(user) ? cast<PHINode>(user)->getIncomingBlock(u)->getTerminator() : user);
+			u.set(at(a, b.CreateLoad(i32, deep)));
+		}
+		a->eraseFromParent();
+	}
+	f->removeFnAttr(Attribute::Memory);
+	return "";
+}
+
 // The compiler does not know how deep a function that calls itself goes, and every call is inlined. PyTorch's bessel_j1(x) does it once:
 // below 0 it is -bessel_j1(-x). The call gets a copy of the function without the branches its argument cannot take: those the comparisons
 // with constants on the way to the call decide, of the argument or of what it is the negative of. A copy that would still call the
-// function: refused, with its name.
-static std::string endSelfCalls(Function *root) {
+// function: onFrames.
+static std::string endSelfCalls(Function *root, uint64_t stack) {
+	SetVector<Function *> framed;
 	SetVector<Function *> reached;
 	SmallVector<CallInst *, 4> calls;
 	reached.insert(root);
@@ -3915,16 +4403,20 @@ static std::string endSelfCalls(Function *root) {
 		removeUnreachableBlocks(*copy);
 		if (any_of(instructions(*copy), [&](Instruction &i) { return isa<CallInst>(i) && cast<CallInst>(i).getCalledFunction() == f; })) {
 			copy->eraseFromParent();
-			// (called with a constant integer, f(5): the inliner folds its way to the end, or stops at its limit)
+			// (called with a constant integer, f(5): the inliner may fold its way to the end)
 			if (any_of(f->users(), [&](User *u) {
 				    auto *from = dyn_cast<CallInst>(u);
 				    return from && from->getFunction() != f && any_of(from->args(), [](const Use &a) { return isa<ConstantInt>(a); });
-			    }))
+			    }) && !endless(root))
 				continue;
-			return f->getName().str() + " calls itself, which is not supported yet";
+			framed.insert(f);
+			continue;
 		}
 		c->setCalledFunction(copy);
 	}
+	for (Function *f : framed)
+		if (std::string why = onFrames(f, stack); !why.empty())
+			return why;
 	return "";
 }
 
@@ -4076,62 +4568,32 @@ static void remaindersOf16(Function &f) {
 	}
 }
 
-// Whether `f` can come to call itself.
-static bool recursive(Function *f) {
-	SmallPtrSet<Function *, 16> seen;
-	SmallVector<Function *, 16> next{f};
-	while (!next.empty())
-		for (Instruction &i : instructions(*next.pop_back_val()))
-			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
-				if (c->getCalledFunction() == f)
-					return true;
-				if (seen.insert(c->getCalledFunction()).second)
-					next.push_back(c->getCalledFunction());
+// Functions that call each other without a known end: the others inlined into the first the kernel or shader reaches, which then calls itself
+// (endSelfCalls goes on from there).
+static std::string joinCycles(Function *root) {
+	SetVector<Function *> reached;
+	reached.insert(root);
+	for (unsigned n = 0; n < reached.size(); n++) {
+		Function *f = reached[n];
+		auto calls = [](Function *in, Function *to) { return any_of(instructions(*in), [&](Instruction &i) { return isa<CallInst>(i) && cast<CallInst>(i).getCalledFunction() == to; }); };
+		if (n && !calls(f, f) && recursive(f) && endless(f)) {
+			for (unsigned round = 0;; round++) {
+				CallInst *next = nullptr;
+				for (Instruction &i : instructions(*f))
+					if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration() && c->getCalledFunction() != f && recursive(c->getCalledFunction()))
+						next = c;
+				if (!next)
+					break;
+				InlineFunctionInfo ifi;
+				if (round == 64 || calls(next->getCalledFunction(), next->getCalledFunction()) || !InlineFunction(*next, ifi).isSuccess())
+					return f->getName().str() + " and others call each other in more than one way, which is not supported yet";
 			}
-	return false;
-}
-
-// Whether the comparisons of one float with constants on the way to `c` exclude each other. PyTorch's gamma(x) from 12 up is
-// exp(log_gamma(x)), and its log_gamma(x) below 12 is log(gamma(x)): inlined into each other they never end, but the third is behind
-// x < 12 and x >= 12.
-static bool neverReached(CallInst *c) {
-	Function &f = *c->getFunction();
-	DominatorTree dt(f);
-	MapVector<Value *, SmallVector<std::pair<FCmpInst *, bool>, 4>> known;   // the comparisons of a value, and their outcomes
-	for (BasicBlock &bb : f) {
-		Instruction *end = bb.getTerminator();
-		Value *condition;
-		BasicBlock *yes, *no;
-		if (!match(end, m_Br(m_Value(condition), yes, no)) || yes == no)
-			continue;
-		auto *cmp = dyn_cast<FCmpInst>(condition);
-		if (!cmp || !isa<ConstantFP>(cmp->getOperand(1)))
-			continue;
-		for (BasicBlock *to : {yes, no})
-			if (dt.dominates(BasicBlockEdge(&bb, to), c->getParent()))
-				known[cmp->getOperand(0)].push_back({cmp, to == yes});
-	}
-	for (auto &comparisons : known) {
-		const auto &all = comparisons.second;
-		// The outcomes change only at the constants: them, their neighbours, the infinities and NaN tried stand for every value.
-		const fltSemantics &type = comparisons.first->getType()->getFltSemantics();
-		SmallVector<APFloat, 16> tries{APFloat::getInf(type), APFloat::getInf(type, true)};
-		if (none_of(all, [](const auto &k) { return k.first->hasNoNaNs(); }))
-			tries.push_back(APFloat::getNaN(type));
-		for (const auto &k : all) {
-			const APFloat at = cast<ConstantFP>(k.first->getOperand(1))->getValueAPF();
-			APFloat below = at, above = at;
-			below.next(true), above.next(false);
-			tries.append({at, below, above});
 		}
-		if (none_of(tries, [&](const APFloat &v) {
-			    return all_of(all, [&](const auto &k) {
-				    return FCmpInst::compare(v, cast<ConstantFP>(k.first->getOperand(1))->getValueAPF(), k.first->getPredicate()) == k.second;
-			    });
-		    }))
-			return true;
+		for (Instruction &i : instructions(*f))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration())
+				reached.insert(c->getCalledFunction());
 	}
-	return false;
+	return "";
 }
 
 // The first error LLVM reports in a translation: it goes on after one ("no libcall available for frem", an operation it cannot make, no
@@ -4161,7 +4623,9 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 				k->replaceAllUsesWith(PoisonValue::get(k->getType()));
 				k->eraseFromParent();
 			}
-	if (std::string why = endSelfCalls(air); !why.empty())
+	if (std::string why = joinCycles(air); !why.empty())
+		return why;
+	if (std::string why = endSelfCalls(air, pal ? 1920 : 7680); !why.empty())   // (two of them fit what a lane gets: draws RDNA4_MTLC_DRAW_SCRATCH)
 		return why;
 	if (!pal)
 		for (Function &f : m)
@@ -4178,37 +4642,13 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 		if (g.getAddressSpace() == 3 && g.getAlign().valueOrOne() < Align(16) && m.getDataLayout().getTypeAllocSize(g.getValueType()) >= 16)
 			g.setAlignment(Align(16));
 	std::map<Function *, bool> recurses;
-	unsigned deep = 0;   // the calls of recursive functions inlined
-	for (bool again = true; again;) {
-		again = false;
-		for (Instruction &i : instructions(*entry))
-			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction() && !c->getCalledFunction()->isDeclaration()) {
-				Function *callee = c->getCalledFunction();
-				if (!recurses.count(callee))
-					recurses[callee] = recursive(callee);
-				if (recurses[callee]) {
-					if (neverReached(c)) {
-						if (!c->getType()->isVoidTy())
-							c->replaceAllUsesWith(PoisonValue::get(c->getType()));
-						c->eraseFromParent();
-						again = true;
-						break;
-					}
-					if (++deep > 256)
-						return callee->getName().str() + " calls itself without a known end, which is not supported yet";
-				}
-				InlineFunctionInfo ifi;
-				if (!InlineFunction(*c, ifi).isSuccess())
-					return "cannot inline " + c->getCalledFunction()->getName().str();
-				again = true;
-				break;
-			}
-	}
+	if (std::string why = inlineCalls(*entry, 256, recurses); !why.empty())
+		return why;
 	// Inlined functions go (the AIR function too): their original bodies would only have to be legalised as well. Those that call each
 	// other have no other user left, but keep each other: without their bodies first (PyTorch's gamma has a local array: no pipeline).
-	for (auto &[f, calls] : recurses)
-		if (calls)
-			f->deleteBody();
+	for (Function &f : m)
+		if (&f != entry && !f.isDeclaration() && recursive(&f))
+			f.deleteBody();
 	for (bool again = true; again;) {
 		again = false;
 		for (Function &f : make_early_inc_range(m))
@@ -4767,6 +5207,37 @@ static Value *convertAttribute(IRBuilder<> &b, Value *start, Value *skew, Value 
 	}
 	auto *vt = dyn_cast<FixedVectorType>(t);
 	Type *e = vt ? vt->getElementType() : t;
+	if (!e->isIntegerTy()) {   // a format whose components share a dword (none are integers): the same for a whole draw, so a branch
+		Function *f = b.GetInsertBlock()->getParent();
+		BasicBlock *from = b.GetInsertBlock(), *packed = BasicBlock::Create(ctx, "", f), *next = BasicBlock::Create(ctx, "", f);
+		b.CreateCondBr(b.CreateAnd(b.CreateICmpUGE(kind, b.getInt32(12)), b.CreateICmpNE(count, b.getInt32(0))), packed, next);
+		b.SetInsertPoint(packed);
+		Value *word = b.CreateAlignedLoad(i32, b.CreateIntToPtr(start, PointerType::get(ctx, 1)), Align(4));
+		Value *isSigned = b.CreateICmpEQ(kind, b.getInt32(12)), *isTens = b.CreateICmpULE(kind, b.getInt32(13)), *isSmall = b.CreateICmpEQ(kind, b.getInt32(14));
+		auto field = [&](unsigned at, unsigned bits) { return b.CreateAnd(b.CreateLShr(word, at), (1u << bits) - 1); };
+		Value *scale = b.CreateLdexp(ConstantFP::get(f32, 1.0), b.CreateSub(field(27, 5), b.getInt32(24)));   // (RGB9E5's: 15 the bias, 9 the mantissa's bits)
+		Value *pv[4];
+		for (unsigned c = 0; c < 4; c++) {
+			const unsigned bits = c == 3 ? 2 : 10, most = (1u << bits) - 1, half = most >> 1;
+			Value *u = field(10 * c, bits), *s = b.CreateAShr(b.CreateShl(u, 32 - bits), 32 - bits);
+			Value *tens = b.CreateSelect(isSigned, b.CreateMaxNum(b.CreateFMul(b.CreateSIToFP(s, f32), ConstantFP::get(f32, 1.0 / half)), ConstantFP::get(f32, -1.0)),
+			                             b.CreateFMul(b.CreateUIToFP(u, f32), ConstantFP::get(f32, 1.0 / most)));
+			Value *other = ConstantFP::get(f32, 1.0);
+			if (c < 3) {   // 11, 11 and 10 bits: a half's without its sign and its last 4 or 5 bits; or 9 bits times the shared scale
+				Value *small = b.CreateShl(field(11 * c, c == 2 ? 10 : 11), c == 2 ? 5 : 4);
+				small = b.CreateFPExt(b.CreateBitCast(b.CreateTrunc(small, b.getInt16Ty()), b.getHalfTy()), f32);
+				other = b.CreateSelect(isSmall, small, b.CreateFMul(b.CreateUIToFP(field(9 * c, 9), f32), scale));
+			}
+			pv[c] = b.CreateSelect(isTens, tens, other);
+		}
+		b.CreateBr(next);
+		b.SetInsertPoint(next);
+		for (unsigned c = 0; c < 4; c++) {
+			PHINode *p = b.CreatePHI(f32, 2);
+			p->addIncoming(fv[c], from), p->addIncoming(pv[c], packed);
+			fv[c] = p;
+		}
+	}
 	Value *r = vt ? PoisonValue::get(t) : nullptr;
 	for (unsigned k = 0; k < (vt ? vt->getNumElements() : 1) && k < 4; k++) {
 		Value *x = e->isIntegerTy() ? b.CreateTrunc(iv[k], e) : e->isHalfTy() ? b.CreateFPTrunc(fv[k], e) : fv[k];
@@ -5672,6 +6143,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		std::vector<Value *> values;
 		for (const Var &v : vars)
 			values.push_back(toVec4(v.primitive ? patchIs : b.CreateExtractValue(r, v.index)));
+		pos = b.GetInsertBlock();   // (an attribute may have made more blocks)
 		b.CreateBr(afterPos);
 		b.SetInsertPoint(afterPos);
 		for (Value *&v : values) {   // the padding lanes store zeros
@@ -6112,14 +6584,17 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 				return why;
 			continue;
 		}
-		const bool instances = name.contains(".instancing"), triangles = name.contains(".triangle_data"), curves = name.contains(".curve_data"),
-		           world = name.ends_with(".world_space_data");
-		std::string tags = (instances ? ".instancing" : "") + std::string(triangles ? ".triangle_data" : "") + (curves ? ".curve_data" : "");
-		const unsigned at = instances ? 6 : 5;   // the table; its payload and the payload's size follow
+		const std::string tags = name.drop_front(strlen("intersect")).str();
+		const RayTags tagged = rayTags(tags);
+		const bool instances = tagged.instances, triangles = tagged.triangles, curves = tagged.curves, world = tagged.world, levels = tagged.levels;
+		// the table; its payload and the payload's size follow, then with levels their number and where the hit's instances and their user IDs go
+		const unsigned at = 5 + (instances ? 1 : 0) + (tagged.moves || tagged.instancesMove ? 1 : 0), settings = at + (levels ? 6 : 3);
 		auto *result = dyn_cast<StructType>(c->getType());
-		if (name != "intersect" + tags + (world ? ".world_space_data" : "") || c->arg_size() < at + 13 || !result)
+		if (!tagged.known || c->arg_size() < settings + 10 || !result || (levels && !isa<ConstantInt>(c->getArgOperand(at + 3))))
 			return "the ray query " + c->getCalledFunction()->getName().str() + " is not supported yet";
-		if (auto *t = dyn_cast<CallInst>(c->getArgOperand(at)->stripPointerCasts()); t && t->getCalledFunction() && t->getCalledFunction()->getName() == "air.get_null_intersection_function_table")
+		auto *t = dyn_cast<CallInst>(c->getArgOperand(at)->stripPointerCasts());
+		const bool noTable = t && t->getCalledFunction() && t->getCalledFunction()->getName() == "air.get_null_intersection_function_table";
+		if (noTable && !levels)
 			continue;   // (rayQuery's)
 		Value *q = nullptr;
 		auto call = [&](IRBuilder<> &b, const Twine &function, Type *type, ArrayRef<Value *> more = {}) -> Value * {
@@ -6133,11 +6608,20 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 			return b.CreateCall(m.getOrInsertFunction(("air." + function + "_intersection_query" + tags).str(), FunctionType::get(type, types, false)), args);
 		};
 		SmallVector<Value *, 24> ray(c->arg_begin(), c->arg_begin() + at);
-		ray.append(c->arg_begin() + at + 3, c->arg_end());
-		q = call(b, "allocate", PointerType::get(ctx, 0));
+		ray.append(c->arg_begin() + settings, c->arg_end());
+		if (noTable)   // (every triangle and curve is opaque then, as rdna4_rt_intersect has it)
+			ray[at + 4] = b.getInt32(1);
+		SmallVector<Value *, 1> deepest;
+		if (levels)
+			deepest.push_back(c->getArgOperand(at + 3));
+		q = call(b, "allocate", PointerType::get(ctx, 0), deepest);
 		call(b, "reset", none, ray);
+		AllocaInst *ids = nullptr, *users = nullptr;   // a candidate's, for the functions
+		if (levels)
+			for (AllocaInst **p : {&ids, &users})
+				*p = IRBuilder<>(&*c->getFunction()->getEntryBlock().begin()).CreateAlloca(i32, 5, b.CreateZExt(deepest[0], i32));
 		Value *table = c->getArgOperand(at), *payload = b.CreatePointerBitCastOrAddrSpaceCast(c->getArgOperand(at + 1), PointerType::get(ctx, 5));
-		Value *head = b.CreateAlignedLoad(i64, table, Align(8));
+		Value *head = noTable ? nullptr : b.CreateAlignedLoad(i64, table, Align(8));
 
 		BasicBlock *before = c->getParent(), *after = before->splitBasicBlock(c, "ray.after");
 		Function *f = before->getParent();
@@ -6146,13 +6630,17 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 		before->getTerminator()->eraseFromParent();
 		IRBuilder<>(before).CreateBr(loop);
 		b.SetInsertPoint(loop);
-		b.CreateCondBr(call(b, "next", i1), test, after);
+		b.CreateCondBr(call(b, "next", i1, deepest), test, after);
 		b.SetInsertPoint(test);
 		Value *kind = call(b, "get_candidate_intersection_type", i32), *geometry = call(b, "get_candidate_geometry_function", i32),
 		      *instance = call(b, "get_candidate_instance_function", i32);
-		Value *index = b.CreateZExt(b.CreateAdd(geometry, instance), i64), *has = tableHas(b, head, index, tag);
-		Value *slot = b.CreateGEP(i64, table, b.CreateSelect(has, b.CreateAdd(index, b.getInt64(RDNA4_MTLC_ITABLE_FUNCTIONS / 8)), b.getInt64(0)));
-		SwitchInst *which = b.CreateSwitch(b.CreateSelect(has, b.CreateAlignedLoad(i64, slot, Align(8)), b.getInt64(0)), opaque);
+		Value *number = b.getInt64(0);   // (none)
+		if (!noTable) {
+			Value *index = b.CreateZExt(b.CreateAdd(geometry, instance), i64), *has = tableHas(b, head, index, tag);
+			Value *slot = b.CreateGEP(i64, table, b.CreateSelect(has, b.CreateAdd(index, b.getInt64(RDNA4_MTLC_ITABLE_FUNCTIONS / 8)), b.getInt64(0)));
+			number = b.CreateSelect(has, b.CreateAlignedLoad(i64, slot, Align(8)), b.getInt64(0));
+		}
+		SwitchInst *which = b.CreateSwitch(number, opaque);
 		b.SetInsertPoint(opaque);
 		BasicBlock *take = block("ray.take");
 		b.CreateCondBr(b.CreateICmpNE(kind, b.getInt32(2)), take, loop);
@@ -6176,6 +6664,8 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 			b.CreateCondBr(b.CreateICmpEQ(kind, b.getInt32(takes)), body, loop);
 			b.SetInsertPoint(body);
 			SmallVector<Value *, 16> args(fn->arg_size(), nullptr);
+			if (levels)
+				call(b, "get_candidate_instances", none, {ids, users});
 			Value *nearest = call(b, "get_ray_min_distance", f32), *farthest = call(b, "get_committed_distance", f32);
 			for (const MDOperand &op : cast<MDNode>(md->second->getOperand(2))->operands()) {
 				const auto *a = cast<MDNode>(op);
@@ -6191,13 +6681,19 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 					{"air.distance", {"get_candidate_triangle_distance", 'f'}}, {"air.barycentric_coord", {"get_candidate_triangle_barycentric_coord", '2'}},
 					{"air.curve_parameter", {"get_candidate_curve_parameter", 'f'}},
 					{"air.front_facing", {"is_candidate_triangle_front_facing", 'b'}}, {"air.opaque_primitive", {"is_candidate_opaque", 'b'}},
+					{"air.time", {"get_time", 'f'}}, {"air.motion_start_time", {"get_motion_start", 'f'}}, {"air.motion_end_time", {"get_motion_end", 'f'}},
+					{"air.key_frame_count", {"get_keyframes", 'i'}},
 					{"air.primitive_data", {"get_candidate_primitive_data", 'p'}},
 					{"air.object_to_world_transform", {"get_candidate_object_to_world_transform", 'm'}},
 					{"air.world_to_object_transform", {"get_candidate_world_to_object_transform", 'm'}}};
 				if (i >= args.size())
 					return named + "'s arguments are not as described";
 				Type *type = fn->getArg(i)->getType();
-				if (const auto what = asked.find(is); what != asked.end()) {
+				if (levels && (is == "air.instance_id" || is == "air.user_instance_id")) {   // (all of them, as an array)
+					args[i] = b.CreatePointerBitCastOrAddrSpaceCast(is == "air.instance_id" ? ids : users, type);
+				} else if (is == "air.instance_id_count" || is == "air.user_instance_id_count") {
+					args[i] = call(b, "get_candidate_instance_count", type);
+				} else if (const auto what = asked.find(is); what != asked.end()) {
 					const char t = what->second.second;
 					Value *v = call(b, what->second.first, t == '3' ? v3 : t == '2' ? v2 : t == 'i' ? i32 : t == 'f' ? f32 : t == 'b' ? i1 : t == 'p' ? device : columns);
 					if (t == 'm' && type->isPointerTy()) {   // (byval, as four columns)
@@ -6262,7 +6758,13 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 		put(call(b, "get_committed_primitive_id", i32));
 		put(call(b, "get_committed_geometry_id", i32));
 		put(call(b, "get_committed_primitive_data", result->getElementType(field)));
-		if (instances) {
+		if (levels) {
+			put(call(b, "get_committed_instance_count", result->getElementType(field)));
+			Value *to[2];
+			for (unsigned i = 0; i < 2; i++)
+				to[i] = b.CreatePointerBitCastOrAddrSpaceCast(c->getArgOperand(at + 4 + i), PointerType::get(ctx, 5));
+			call(b, "get_committed_instances", none, to);
+		} else if (instances) {
 			put(call(b, "get_committed_instance_id", i32));
 			put(call(b, "get_committed_user_instance_id", i32));
 		}

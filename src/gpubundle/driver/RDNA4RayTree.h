@@ -37,6 +37,8 @@ static uint64_t rtBytes(uint64_t primitives, uint64_t data, uint64_t geometries)
 // An instance structure's records, whole kRtNodeBytes of them; then at most a node an instance, and the instances' numbers in the tree's order
 static uint64_t rtRecordBytes(uint64_t instances) { return (16 + 4 * kRtInstanceWords * instances + kRtNodeBytes - 1) & ~(uint64_t)(kRtNodeBytes - 1); }
 static uint64_t rtInstanceBytes(uint64_t instances) { return rtRecordBytes(instances) + (sizeof(RtBoxes) + 4) * std::max(instances, (uint64_t)1); }
+// ... and of instances that move: after all that kRtMotionWords each, and `transforms` keyframes, of 16 words where they are components
+static uint64_t rtMovingInstanceBytes(uint64_t instances, uint64_t transforms) { return rtInstanceBytes(instances) + 4 * kRtMotionWords * instances + 64 * transforms; }
 
 // Makes sure rtBuild can sort a primitive by its centre: one with a NaN in it, how Vulkan and Direct3D mark one that is not there, or a triangle
 // without an end becomes a point, a triangle no ray meets. A box without an end ends far out.
@@ -306,6 +308,15 @@ static void rtInstanceTree(uint32_t *head, uint32_t count, std::vector<RtTri> &b
 		head[head[3] + p.at] = boxes[two[p.node].tris >> 4].prim;
 }
 
+// The box around two of rtInstanceTree's
+static RtTri rtAround(const RtTri &a, const RtTri &b)
+{
+	RtTri t = a;
+	for (int r = 0; r < 3; r++)
+		t.v[r] = t.v[6 + r] = fminf(a.v[r], b.v[r]), t.v[3 + r] = fmaxf(a.v[3 + r], b.v[3 + r]);
+	return t;
+}
+
 // The box in the world of one of `lo`..`hi` (3 floats each) moved by m, as rtInstanceTree takes it. Wider by what rounding moves a ray that
 // goes into the instance's space.
 static RtTri rtWorldBox(const float m[3][4], const float box[6], uint32_t instance)
@@ -322,4 +333,35 @@ static RtTri rtWorldBox(const float m[3][4], const float box[6], uint32_t instan
 	}
 	t.prim = instance;
 	return t;
+}
+
+// The same of an instance that moves over `keys` keyframes, `transforms`: matrices of 3 rows of 4, or components of 16 floats. A matrix's
+// points go straight from one keyframe to the next, so the boxes at them hold all the way; what turns goes in a curve: boxes at many
+// times, wider by what it can leave them in between (a 256th of a keyframe's way squared, eightfold for its bend, of how far from its axis it is).
+static RtTri rtMovingBox(const float *transforms, uint32_t keys, bool components, const float box[6], uint32_t instance)
+{
+	const int steps = components ? 32 : 1, words = components ? 16 : 12;
+	RtTri all = {};
+	float radius = 0;
+	for (uint32_t k = 0; k < keys; k++) {
+		const float *a = transforms + k * words, *b = k + 1 < keys ? a + words : a;
+		const float dot = components ? a[9] * b[9] + a[10] * b[10] + a[11] * b[11] + a[12] * b[12] : 1;
+		for (int c = 0; components && c < 3; c++) {
+			const float most = fmaxf(fabsf(box[c]), fabsf(box[3 + c]));
+			radius = fmaxf(radius, 2 * (fabsf(a[c]) * most + fabsf(a[6 + c]) + fabsf(a[3 + c]) * fmaxf(fmaxf(fabsf(box[1]), fabsf(box[4])), fmaxf(fabsf(box[2]), fabsf(box[5])))));
+		}
+		for (int s = 0; s < steps; s++) {
+			float m[3][4], v[16];
+			for (int i = 0; i < words; i++) {
+				const float to = i >= 9 && i < 13 && dot < 0 ? -b[i] : b[i];
+				v[i] = a[i] + (to - a[i]) * s / steps;
+			}
+			components ? rtFromComponents(v, m[0]) : (void)memcpy(m, v, sizeof m);
+			const RtTri t = rtWorldBox(m, box, instance);
+			all = k || s ? rtAround(all, t) : t;
+		}
+	}
+	for (int r = 0; components && r < 3; r++)
+		all.v[r] = all.v[6 + r] = all.v[r] - radius / 32, all.v[3 + r] += radius / 32;
+	return all;
 }

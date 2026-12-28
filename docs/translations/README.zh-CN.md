@@ -209,7 +209,7 @@ BF16 同样使用矩阵单元，检查的运算中也包括量化矩阵乘法。
 | `boot-args` | `amfi_get_out_of_my_way=0x1`（或 AMFIPass），不要保留旧的 `rdna4-*` 选项 | 默认设置无需任何驱动选项 |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | 列入 `boot-args` 和 `csr-active-config` | 否则 OpenCore 会保留已存储的值，并记录 `ignored, exists` |
 | BIOS | 开启 Above 4G Decoding，关闭 CSM | 显卡的地址窗口需要它 |
-| Resizable BAR | BIOS 中开启或关闭均可。开启时，在 macOS 26.5 和 26.6 上设置 `Booter → Quirks → ResizeAppleGpuBars` = `-1`（完整的 16 GiB），其他版本上设为 `10`（1 GiB）；`0` 为 256 MiB | Apple 的 PCI 驱动把 BAR 限制在 1 GiB；在 macOS 26.5 和 26.6 上 kext 会解除这一限制（`rdna4-rebar=0` 则保留它）。在其他版本上，设为 `-1` 且开启 Resizable BAR 时没有桌面。使用完整 BAR 时，上传缓冲区位于显存中。已测试 256 MiB、1 GiB 和 16 GiB |
+| Resizable BAR | BIOS 中开启或关闭均可。开启时，在 macOS 26.5、26.6 和 26.7.3 上设置 `Booter → Quirks → ResizeAppleGpuBars` = `-1`（完整的 16 GiB），其他版本上设为 `10`（1 GiB）；`0` 为 256 MiB | Apple 的 PCI 驱动把 BAR 限制在 1 GiB；在 macOS 26.5、26.6 和 26.7.3 上 kext 会解除这一限制（`rdna4-rebar=0` 则保留它）。在其他版本上，设为 `-1` 且开启 Resizable BAR 时没有桌面。使用完整 BAR 时，上传缓冲区位于显存中。已测试 256 MiB、1 GiB 和 16 GiB |
 | USB | 一份 USB 端口映射（在 Tahoe 上需 USBToolBox 1.2.0 或更新版本） | 没有它，键盘和鼠标可能完全无法使用 |
 | 系统睡眠 | 如果 USB 无法唤醒机器：使用 USBWakeFixup，并为你主板的 GPE 添加 `SSDT-USBW` | 部分主板通过一个无人认领的 GPE 唤醒 USB（主要测试系统上是 GPE 8） |
 

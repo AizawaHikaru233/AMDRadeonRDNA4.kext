@@ -319,7 +319,7 @@ Lilu-viðbótum; macOS keyrir þá sitt staðlaða rammabiðminni (framebuffer).
 | `boot-args` | `amfi_get_out_of_my_way=0x1` (eða AMFIPass), engir gamlir `rdna4-*`-valkostir | Sjálfgefnu gildin þurfa enga rekilsvalkosti |
 | `NVRAM → Delete → 7C436110-AB2A-4BBB-A880-FE41995C9F82` | skráðu `boot-args` og `csr-active-config` | Annars heldur OpenCore geymda gildinu og skráir `ignored, exists` í annál |
 | BIOS | Above 4G Decoding á, CSM af | Gluggar kortsins (apertures) þurfa það |
-| Resizable BAR | Á eða af í BIOS. Þegar það er á: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (full 16 GiB) á macOS 26.5 og 26.6, `10` (1 GiB) á öðrum útgáfum; `0` gefur 256 MiB | PCI-rekill Apple takmarkar BAR við 1 GiB; kextið lyftir því þaki á macOS 26.5 og 26.6 (`rdna4-rebar=0` lætur það vera). Annars staðar verður ekkert skjáborð með `-1` og Resizable BAR á. Með fullu BAR eru upphleðslubiðminni (upload buffers) í VRAM. 256 MiB, 1 GiB og 16 GiB eru prófuð |
+| Resizable BAR | Á eða af í BIOS. Þegar það er á: `Booter → Quirks → ResizeAppleGpuBars` = `-1` (full 16 GiB) á macOS 26.5, 26.6 og 26.7.3, `10` (1 GiB) á öðrum útgáfum; `0` gefur 256 MiB | PCI-rekill Apple takmarkar BAR við 1 GiB; kextið lyftir því þaki á macOS 26.5, 26.6 og 26.7.3 (`rdna4-rebar=0` lætur það vera). Annars staðar verður ekkert skjáborð með `-1` og Resizable BAR á. Með fullu BAR eru upphleðslubiðminni (upload buffers) í VRAM. 256 MiB, 1 GiB og 16 GiB eru prófuð |
 | USB | Portakort (port map) (á Tahoe USBToolBox 1.2.0 eða nýrra) | Án þess virka lyklaborð og mús hugsanlega alls ekki |
 | Kerfissvefn | Ef USB vekur ekki vélina: USBWakeFixup og `SSDT-USBW` fyrir GPE móðurborðsins þíns | Sum móðurborð vekja USB í gegnum GPE sem ekkert tekur að sér (GPE 8 á aðalprófunarkerfinu) |
 

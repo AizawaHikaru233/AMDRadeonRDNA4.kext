@@ -45,7 +45,7 @@
  *
  * Gate 5: ray queries. Acceleration structures of triangle geometry are the device's own format (a stackless BVH, built by the CPU
  * as a command buffer's step, below); a kernel's intersect is translated into src/gpubundle/helpers/air2amdgpu/rtlib.c's traversal of it.
- * Instances since 4b18ea6; a refit is a build afresh. ponytail: no motion.
+ * Instances since 4b18ea6; a refit is a build afresh.
  *
  * The device exists only in processes started with RDNA4_NATIVE_MTL=1 (the init returns nil elsewhere, which Metal skips): published
  * for every process, it was made in ControlCenter and the like, which crashed on the first missing message (2026-11-19).
@@ -485,6 +485,7 @@ struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna
 - (kern_return_t)writeVramAt:(uint64_t)offset from:(const void *)src length:(uint64_t)len;
 - (uint64_t)syncHostGpu;
 - (BOOL)takeDirtyVramLo:(uint64_t *)lo hi:(uint64_t *)hi;
+- (BOOL)hasNewZeros;
 - (void)flushDirtyVramSync;
 - (void)markGpuDirty;
 - (BOOL)consumeGpuDirty;
@@ -839,6 +840,7 @@ kern_return_t allocHostBuffer(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf,
 // A buffer over the kext's largest (RDNA4Compute::kHostMaxBuffer, 256 MiB): memory of this process, its own (largeAlloc) or the caller's
 // (newBufferWithBytesNoCopy:), imported in pieces whose GPU addresses follow one another. The kext does not count imports in a client's
 // host memory (kHostMaxClient), so there are limits here: one buffer up to kLargeMax (maxBufferLength), and all of the process's own up to
+// (our own ones also count at the kext over all processes: RDNA4_HOST_OWNED)
 // a quarter of the Mac's memory, 4 GiB at least and 12 at most. The caller's memory is there already and is not counted, like its imports
 // of up to 256 MiB: a model file larger than that total has to load. Geekbench 7 asks for a managed buffer of 573723936 bytes (2026-12-05); llama.cpp maps a
 // model file and wraps it in buffers of maxBufferLength that must each hold its largest tensor, 487 MiB in Qwen3-8B: with 256 MiB the
@@ -883,6 +885,16 @@ kern_return_t piecesImport(rdna4_t *gpu, void *cpu, uint64_t bytes, uint64_t fla
 	const uint64_t size = pieceBytes(bytes);
 	kern_return_t kr = KERN_SUCCESS;
 	std::vector<rdna4_buffer_t> aside;
+	// Held aside it is memory that is imported a second time: taken again without RDNA4_HOST_OWNED, or it counted twice at the kext, and a
+	// buffer near the cap was refused as soon as the addresses had holes (first fit: it goes where it was)
+	const auto putAside = [&](rdna4_buffer_t piece, uint64_t at) {
+		if (flags & RDNA4_HOST_OWNED) {
+			rdna4_free(gpu, &piece);
+			if (rdna4_import_host(gpu, static_cast<uint8_t *>(cpu) + at, MIN(size, bytes - at), flags & ~(uint64_t)RDNA4_HOST_OWNED, &piece))
+				return;
+		}
+		aside.push_back(piece);
+	};
 	{
 		std::lock_guard<std::mutex> hold(gLargeLock);
 		for (uint64_t at = 0; at < bytes;) {
@@ -896,10 +908,11 @@ kern_return_t piecesImport(rdna4_t *gpu, void *cpu, uint64_t bytes, uint64_t fla
 				continue;
 			}
 			if (piece.gpu < next) {
-				aside.push_back(piece);
+				putAside(piece, at);
 			} else {
 				rdna4_free(gpu, &piece);   // (its addresses may be where the next run starts)
-				aside.insert(aside.end(), pieces.begin(), pieces.end());
+				for (size_t i = 0; i < pieces.size(); i++)
+					putAside(pieces[i], i * size);
 				pieces.clear();
 				at = 0;
 			}
@@ -1007,7 +1020,10 @@ kern_return_t largeAlloc(rdna4_t *gpu, uint64_t bytes, rdna4_buffer_t *buf, void
 		return KERN_SUCCESS;
 	}
 	kern_return_t kr = vm_allocate(mach_task_self(), &base, bytes, VM_FLAGS_ANYWHERE) ? kIOReturnNoMemory : KERN_SUCCESS;
-	if (!kr && (kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, 0, buf, pieces)))
+	// (RDNA4_HOST_OWNED: ours, so the kext counts it over all programs; a kext from before the flag refuses it)
+	if (!kr && (kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, RDNA4_HOST_OWNED, buf, pieces)) == kIOReturnBadArgument)
+		kr = piecesImport(gpu, reinterpret_cast<void *>(base), bytes, 0, buf, pieces);
+	if (kr && base)
 		vm_deallocate(mach_task_self(), base, bytes);
 	if (kr)
 		gLargeBytes -= bytes;
@@ -1629,6 +1645,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	BOOL _syncHostFailed;
 	uint64_t _dirtyLo, _dirtyHi;
 	std::atomic<bool> _hasDirty;
+	std::atomic<bool> _newZeros;   // nothing but a new buffer's zeros, or they and what the CPU wrote since
 	std::atomic<bool> _gpuDirty, _reachable;
 	BOOL _inDirtyList;
 	BOOL _stageChunk;
@@ -1868,8 +1885,10 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 			_device = device;
 			_length = length;
 			_options = options;
-			if (deferZero)
+			if (deferZero) {
+				_newZeros = true;
 				[self deferVramUploadRange:NSMakeRange(0, length)];
+			}
 			return self;
 		}
 	}
@@ -2138,10 +2157,12 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 		rdna4_write(_device.gpu, &_buf, _vramOffset + lo, (const uint8_t *)_cpu + lo, hi - lo);
 	}
 }
+- (BOOL)hasNewZeros { return _newZeros.load(std::memory_order_relaxed); }
 - (BOOL)takeDirtyVramLo:(uint64_t *)lo hi:(uint64_t *)hi
 {
 	os_unfair_lock_lock(&_importLock);
 	_inDirtyList = NO;
+	_newZeros = false;
 	if (!_hasDirty.load(std::memory_order_relaxed)) {
 		os_unfair_lock_unlock(&_importLock);
 		return NO;
@@ -3342,6 +3363,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 @end
 
 @implementation RDNA4MTLTexture {
+	BOOL _row;   // a texture buffer, for the rest of this a 2D image
 	id<MTLBuffer> _overBuffer;   // made over a buffer (newTextureWithDescriptor:offset:bytesPerRow:): it, the offset and the row pitch given
 	NSUInteger _overOffset, _overRowBytes;
 	uint32_t _swizzle;   // its descriptor's or view's MTLTextureSwizzleChannels, red .. alpha a byte each, and kSwizzleSet; 0: none (pvdraw.hpp viewSel)
@@ -4354,6 +4376,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		return nil;
 	}
 	_type = MTLTextureType2D;
+	_row = row;
 	_overBuffer = buffer, _overOffset = offset, _overRowBytes = bpr;
 	// where the hardware cannot read it in place (Core Animation's at offset 32, or the caller's memory that does not start on 256): a copy
 	if (((buffer.gpuAddress + offset) & 255) || (bpr & 127) || bpr % _fm->bpp) {
@@ -4585,7 +4608,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 
 - (id<MTLDevice>)device { return _device; }
-- (MTLTextureType)textureType { return _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
+- (MTLTextureType)textureType { return _row ? MTLTextureTypeTextureBuffer : _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
 - (MTLPixelFormat)pixelFormat { return _format; }
 - (NSUInteger)width { return _width; }
 - (NSUInteger)height { return _height; }
@@ -5432,6 +5455,59 @@ static MTLAccelerationStructureCurveGeometryDescriptor *rtCurveGeometry(MTLAccel
 	return [g isKindOfClass:[MTLAccelerationStructureCurveGeometryDescriptor class]] ? (MTLAccelerationStructureCurveGeometryDescriptor *)g : nil;
 }
 
+// A geometry that moves as one that stands still where it is at keyframe k; any other is itself
+static MTLAccelerationStructureGeometryDescriptor *rtKeyframe(MTLAccelerationStructureGeometryDescriptor *g, NSUInteger k)
+{
+	Class still = nil;
+	NSArray<NSString *> *own = nil;
+	NSArray<NSArray<NSString *> *> *moving = nil;   // the keyframes, and what they are of the one that stands still
+	if ([g isKindOfClass:[MTLAccelerationStructureMotionTriangleGeometryDescriptor class]]) {
+		still = [MTLAccelerationStructureTriangleGeometryDescriptor class];
+		own = @[ @"vertexStride", @"indexBuffer", @"indexBufferOffset", @"indexType", @"triangleCount" ];
+		if (@available(macOS 13.0, *))
+			own = [own arrayByAddingObjectsFromArray:@[ @"vertexFormat", @"transformationMatrixBuffer", @"transformationMatrixBufferOffset" ]];
+		if (@available(macOS 15.0, *))
+			own = [own arrayByAddingObject:@"transformationMatrixLayout"];
+		moving = @[ @[ @"vertexBuffers", @"vertexBuffer" ] ];
+	} else if ([g isKindOfClass:[MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor class]]) {
+		still = [MTLAccelerationStructureBoundingBoxGeometryDescriptor class];
+		own = @[ @"boundingBoxStride", @"boundingBoxCount" ];
+		moving = @[ @[ @"boundingBoxBuffers", @"boundingBoxBuffer" ] ];
+	} else if (@available(macOS 14.0, *)) {
+		if ([g isKindOfClass:[MTLAccelerationStructureMotionCurveGeometryDescriptor class]]) {
+			still = [MTLAccelerationStructureCurveGeometryDescriptor class];
+			own = @[ @"controlPointCount", @"controlPointStride", @"controlPointFormat", @"radiusFormat", @"radiusStride", @"indexBuffer", @"indexBufferOffset",
+			         @"indexType", @"segmentCount", @"segmentControlPointCount", @"curveType", @"curveBasis", @"curveEndCaps" ];
+			moving = @[ @[ @"controlPointBuffers", @"controlPointBuffer" ], @[ @"radiusBuffers", @"radiusBuffer" ] ];
+		}
+	}
+	if (!still)
+		return g;
+	own = [own arrayByAddingObjectsFromArray:@[ @"intersectionFunctionTableOffset", @"opaque" ]];
+	if (@available(macOS 13.0, *))
+		own = [own arrayByAddingObjectsFromArray:@[ @"primitiveDataBuffer", @"primitiveDataBufferOffset", @"primitiveDataStride", @"primitiveDataElementSize" ]];
+	MTLAccelerationStructureGeometryDescriptor *to = [still new];
+	for (NSString *key in own)
+		[to setValue:[g valueForKey:key] forKey:key];
+	for (NSArray<NSString *> *key in moving) {
+		NSArray<MTLMotionKeyframeData *> *frames = [g valueForKey:key[0]];
+		if (k >= frames.count)
+			continue;
+		[to setValue:frames[k].buffer forKey:key[1]];
+		[to setValue:@(frames[k].offset) forKey:[key[1] stringByAppendingString:@"Offset"]];
+	}
+	return to;
+}
+
+// The bytes of a primitive's keyframes before its data; a curve's first is counted in rtDataStride
+static uint64_t rtKeyframeBytes(MTLAccelerationStructureGeometryDescriptor *g, NSUInteger keys)
+{
+	if (@available(macOS 14.0, *))
+		if (rtCurveGeometry(g))
+			return (MAX(keys, 1ul) - 1) * kRtCurveBytes;
+	return keys > 1 ? keys * kRtKeyBytes : 0;
+}
+
 // The bytes a primitive's data takes: what the app gave, after a curve's own (rtquery.h)
 static uint64_t rtDataStride(MTLAccelerationStructureGeometryDescriptor *g)
 {
@@ -5465,32 +5541,15 @@ static const uint8_t *rtInput(id<MTLBuffer> buffer, NSUInteger offset, NSUIntege
 	return cpu ? cpu + offset : nullptr;
 }
 
-// A vertex format's components, their type ('f' float, 'h' half, or a normalized 's'/'S' short, 'c'/'C' char, signed in lower case) and
-// bytes a vertex; type 0: not a position's.
-struct RtFormat { int n; char type; int bytes; };
+// A position's vertex format: its components (3 at most), their kind (vertexFormat's) and the bytes a vertex; n 0: not a position's
+struct RtFormat { int n, kind, bytes; };
 static RtFormat rtFormat(MTLAttributeFormat f)
 {
-	switch (f) {
-	case MTLAttributeFormatFloat2: return { 2, 'f', 8 };
-	case MTLAttributeFormatFloat3: return { 3, 'f', 12 };
-	case MTLAttributeFormatFloat4: return { 3, 'f', 16 };
-	case MTLAttributeFormatHalf2: return { 2, 'h', 4 };
-	case MTLAttributeFormatHalf3: return { 3, 'h', 6 };
-	case MTLAttributeFormatHalf4: return { 3, 'h', 8 };
-	case MTLAttributeFormatShort2Normalized: return { 2, 's', 4 };
-	case MTLAttributeFormatShort3Normalized: return { 3, 's', 6 };
-	case MTLAttributeFormatShort4Normalized: return { 3, 's', 8 };
-	case MTLAttributeFormatUShort2Normalized: return { 2, 'S', 4 };
-	case MTLAttributeFormatUShort3Normalized: return { 3, 'S', 6 };
-	case MTLAttributeFormatUShort4Normalized: return { 3, 'S', 8 };
-	case MTLAttributeFormatChar2Normalized: return { 2, 'c', 2 };
-	case MTLAttributeFormatChar3Normalized: return { 3, 'c', 3 };
-	case MTLAttributeFormatChar4Normalized: return { 3, 'c', 4 };
-	case MTLAttributeFormatUChar2Normalized: return { 2, 'C', 2 };
-	case MTLAttributeFormatUChar3Normalized: return { 3, 'C', 3 };
-	case MTLAttributeFormatUChar4Normalized: return { 3, 'C', 4 };
-	default: return { 0, 0, 0 };
-	}
+	const uint32_t v = vertexFormat((uint32_t)f), kind = v & 15;   // (the two enumerations have the same values)
+	const int parts = v >> 4 & 7;
+	if (parts < 2 || kind > 13)   // (an M5 has none of one component either, nor the packed floats)
+		return {};
+	return { MIN(parts, 3), (int)(v >> 7 & 1 ? 16 : kind), kind >= 12 ? 4 : parts << (kind == 0 || kind >= 10 ? 2 : kind == 1 || kind >= 6 ? 1 : 0) };
 }
 
 static void rtVertex(const uint8_t *from, RtFormat f, float to[3])
@@ -5499,14 +5558,25 @@ static void rtVertex(const uint8_t *from, RtFormat f, float to[3])
 	for (int i = 0; i < f.n; i++) {
 		int16_t s;
 		uint16_t u;
+		int32_t l;
+		uint32_t w;
 		_Float16 h;
-		switch (f.type) {
-		case 'f': memcpy(&to[i], from + 4 * i, 4); break;
-		case 'h': memcpy(&h, from + 2 * i, 2), to[i] = (float)h; break;
-		case 's': memcpy(&s, from + 2 * i, 2), to[i] = MAX(s / 32767.0f, -1.0f); break;
-		case 'S': memcpy(&u, from + 2 * i, 2), to[i] = u / 65535.0f; break;
-		case 'c': to[i] = MAX((int8_t)from[i] / 127.0f, -1.0f); break;
-		case 'C': to[i] = from[i] / 255.0f; break;
+		switch (f.kind) {
+		case 0: memcpy(&to[i], from + 4 * i, 4); break;
+		case 1: memcpy(&h, from + 2 * i, 2), to[i] = (float)h; break;
+		case 2: to[i] = from[i] / 255.0f; break;
+		case 3: to[i] = MAX((int8_t)from[i] / 127.0f, -1.0f); break;
+		case 4: to[i] = from[i]; break;
+		case 5: to[i] = (int8_t)from[i]; break;
+		case 6: memcpy(&u, from + 2 * i, 2), to[i] = u / 65535.0f; break;
+		case 7: memcpy(&s, from + 2 * i, 2), to[i] = MAX(s / 32767.0f, -1.0f); break;
+		case 8: memcpy(&u, from + 2 * i, 2), to[i] = u; break;
+		case 9: memcpy(&s, from + 2 * i, 2), to[i] = s; break;
+		case 10: memcpy(&l, from + 4 * i, 4), to[i] = l; break;
+		case 11: memcpy(&w, from + 4 * i, 4), to[i] = w; break;
+		case 12: memcpy(&w, from, 4), to[i] = MAX(((int32_t)(w << (22 - 10 * i)) >> 22) / 511.0f, -1.0f); break;
+		case 13: memcpy(&w, from, 4), to[i] = (w >> 10 * i & 1023) / 1023.0f; break;
+		case 16: to[i] = from[2 - i] / 255.0f; break;   // (BGRA)
 		}
 	}
 }
@@ -5527,7 +5597,7 @@ static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uin
 	const NSUInteger count = g.segmentCount, n = g.segmentControlPointCount;
 	const RtFormat format = rtFormat(g.controlPointFormat);
 	const BOOL half = g.radiusFormat == MTLAttributeFormatHalf, straight = g.curveBasis == MTLCurveBasisLinear;
-	if (!format.type || (g.radiusFormat != MTLAttributeFormatFloat && !half))
+	if (!format.n || (g.radiusFormat != MTLAttributeFormatFloat && !half))
 		return rdna4Error([NSString stringWithFormat:@"a curve geometry's control points in format %lu, radii in %lu", (unsigned long)g.controlPointFormat,
 		                                             (unsigned long)g.radiusFormat], 0);
 	if (n < 2 || n > 4 || straight != (n == 2) || (g.curveBasis == MTLCurveBasisCatmullRom && n != 4))
@@ -5543,7 +5613,7 @@ static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uin
 		return why ?: rdna4Error(@"a curve geometry without control points", 0);
 	auto index = [&](NSUInteger i) { return wide ? (uint64_t)((const uint32_t *)ib)[i] : (uint64_t)((const uint16_t *)ib)[i]; };
 	const uint64_t next = g.curveBasis == MTLCurveBasisBezier ? n - 1 : 1;   // from a segment's index to that of the one it is connected to
-	const RtFormat radius = { 1, half ? 'h' : 'f', (int)width };
+	const RtFormat radius = { 1, half, (int)width };
 	for (NSUInteger i = 0; i < count; i++, to++, data += stride) {
 		const uint64_t first = index(i);
 		if (first + n > points)
@@ -5575,13 +5645,14 @@ static NSError *rtCurves(MTLAccelerationStructureCurveGeometryDescriptor *g, uin
 	return nil;
 }
 
-// The triangles, boxes and curves a descriptor describes, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
+// The triangles, boxes and curves a descriptor describes, where they are at keyframe `key`, and their data (whole 16 bytes each; a primitive's place in it + 1 above its flags), or
 // an error.
-static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSMutableData *out, NSMutableData *data)
+static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSUInteger key, NSMutableData *out, NSMutableData *data)
 {
 	uint32_t geom = 0;
 	NSError *why = nil;
-	for (MTLAccelerationStructureGeometryDescriptor *g in d.geometryDescriptors) {
+	for (MTLAccelerationStructureGeometryDescriptor *any in d.geometryDescriptors) {
+		MTLAccelerationStructureGeometryDescriptor *g = rtKeyframe(any, key);
 		MTLAccelerationStructureTriangleGeometryDescriptor *t =
 			[g isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]] ? (MTLAccelerationStructureTriangleGeometryDescriptor *)g : nil;
 		MTLAccelerationStructureBoundingBoxGeometryDescriptor *box =
@@ -5622,8 +5693,8 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 			geom++;
 			continue;
 		}
-		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 'f', 24 };
-		if (!format.type)
+		const RtFormat format = t ? rtFormat(t.vertexFormat) : RtFormat{ 3, 0, 24 };
+		if (!format.n)
 			return rdna4Error([NSString stringWithFormat:@"a triangle geometry's vertices in format %lu", (unsigned long)t.vertexFormat], 0);
 		id<MTLBuffer> in = t ? t.vertexBuffer : box.boundingBoxBuffer;
 		const NSUInteger inOffset = t ? t.vertexBufferOffset : box.boundingBoxBufferOffset, step = (t ? t.vertexStride : box.boundingBoxStride) ?: (NSUInteger)format.bytes;
@@ -5679,7 +5750,60 @@ static NSError *rtPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSM
 	return nil;
 }
 
-// The boxes of the primitive structures built so far (lo, hi; lo above hi: empty), by their addresses, which is all an instance built from a
+// The same of what moves over `keys` keyframes: each primitive's box around all of them, and before its data where it is at each (rtquery.h)
+static NSError *rtMovingPrimitives(MTLPrimitiveAccelerationStructureDescriptor *d, NSUInteger keys, NSMutableData *out, NSMutableData *data)
+{
+	NSMutableArray<NSMutableData *> *tris = [NSMutableArray array], *own = [NSMutableArray array];
+	for (NSUInteger k = 0; k < keys; k++) {
+		[tris addObject:[NSMutableData data]], [own addObject:[NSMutableData data]];
+		if (NSError *why = rtPrimitives(d, k, tris[k], own[k]))
+			return why;
+	}
+	[out setData:tris[0]];
+	RtTri *to = (RtTri *)out.mutableBytes, *const end = to + out.length / sizeof(RtTri);
+	uint32_t geom = 0;
+	for (MTLAccelerationStructureGeometryDescriptor *any in d.geometryDescriptors) {
+		MTLAccelerationStructureGeometryDescriptor *g = rtKeyframe(any, 0);
+		const uint64_t stride = rtDataStride(g), more = rtKeyframeBytes(g, keys);
+		for (; to < end && to->geom == geom; to++) {
+			const NSUInteger i = to - (RtTri *)out.mutableBytes, at = data.length;
+			const BOOL curve = (to->flags & kRtCurve) != 0;
+			const uint64_t from = to->flags >> kRtDataShift ? 16 * (uint64_t)((to->flags >> kRtDataShift) - 1) : 0, app = stride - (rtKeyframeBytes(g, 2) == kRtCurveBytes ? kRtCurveBytes : 0);
+			[data increaseLengthBy:stride + more];
+			uint8_t *bytes = (uint8_t *)data.mutableBytes + at;
+			RtTri around = *to;
+			BOOL gone = NO;
+			for (NSUInteger k = 0; k < keys; k++) {
+				const RtTri f = ((const RtTri *)tris[k].bytes)[i];
+				static const float none[9] = {};
+				gone |= !memcmp(f.v, none, sizeof none);   // (rtPlaceable's: not there at a keyframe is not there at all)
+				RtTri corners = f;
+				for (int a = 0; a < 3; a++)
+					corners.v[a] = corners.v[6 + a] = MIN(MIN(f.v[a], f.v[3 + a]), f.v[6 + a]), corners.v[3 + a] = MAX(MAX(f.v[a], f.v[3 + a]), f.v[6 + a]);
+				around = k ? rtAround(around, corners) : corners;
+				if (curve) {
+					memcpy(bytes + k * kRtCurveBytes, (const uint8_t *)own[k].bytes + from, kRtCurveBytes);
+					continue;
+				}
+				float v[10];
+				for (int a = 0; a < 9; a++)
+					v[a] = f.v[a] - (a >= 6 || (a >= 3 && !(f.flags & kRtBox)) ? f.v[a % 3] : 0);
+				const uint32_t has = app != 0;
+				memcpy(v + 9, &has, 4);
+				memcpy(bytes + k * kRtKeyBytes, v, sizeof v);
+			}
+			memcpy(bytes + stride + more - app, (const uint8_t *)own[0].bytes + from + stride - app, app);
+			if (gone)
+				memset(bytes, 0, stride + more), memset(around.v, 0, sizeof around.v), around.flags &= ~kRtCorners;
+			around.flags = (around.flags & ((1 << kRtDataShift) - 1)) | (uint32_t)(at / 16 + 1) << kRtDataShift;
+			*to = around;
+		}
+		geom++;
+	}
+	return nil;
+}
+
+// The boxes of the structures built so far (lo, hi; lo above hi: empty), by their addresses, which is all an instance built from a
 // resource ID has of its structure
 struct RtBox { float v[6]; };
 static std::mutex gRtBoxLock;
@@ -5769,35 +5893,54 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 
 // An instance structure ('RAS2', rtlib.c) of `count` instances: per instance its world-to-object transform (3 rows of 4 floats), the address
 // of its primitive structure with its options, its mask and its user ID (0 where the descriptors have none). The instances' structures
-// are read when a ray reaches them, so they may be built after this one. No motion.
+// are read when a ray reaches them, so they may be built after this one. transforms: where instances that move are at their keyframes, `moves` of them.
 - (NSError *)buildInstances:(id<MTLBuffer>)in offset:(NSUInteger)offset stride:(NSUInteger)stride count:(NSUInteger)count rows:(BOOL)rows
                        type:(MTLAccelerationStructureInstanceDescriptorType)type structures:(NSArray<id<MTLAccelerationStructure>> *)structures
+                 transforms:(id<MTLBuffer>)transforms at:(NSUInteger)transformsAt stride:(NSUInteger)transformStride components:(BOOL)components count:(NSUInteger)moves
 {
-	const BOOL indirect = (NSUInteger)type == 3;   // MTLAccelerationStructureInstanceDescriptorTypeIndirect, macOS 14
-	if (type != MTLAccelerationStructureInstanceDescriptorTypeDefault && type != MTLAccelerationStructureInstanceDescriptorTypeUserID && !indirect)
-		return rdna4Error([NSString stringWithFormat:@"instance descriptors of type %lu: none with motion so far", (unsigned long)type], 0);
-	const NSUInteger size = indirect ? 72 : type == MTLAccelerationStructureInstanceDescriptorTypeDefault ? sizeof(MTLAccelerationStructureInstanceDescriptor)
+	const BOOL indirect = (NSUInteger)type == 3 || (NSUInteger)type == 4;   // MTLAccelerationStructureInstanceDescriptorTypeIndirect and IndirectMotion, macOS 14
+	const BOOL moving = type == MTLAccelerationStructureInstanceDescriptorTypeMotion || (NSUInteger)type == 4;
+	if ((NSUInteger)type > 4)
+		return rdna4Error([NSString stringWithFormat:@"instance descriptors of type %lu", (unsigned long)type], 0);
+	const NSUInteger size = moving ? (indirect ? 48 : sizeof(MTLAccelerationStructureMotionInstanceDescriptor)) : indirect ? 72 : type == MTLAccelerationStructureInstanceDescriptorTypeDefault ? sizeof(MTLAccelerationStructureInstanceDescriptor)
 	                                                                                                       : sizeof(MTLAccelerationStructureUserIDInstanceDescriptor);
 	stride = stride ?: size;
-	const uint64_t bytes = rtInstanceBytes(count);
+	const uint64_t bytes = moving ? rtMovingInstanceBytes(count, moves) : rtInstanceBytes(count);
 	if (bytes > _memory.length)
 		return rdna4Error([NSString stringWithFormat:@"%lu instances do not fit an acceleration structure of %lu bytes", (unsigned long)count,
 		                                             (unsigned long)_memory.length], 0);
 	NSError *why = nil;
-	std::vector<uint8_t> staged, own;
+	std::vector<uint8_t> staged, own, movesStaged;
 	const uint8_t *instBase = count ? rtInput(in, offset, (count - 1) * stride + size, staged, &why) : nullptr;
+	const NSUInteger each = components ? 64 : 48;
+	transformStride = transformStride ?: each;
+	const uint8_t *keyframes = !why && moving && moves ? rtInput(transforms, transformsAt, (moves - 1) * transformStride + each, movesStaged, &why) : nullptr;
 	if (why)
 		return why;
 	if (!cpuOf(_memory))
 		own.resize(bytes);
 	uint32_t *head = own.empty() ? (uint32_t *)cpuOf(_memory) : (uint32_t *)own.data();
 	std::vector<RtTri> boxes;   // of the instances a ray can meet, in the world
+	uint32_t *motion = head + rtInstanceBytes(count) / 4;
+	const uint32_t firstTransform = (uint32_t)(motion + kRtMotionWords * count - head);
+	for (NSUInteger i = 0; moving && i < moves; i++) {
+		float m[16];
+		if (components)
+			memcpy(m, keyframes + i * transformStride, 64);
+		else
+			rtMatrix(keyframes + i * transformStride, rows, (float (*)[4])m);
+		memcpy(head + firstTransform + i * (each / 4), m, each);
+	}
 	BOOL whole = YES;           // whether each has one: a structure not built yet has none, and without all of them there is no tree
 	for (NSUInteger i = 0; i < count; i++) {
 		// the transform, then options, mask, function table offset and: a structure's index[, a user ID], or a user ID and a structure's resource ID
 		const uint8_t *inst = instBase + i * stride;
-		uint32_t word[6] = {};
-		memcpy(word, inst + 48, size - 48);
+		uint32_t word[12] = {};
+		memcpy(word, inst + (moving ? 0 : 48), size - (moving ? 0 : 48));
+		const uint32_t *path = word + (indirect ? 6 : 5);   // what moves: its first keyframe, their number, the borders, the times
+		if (moving && (!path[1] || (uint64_t)path[0] + path[1] > moves))
+			return rdna4Error([NSString stringWithFormat:@"instance %lu moves by %u transforms from %u on, of %lu", (unsigned long)i, path[1], path[0], (unsigned long)moves], 0);
+		const float *way = (const float *)(head + firstTransform + path[0] * (each / 4));
 		float *rec = (float *)(head + 4 + kRtInstanceWords * i);
 		memset(rec, 0, 4 * kRtInstanceWords);
 		uint64_t blas = 0;
@@ -5807,7 +5950,12 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 			blas = ((RDNA4MTLAccelerationStructure *)as).memory.gpuAddress;
 		// world = A obj + t; object = A^-1 (world - t)
 		float a[3][4];
-		rtMatrix(inst, rows, a);
+		if (!moving)
+			rtMatrix(inst, rows, a);
+		else if (components)
+			rtFromComponents(way, a[0]);
+		else
+			memcpy(a, way, sizeof a);
 		const float det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
 		                  a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
 		if (!blas || !(fabsf(det) >= 1e-20f) || !isfinite(det) || !isfinite(a[0][3]) || !isfinite(a[1][3]) || !isfinite(a[2][3]))
@@ -5826,30 +5974,45 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 		if (const std::optional<RtBox> box = rtBoxOf(blas); !box)
 			whole = NO;
 		else if (box->v[0] <= box->v[3])
-			boxes.push_back(rtWorldBox(a, box->v, (uint32_t)i));   // (else it has nothing to meet)
+			boxes.push_back(moving ? rtMovingBox(way, path[1], components, box->v, (uint32_t)i) : rtWorldBox(a, box->v, (uint32_t)i));   // (else it has nothing to meet)
 		blas |= (uint64_t)(word[0] & 15) << kRtOptionsShift;
 		memcpy(rec + 12, &blas, 8);
 		((uint32_t *)rec)[14] = word[1];
-		((uint32_t *)rec)[15] = indirect ? word[3] : type == MTLAccelerationStructureInstanceDescriptorTypeUserID ? word[4] : 0;
+		((uint32_t *)rec)[15] = indirect ? word[3] : type == MTLAccelerationStructureInstanceDescriptorTypeUserID || moving ? word[4] : 0;
 		((uint32_t *)rec)[16] = word[2];
+		if (moving) {
+			uint32_t *m = motion + kRtMotionWords * i;
+			((uint32_t *)rec)[17] = (uint32_t)(m - head);
+			m[0] = firstTransform + path[0] * (uint32_t)(each / 4);
+			m[1] = path[1] | (path[2] ? kRtVanishBefore : 0) | (path[3] ? kRtVanishAfter : 0) | (components ? kRtComponents : 0);
+			memcpy(m + 2, path + 4, 8);
+		}
 	}
 	head[0] = 0x32534152u;   // 'RAS2'
 	head[1] = (uint32_t)count;
 	head[2] = head[3] = 0;
 	if (whole && !boxes.empty())
 		rtInstanceTree(head, (uint32_t)count, boxes);
-	return [self wrote:(const uint8_t *)head bytes:bytes];
+	why = [self wrote:(const uint8_t *)head bytes:bytes];
+	RtBox around = { { INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY } };   // (for the instances of this one: max_levels)
+	for (const RtTri &t : boxes)
+		for (int a = 0; a < 3; a++)
+			around.v[a] = MIN(around.v[a], t.v[a]), around.v[3 + a] = MAX(around.v[3 + a], t.v[3 + a]);
+	rtSetBox(_memory.gpuAddress, why || !whole ? std::nullopt : std::optional<RtBox>(around));
+	return why;
 }
 
 - (NSError *)build:(MTLAccelerationStructureDescriptor *)descriptor
 {
 	if ([descriptor isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
 		MTLInstanceAccelerationStructureDescriptor *d = (MTLInstanceAccelerationStructureDescriptor *)descriptor;
-		BOOL rows = NO;
+		BOOL rows = NO, components = NO;
+		NSUInteger step = 0;
 		if (@available(macOS 15.0, *))
-			rows = d.instanceTransformationMatrixLayout == MTLMatrixLayoutRowMajor;
+			rows = d.instanceTransformationMatrixLayout == MTLMatrixLayoutRowMajor, components = d.motionTransformType == MTLTransformTypeComponent, step = d.motionTransformStride;
 		return [self buildInstances:d.instanceDescriptorBuffer offset:d.instanceDescriptorBufferOffset stride:d.instanceDescriptorStride count:d.instanceCount
-		                       rows:rows type:d.instanceDescriptorType structures:d.instancedAccelerationStructures];
+		                       rows:rows type:d.instanceDescriptorType structures:d.instancedAccelerationStructures
+		                 transforms:d.motionTransformBuffer at:d.motionTransformBufferOffset stride:step components:components count:d.motionTransformCount];
 	}
 	if (@available(macOS 14.0, *))
 		if ([descriptor isKindOfClass:[MTLIndirectInstanceAccelerationStructureDescriptor class]]) {
@@ -5861,17 +6024,27 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 			if (!n)
 				return why;
 			memcpy(&count, n, 4);
-			BOOL rows = NO;
+			uint32_t transforms = 0;
+			if (d.motionTransformCountBuffer) {
+				if (!(n = rtInput(d.motionTransformCountBuffer, d.motionTransformCountBufferOffset, 4, staged, &why)))
+					return why;
+				memcpy(&transforms, n, 4);
+			}
+			BOOL rows = NO, components = NO;
+			NSUInteger step = 0;
 			if (@available(macOS 15.0, *))
-				rows = d.instanceTransformationMatrixLayout == MTLMatrixLayoutRowMajor;
+				rows = d.instanceTransformationMatrixLayout == MTLMatrixLayoutRowMajor, components = d.motionTransformType == MTLTransformTypeComponent, step = d.motionTransformStride;
 			return [self buildInstances:d.instanceDescriptorBuffer offset:d.instanceDescriptorBufferOffset stride:d.instanceDescriptorStride
-			                      count:MIN((NSUInteger)count, d.maxInstanceCount) rows:rows type:d.instanceDescriptorType structures:nil];
+			                      count:MIN((NSUInteger)count, d.maxInstanceCount) rows:rows type:d.instanceDescriptorType structures:nil
+			                 transforms:d.motionTransformBuffer at:d.motionTransformBufferOffset stride:step components:components
+			                      count:MIN((NSUInteger)transforms, d.maxMotionTransformCount)];
 		}
 	if (![descriptor isKindOfClass:[MTLPrimitiveAccelerationStructureDescriptor class]])
 		return rdna4Error(@"only primitive and instance acceleration structures so far", 0);
 	MTLPrimitiveAccelerationStructureDescriptor *d = (MTLPrimitiveAccelerationStructureDescriptor *)descriptor;
 	NSMutableData *tris = [NSMutableData data], *data = [NSMutableData data];
-	NSError *why = rtPrimitives(d, tris, data);
+	const NSUInteger keys = d.motionKeyframeCount;
+	NSError *why = keys > 1 ? rtMovingPrimitives(d, keys, tris, data) : rtPrimitives(d, 0, tris, data);
 	const uint32_t count = (uint32_t)(tris.length / sizeof(RtTri));
 	if (why)
 		return why;
@@ -5888,17 +6061,27 @@ static RDNA4MTLBuffer *structureMemory(id<MTLAccelerationStructure> as);
 	std::vector<RtNode> two(2 * (size_t)count + 1);
 	if (count)
 		rtBuild(rtTris, 0, count, two.data());
-	for (uint32_t i = 0; i < count; i++)
+	for (uint32_t i = 0; i < count; i++) {
+		if (keys > 1 && !(rtTris[i].flags & kRtCurve)) {   // (what the tree took for boxes: as in the first keyframe)
+			memcpy(rtTris[i].v, (const uint8_t *)data.bytes + 16 * (uint64_t)((rtTris[i].flags >> kRtDataShift) - 1), sizeof rtTris[i].v);
+			continue;
+		}
 		for (int k = 0; k < 3; k++) {
 			if (!(rtTris[i].flags & kRtCorners))
 				rtTris[i].v[3 + k] -= rtTris[i].v[k];
 			rtTris[i].v[6 + k] -= rtTris[i].v[k];   // (a box's: 0)
 		}
+	}
 	const uint64_t dataAt = count ? rtPrimitiveTree(two.data(), rtTris, (uint8_t *)head, &used) : kRtHeader;
 	memcpy((uint8_t *)head + dataAt, data.bytes, data.length);
 	head[0] = kRtMagic;
 	head[1] = used;
 	head[2] = count;
+	const float times[2] = { d.motionStartTime, d.motionEndTime };
+	memset(head + 4, 0, 16);
+	if (keys > 1)
+		head[4] = (uint32_t)keys | (d.motionStartBorderMode == MTLMotionBorderModeVanish ? kRtVanishBefore : 0) | (d.motionEndBorderMode == MTLMotionBorderModeVanish ? kRtVanishAfter : 0),
+		memcpy(head + 5, times, 8);
 	uint32_t *functions = head + (head[3] = (uint32_t)((dataAt + data.length) / 4));   // (a structure this large does not fit the card)
 	for (MTLAccelerationStructureGeometryDescriptor *g in d.geometryDescriptors)
 		*functions++ = (uint32_t)g.intersectionFunctionTableOffset;
@@ -7068,7 +7251,7 @@ static NSError *readStageInput(MTLStageInputOutputDescriptor *d, id<MTLFunction>
 			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: step function %lu", (unsigned long)i, (unsigned long)step], 0);
 		if (!v)
 			return rdna4Error([NSString stringWithFormat:@"Attribute %lu: attribute format %lu is not supported yet", (unsigned long)i, (unsigned long)at.format], 0);
-		const BOOL whole = kind == 4 || kind == 5 || kind >= 8;   // an integer format
+		const BOOL whole = kind == 4 || kind == 5 || (kind >= 8 && kind <= 11);   // an integer format
 		const MTLDataType t = a.attributeType;
 		if (a && whole != !((t >= MTLDataTypeFloat && t <= MTLDataTypeFloat4) || (t >= MTLDataTypeHalf && t <= MTLDataTypeHalf4)))
 			return rdna4Error([NSString stringWithFormat:@"Cannot convert attribute %lu (%@) from %s format to %s type", (unsigned long)i, a.name,
@@ -9061,6 +9244,12 @@ static uint32_t lodClamps(float lo, float hi)   // word 1: MIN_LOD [12:0], MAX_L
 	// maxAnisotropy as Mesa's ac_build_sampler_descriptor: MAX_ANISO_RATIO its log2, ANISO_THRESHOLD, ANISO_BIAS, the XY filters' ANISO_* kind
 	if (const uint32_t ratio = d.maxAnisotropy > 1 ? 31 - __builtin_clz((uint32_t)MIN(d.maxAnisotropy, (NSUInteger)16)) : 0)
 		_s[0] |= ratio << 9 | ratio >> 1 << 16 | ratio << 21, _s[2] |= 2u << 20 | 2u << 22;
+	else if (d.minFilter == MTLSamplerMinMagFilterNearest && d.magFilter == MTLSamplerMinMagFilterNearest)
+		_s[0] |= 1u << 27;   // TRUNC_COORD: the texel a place is in, not the next one from half a 256th before it on (as Mesa)
+	if (@available(macOS 26.0, *)) {   // FILTER_MODE: the texels' weighted average, least or greatest; LOD_BIAS in 256ths
+		_s[0] |= (uint32_t)(d.reductionMode & 3) << 29;
+		_s[2] |= (uint32_t)(int)(MAX(-32.f, MIN(d.lodBias, 31.f)) * 256) & 0x3fff;
+	}
 	// BORDER_COLOR_TYPE: transparent black, opaque black, opaque white, as MTLSamplerBorderColor; clamp to zero is the border's too, always the first
 	const BOOL border = d.sAddressMode == MTLSamplerAddressModeClampToBorderColor || d.tAddressMode == MTLSamplerAddressModeClampToBorderColor ||
 	                    d.rAddressMode == MTLSamplerAddressModeClampToBorderColor;
@@ -14483,6 +14672,8 @@ static void eventSignal(id event, uint64_t value)
 	else
 		objc_setAssociatedObject(event, kEventValue, @(value), OBJC_ASSOCIATION_RETAIN);
 }
+// Command buffers committed whose events are not given yet: they, and those behind them in their queues, run after ones committed later
+static std::atomic<int> gHeldByEvents;
 static void eventWait(id event, uint64_t value)
 {
 	// ponytail: a signal that never comes costs WindowServer a second (another process's), an app's command queue a minute: a CPU's part of
@@ -15506,6 +15697,9 @@ enum { kLogRingHead = 20 };
 	static const BOOL inPlaceOn = !getenv("RDNA4_INPLACE") || atoi(getenv("RDNA4_INPLACE"));
 	const BOOL inPlace = inPlaceOn && dispatch_get_specific(&kWorkQueueKey) == NULL && !_splits.count &&
 	                     (_waitsScheduled || (!isWindowServer() && !_drawables.count && !waits.count && !gClPrograms.load() && !gGlPrograms.load()));
+	const BOOL held = waits.count || _splits.count;
+	if (held)
+		gHeldByEvents++;
 	if (self->_ops.count)
 		[device snapshotDirtyVramForCommandBuffer:self inPlace:inPlace];
 	dispatch_block_t run = ^{
@@ -15760,6 +15954,8 @@ enum { kLogRingHead = 20 };
 				eventWait(w[0], [w[1] unsignedLongLongValue]);
 			self->_schedulingUs = nowUs();
 			dispatch_sync(device.work, run);
+			if (held)
+				gHeldByEvents--;
 		});
 
 		return;
@@ -15778,6 +15974,8 @@ enum { kLogRingHead = 20 };
 			from = to;
 		}
 		dispatch_async(device.work, run);
+		if (held)
+			gHeldByEvents--;
 	});
 }
 
@@ -17613,7 +17811,7 @@ RDNA4_ANSWER_MISSING
 	uint64_t _drawTimePrev;      // the GPU timestamp of the last timed draw seen ended
 	BOOL _drawTimeGap;           // a dispatch or barrier slot since it
 	rdna4_program_t _resolve[2], _mip[2], _mipPlanes, _copyPlane, _copyImage, _copyRows, _fill, _dispatchCounts;
-	rdna4_buffer_t _gfxScratch;     // the draws' scratch ring (gfxScratch), made at the first draw whose shaders use scratch
+	rdna4_buffer_t _gfxScratch[2];  // the draws' scratch rings (gfxScratch), each made at the first draw whose shaders need it
 	rdna4_buffer_t _csScratch;      // the compute ring dispatches' scratch ring
 	RDNA4MTLBuffer *_rereadCopies[4];   // rereadCopy:
 	RDNA4MTLBuffer *_copyLayouts;   // rdna4_copy_plane's layouts, a ring of kCopyLayouts (the kernel reads its layout by address)
@@ -17738,8 +17936,9 @@ static void abortStack(int sig)
 	for (int i = 0; i < 4; i++)
 		if (gfx[i]->handle)
 			rdna4_free(&_gpu, gfx[i]);
-	if (_gfxScratch.handle)
-		rdna4_free(&_gpu, &_gfxScratch);
+	for (rdna4_buffer_t &ring : _gfxScratch)
+		if (ring.handle)
+			rdna4_free(&_gpu, &ring);
 	if (_csScratch.handle)
 		rdna4_free(&_gpu, &_csScratch);
 	if (_counted.handle)
@@ -17823,11 +18022,14 @@ static inline BOOL skipBatchRingsOn(void)
 	const uint64_t stageMax = inPlace ? (256u << 10) : (4u << 20);
 	for (RDNA4MTLBuffer *b in list) {
 		uint64_t lo = 0, hi = 0;
+		// A new buffer's zeros are written now where this command buffer may run after a later one that fills it: a texture that Metal's file
+		// loading filled, or another queue, was black, the zeros uploaded over it once its event was given (new-managed-probe).
+		const BOOL now = gHeldByEvents.load() && [b hasNewZeros];
 		if (![b takeDirtyVramLo:&lo hi:&hi] || lo >= hi)
 			continue;
 		const uint64_t len = hi - lo;
 		const uint8_t *src = (const uint8_t *)cpuOf(b) + lo;
-		if (len <= stageMax && (lo & 3) == 0 && (len & 3) == 0 && self.gfx) {
+		if (!now && len <= stageMax && (lo & 3) == 0 && (len & 3) == 0 && self.gfx) {
 			__unsafe_unretained id<MTLBuffer> staged = nil;
 			NSUInteger off = 0;
 			[cb stage:src length:(NSUInteger)len into:&staged offset:&off];
@@ -17838,7 +18040,7 @@ static inline BOOL skipBatchRingsOn(void)
 				continue;
 			}
 		}
-		if (inPlace) {
+		if (inPlace && !now) {
 			const uint64_t hostGpu = [b syncHostGpu];
 			if (hostGpu) {
 				[cb hold:b];
@@ -17852,29 +18054,32 @@ static inline BOOL skipBatchRingsOn(void)
 	}
 }
 
-// A wave's slot in the draws' scratch ring: 32 lanes (every draw shader is waves of 32) of 520 bytes (an odd count of 256s spreads the channels)
-static const uint32_t kGfxScratchWaveBytes = (16u << 10) | 256u;
-static_assert(32 * RDNA4_MTLC_DRAW_SCRATCH == kGfxScratchWaveBytes, "what the translator lets a lane use is what a slot holds");
+// The draws' two scratch rings: a wave's slot, 32 lanes (every draw shader is waves of 32) of 520 bytes or, for the few shaders that need more
+// (a ray through several levels of instances), 4104 (an odd count of 256s spreads the channels), and the waves of a shader engine that get one
+static const struct { uint32_t waveBytes, waves; } kGfxScratch[2] = { { (16u << 10) | 256u, 512 }, { (128u << 10) | 256u, 128 } };
+static_assert(32 * RDNA4_MTLC_DRAW_SCRATCH == ((128u << 10) | 256u), "what the translator lets a lane use is what a slot holds");
 
 // (work queue) The draws' scratch ring, as radeonsi's for gfx11+: SPI_TMPRING_SIZE's WAVES per shader engine (32 a CU, 64 CUs, over 4
 // engines) and WAVESIZE in 256-byte units, the ring sized for 8 engines; *tmpring its value, 0 when there is none. A fragment shader that
 // spills or keeps a local array in scratch had no ring at all: WindowServer's video wallpaper shader (TimgXcn_IybrN3Oc3mtc4nlnlnlXq,
 // SCRATCH_EN) took 6 to 18 ms a 4K draw, three quarters of its card time, and the frames of the apps on top came late (2026-12-04).
-// One size for every draw (a draw whose shaders need more a wave is refused, draw:pipeline:target:): 68 MB of VRAM in each process that draws
-// with scratch, made at its first such draw. /var/tmp/RDNA4_GFXSCRATCH=0 (or the variable) leaves it out.
-- (uint64_t)gfxScratch:(uint32_t *)tmpring
+// 68 MB of VRAM in each process that draws with scratch, 134 MB for the larger slots, each made at its first such draw (one whose shaders need
+// more still is refused, draw:pipeline:target:). Each draw sets its ring; they are two buffers, so waves of both can be under way at once. /var/tmp/RDNA4_GFXSCRATCH=0 (or the variable) leaves it out.
+- (uint64_t)gfxScratch:(uint32_t)laneBytes tmpring:(uint32_t *)tmpring
 {
-	enum : uint64_t { kWaveBytes = kGfxScratchWaveBytes, kWavesPerEngine = 512, kEngines = 8 };
+	const BOOL large = 32 * laneBytes > kGfxScratch[0].waveBytes;
+	const uint64_t bytes = kGfxScratch[large].waveBytes, waves = kGfxScratch[large].waves, engines = 8;
+	rdna4_buffer_t &ring = _gfxScratch[large];
 	static const BOOL on = !diagEnv("RDNA4_GFXSCRATCH") || atoi(diagEnv("RDNA4_GFXSCRATCH"));   // /var/tmp/RDNA4_GFXSCRATCH=0: none
 
 	*tmpring = 0;
 	if (!on)
 		return 0;
-	if (!_gfxScratch.handle && rdna4_alloc(&_gpu, kWaveBytes * kWavesPerEngine * kEngines, &_gfxScratch))
-		_gfxScratch = rdna4_buffer_t {};
-	*tmpring = _gfxScratch.handle ? (uint32_t)(kWavesPerEngine | (kWaveBytes >> 8) << 12) : 0;
+	if (!ring.handle && rdna4_alloc(&_gpu, bytes * waves * engines, &ring))
+		ring = rdna4_buffer_t {};
+	*tmpring = ring.handle ? (uint32_t)(waves | (bytes >> 8) << 12) : 0;
 
-	return _gfxScratch.handle ? _gfxScratch.gpu : 0;
+	return ring.handle ? ring.gpu : 0;
 }
 
 static const uint32_t kCodeSlab = 4u << 20, kCodeGrain = 256;   // the hardware's code alignment (SPI_SHADER_PGM_LO: 256-byte units)
@@ -19886,7 +20091,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		                                             RDNA4_MTLC_DRAW_SCRATCH], 0);
 
 	uint32_t tmpring = 0;
-	const uint64_t scratch = scratchUsed && total + 5 + 16 <= RDNA4_TRIRUN_PAGE / 4 ? [self gfxScratch:&tmpring] : 0;
+	const uint64_t scratch = scratchUsed && total + 5 + 16 <= RDNA4_TRIRUN_PAGE / 4 ? [self gfxScratch:p.scratchBytes tmpring:&tmpring] : 0;
 
 	if (scratch) {
 		const uint32_t ring[5] = { 0xc0036900u, 0x1ba, tmpring, (uint32_t)(scratch >> 8), (uint32_t)(scratch >> 40) };
@@ -20176,7 +20381,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 
 - (BOOL)supportsRaytracing { return YES; }
 - (BOOL)supportsRaytracingFromRender { return YES; }
-- (BOOL)supportsPrimitiveMotionBlur { return NO; }
+- (BOOL)supportsPrimitiveMotionBlur { return YES; }
 - (BOOL)supportsPlacementSparse { return NO; }   // (_MTLDevice's own answer is an exception)
 - (BOOL)supportsFunctionPointers { return YES; }
 - (BOOL)supportsFunctionPointersFromRender { return YES; }
@@ -20336,7 +20541,21 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)supportsTextureOutOfBoundsReads { return YES; }
 - (BOOL)supportsViewportAndScissorArray { return YES; }
 
-- (uint64_t)recommendedMaxWorkingSetSize { return kHostWorkingSet; }
+// The video memory the kext gives programs, so that a program that sizes itself by this uses the card. WindowServer keeps
+// kHostWorkingSet, as before (Core Animation purges by this number).
+- (uint64_t)recommendedMaxWorkingSetSize
+{
+	if (isWindowServer())
+		return kHostWorkingSet;
+	static std::atomic<uint64_t> video;
+	uint64_t bytes = video.load(std::memory_order_relaxed);
+	if (!bytes) {
+		rdna4_info_t info = {};
+		if (!rdna4_info(&_gpu, &info))
+			video.store(bytes = info.heapBytes, std::memory_order_relaxed);
+	}
+	return std::max<uint64_t>(bytes, kHostWorkingSet);
+}
 // Core Animation compares this with the recommended set. Cached host buffers
 // still consume the kext quota, even after their Metal resources are released.
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)hostWorkingSetBytes(); }
@@ -20344,16 +20563,23 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)d
 {
-	if ([d isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]])   // 'RAS2'
-		return (MTLAccelerationStructureSizes){ .accelerationStructureSize = (NSUInteger)rtInstanceBytes(((MTLInstanceAccelerationStructureDescriptor *)d).instanceCount),
+	auto instances = [](NSUInteger count, NSUInteger type, NSUInteger transforms) {   // 'RAS2'
+		return (MTLAccelerationStructureSizes){ .accelerationStructureSize = (NSUInteger)(type == 2 || type == 4 ? rtMovingInstanceBytes(count, transforms) : rtInstanceBytes(count)),
 		                                        .buildScratchBufferSize = 16 };
+	};
+	if ([d isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
+		MTLInstanceAccelerationStructureDescriptor *i = (MTLInstanceAccelerationStructureDescriptor *)d;
+		return instances(i.instanceCount, i.instanceDescriptorType, i.motionTransformCount);
+	}
 	if (@available(macOS 14.0, *))
-		if ([d isKindOfClass:[MTLIndirectInstanceAccelerationStructureDescriptor class]])
-			return (MTLAccelerationStructureSizes){ .accelerationStructureSize = (NSUInteger)rtInstanceBytes(((MTLIndirectInstanceAccelerationStructureDescriptor *)d).maxInstanceCount),
-			                                        .buildScratchBufferSize = 16 };
+		if ([d isKindOfClass:[MTLIndirectInstanceAccelerationStructureDescriptor class]]) {
+			MTLIndirectInstanceAccelerationStructureDescriptor *i = (MTLIndirectInstanceAccelerationStructureDescriptor *)d;
+			return instances(i.maxInstanceCount, i.instanceDescriptorType, i.maxMotionTransformCount);
+		}
 	uint64_t primitives = 0, data = 0, geometries = 0;
 	if ([d isKindOfClass:[MTLPrimitiveAccelerationStructureDescriptor class]])
-		for (MTLAccelerationStructureGeometryDescriptor *g in ((MTLPrimitiveAccelerationStructureDescriptor *)d).geometryDescriptors) {
+		for (MTLAccelerationStructureGeometryDescriptor *any in ((MTLPrimitiveAccelerationStructureDescriptor *)d).geometryDescriptors) {
+			MTLAccelerationStructureGeometryDescriptor *g = rtKeyframe(any, 0);
 			uint64_t count = 0;
 			if ([g isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]])
 				count = ((MTLAccelerationStructureTriangleGeometryDescriptor *)g).triangleCount;
@@ -20363,7 +20589,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 				count = rtCurveGeometry(g).segmentCount;
 			primitives += count;
 			geometries++;
-			data += count * rtDataStride(g);
+			data += count * (rtDataStride(g) + rtKeyframeBytes(g, ((MTLPrimitiveAccelerationStructureDescriptor *)d).motionKeyframeCount));
 		}
 	return (MTLAccelerationStructureSizes){ .accelerationStructureSize = (NSUInteger)rtBytes(primitives, data, geometries), .buildScratchBufferSize = 16 };
 }
@@ -20443,6 +20669,12 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	    descriptor.width && descriptor.height && descriptor.width <= 16384 && descriptor.height <= 16384 && descriptor.arrayLength && descriptor.arrayLength <= 2048 &&
 	    descriptor.mipmapLevelCount && (n > 1 ? descriptor.mipmapLevelCount == 1 : (MAX(descriptor.width, descriptor.height) >> (descriptor.mipmapLevelCount - 1))))
 		return [[RDNA4MTLTexture alloc] initDepthWithDevice:self descriptor:descriptor place:place];
+	if (descriptor.textureType == MTLTextureTypeTextureBuffer && descriptor.height == 1 && !place) {   // one over a buffer of its own
+		const TextureFormat *fm = colourFormat(f);
+		const NSUInteger row = fm ? (descriptor.width * fm->bpp + 255) & ~(NSUInteger)255 : 0;
+		RDNA4MTLBuffer *memory = row ? [[RDNA4MTLBuffer alloc] initWithDevice:self length:row options:descriptor.resourceOptions] : nil;
+		return memory ? [[RDNA4MTLTexture alloc] initWithBuffer:memory descriptor:descriptor offset:0 bytesPerRow:row] : nil;
+	}
 	RDNA4MTLTexture *t = [[RDNA4MTLTexture alloc] initWithDevice:self descriptor:descriptor place:place];
 	if (!t)
 		RTRACE(20, @"no texture of format %lu type %lu %lux%lux%lu, %lu levels, %lu samples, storage %lu", (unsigned long)f,

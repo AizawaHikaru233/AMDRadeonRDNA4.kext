@@ -118,18 +118,18 @@ int main()
 						meets.push_back(t.prim), nearest = fminf(nearest, m.d);
 				}
 				cases += 3;
-				const float16 h = rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, 0, ~0u);
+				const float16 h = rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, 0, ~0u, 0);
 				const uint32_t hit = word(h[2]);
 				const uint64_t place = (uint64_t)word(h[10]) << 32 | word(h[9]);
 				if ((word(h[0]) == 1) != !meets.empty() || (!meets.empty() && (fabsf(h[1] - nearest) > 1e-5f * nearest || !std::count(meets.begin(), meets.end(), hit) || word(h[3]) != hit % 5 || place != (hit % 2 ? 0 : (uint64_t)memory + data + 16 * hit))))
 					wrong++, printf("scene %d, %u triangles, ray %d: the nearest at %g, not %g\n", scene, count, i, h[1], nearest);
-				if ((word(rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, kRtAny, ~0u)[0]) == 1) != !meets.empty())
+				if ((word(rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, kRtAny, ~0u, 0)[0]) == 1) != !meets.empty())
 					wrong++, printf("scene %d, %u triangles, ray %d: any\n", scene, count, i);
 				// a query that takes none is asked about each once, wherever the walk had to go back up
 				RtQuery q;
 				std::vector<uint32_t> asked;
 				const unsigned long from = steps;
-				rdna4_rq_reset(&q, o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, 2u << kRtForcedShift, ~0u);
+				rdna4_rq_reset(&q, o[0], o[1], o[2], d[0], d[1], d[2], tmin, tmax, head, 2u << kRtForcedShift, ~0u, 0);
 				while (rdna4_rq_next(&q) && asked.size() <= count)
 					asked.push_back(q.candidate.primitive);
 				again += steps - from > used ? steps - from - used : 0;
@@ -200,9 +200,9 @@ int main()
 			float16 h[2];
 			std::vector<uint64_t> asked[2];
 			for (int tree = 0; tree < 2; tree++) {
-				h[tree] = rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], 0, INFINITY, (guint *)memory[tree], 0, i % 3 ? 1 : 3);
+				h[tree] = rdna4_rt_intersect(o[0], o[1], o[2], d[0], d[1], d[2], 0, INFINITY, (guint *)memory[tree], 0, i % 3 ? 1 : 3, 0);
 				RtQuery q;
-				rdna4_rq_reset(&q, o[0], o[1], o[2], d[0], d[1], d[2], 0, INFINITY, (guint *)memory[tree], 2u << kRtForcedShift, i % 3 ? 1 : 3);
+				rdna4_rq_reset(&q, o[0], o[1], o[2], d[0], d[1], d[2], 0, INFINITY, (guint *)memory[tree], 2u << kRtForcedShift, i % 3 ? 1 : 3, 0);
 				while (rdna4_rq_next(&q) && asked[tree].size() < 1000000)
 					asked[tree].push_back((uint64_t)q.candidate.instance << 32 | q.candidate.user << 8 | q.candidate.primitive);
 				std::sort(asked[tree].begin(), asked[tree].end());

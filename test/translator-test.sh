@@ -86,7 +86,8 @@ done:
   ret float %x
 }
 LL
-check halving refused "calls itself"
+check halving refused "bytes of scratch memory"   # (its stack: the native driver has room for one)
+RDNA4_ALLOW_SCRATCH=1 check halving ok
 
 # a call of itself that a constant integer ends: 5 * 4 * 3 * 2 * x
 kernel factorial 3<<'LL'

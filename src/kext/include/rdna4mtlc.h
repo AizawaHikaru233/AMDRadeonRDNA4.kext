@@ -60,9 +60,9 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
  * +0 (indices 0-7), texture n's T# (8 dwords) at RDNA4_MTLC_TABLE_TEXTURES + 32 n, sampler n's S# (4 dwords) at RDNA4_MTLC_TABLE_SAMPLERS
  * + 16 n (n 0-15). */
 #define RDNA4_MTLC_TABLE_TEXTURES 64u
-/* The bytes of scratch a lane of a draw's shader may use in the native driver's ring (gfxScratch: a slot of 16 KiB and 256 bytes for a wave
+/* The bytes of scratch a lane of a draw's shader may use in the native driver's ring (gfxScratch: a slot of 128 KiB and 256 bytes for a wave
  * of 32). A shader whose local arrays need more is refused; so is any with one unless the driver says it has the ring (RDNA4_DRAW_SCRATCH). */
-#define RDNA4_MTLC_DRAW_SCRATCH 520u
+#define RDNA4_MTLC_DRAW_SCRATCH 4104u
 /* Textures 16-30 (Metalterm's fragment shader samples 17): their T#s at RDNA4_MTLC_TABLE_TEXTURES_HIGH + 32 (n - 16) of the stage's table,
  * past the levels' T#s (their levels: RDNA4_MTLC_LEVEL_SLOT below). An array of textures is within one of the two ranges. */
 #define RDNA4_MTLC_TABLE_TEXTURES_HIGH 0x4200u
@@ -95,8 +95,8 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
 #define RDNA4_MTLC_MAX_BUFFERS 31u
 /* The vertex stage's vertex descriptor: attribute n (0-15) at RDNA4_MTLC_TABLE_ATTRIBUTES + 16 n, {u32 offset in the element, u32 stride,
  * u32 buffer index | kind << 8 | components << 12 | BGRA << 15 | step function << 16 (MTLVertexStepFunction), u32 step rate}; kind:
- * 0 float, 1 half, 2 unorm8, 3 snorm8, 4 uint8, 5 sint8, 6 unorm16, 7 snorm16, 8 uint16, 9 sint16, 10 int, 11 uint (the host's
- * vertexFormat). Metal keeps offsets and strides multiples of 4. */
+ * 0 float, 1 half, 2 unorm8, 3 snorm8, 4 uint8, 5 sint8, 6 unorm16, 7 snorm16, 8 uint16, 9 sint16, 10 int, 11 uint; in one dword, 4 components:
+ * 12 snorm 10 10 10 2, 13 unorm 10 10 10 2, 14 float 11 11 10, 15 float 9 9 9 5 (the host's vertexFormat). Metal keeps offsets and strides multiples of 4. */
 #define RDNA4_MTLC_TABLE_ATTRIBUTES 0x800u
 /* Attributes 16-30, for the native device only: 0xf00 of the state page, past the high buffers (after 0-15 come the fragment stage's words). A
  * vertex function that reads one has bit 24 of its RGFX header set; without it they are not written. */
