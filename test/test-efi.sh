@@ -127,9 +127,9 @@ add_kext "$C7" AMFIPass.kext true
 sh "$EFISH" install --efi "$E7" --kext "$T/new/AMDRadeonRDNA4.kext" > /dev/null || fail "an empty boot-args stopped the install"
 [ -z "$(get "$C7" "NVRAM:Add:$GUID:boot-args")" ] || fail "boot-args should be empty"; pass
 
-# Resizable BAR: 0 to 10 kept, -1 kept on macOS 26.5/26.6 (the kext lifts the 1 GiB cap) and set to 10 elsewhere, anything above 1 GiB
+# Resizable BAR: 0 to 10 kept, -1 kept on macOS 26.5, 26.6 and 26.7.3 (the kext lifts the 1 GiB cap) and set to 10 elsewhere, anything above 1 GiB
 # set to 10; check refuses above 10 (macOS version:value:expected)
-for r in 15.0:8:8 15.0:-1:10 26.6.2:-1:-1 26.6.2:13:10; do
+for r in 15.0:8:8 15.0:-1:10 26.6.2:-1:-1 26.7.3:-1:-1 26.6.2:13:10; do
 	v=${r%%:*}; r=${r#*:}
 	E8=$T/efi8-$v${r%%:*}; C8=$E8/EFI/OC/config.plist
 	make_efi "$E8"
