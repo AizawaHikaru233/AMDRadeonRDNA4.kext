@@ -1576,6 +1576,35 @@ IOReturn RDNA4Device::setCursorPixels(const uint32_t *argb, uint32_t w, uint32_t
 	return loadCursorStage(w, h, hotX, hotY);
 }
 
+// The card lost its power (a system sleep), and with it the sprites and the cursor planes' registers. macOS hands over an image
+// only when the pointer changes: until then its moves turned on a plane with neither (noise beside the pointer, or a green
+// square without one). So each pipe's image and plane are put back at its next move (cursorRestore).
+void RDNA4Device::cursorPowerLost() {
+	memset(cursorImageKey, 0, sizeof(cursorImageKey));   // (the same image again is loaded, and the whole sprite cleared for it)
+	memset(cursorEnabledHw, 0, sizeof(cursorEnabledHw));
+	cursorLostPipes = hwCursorReady && hwCursorSet ? (1u << Pipe::kMaxOtg) - 1 : 0;
+}
+
+// The last image macOS gave (cursorStage: premultiplied already) into the pipe's sprite again, and the plane programmed.
+void RDNA4Device::cursorRestore() {
+	const uint32_t idx = cursorIndex(), hubp = cursorHubpOff();
+	cursorLostPipes &= ~(1u << idx);
+	const uint32_t addr = regReadDmu(2, kCursorAddress + hubp), high = regReadDmu(2, kCursorAddressHigh + hubp),
+	               size = regReadDmu(2, kCursorSize + hubp), ctl = regReadDmu(2, kCursorControl + hubp);
+	volatile uint32_t *slot = cursorSlot();
+	const uint32_t first = slot[0], last = slot[kCursorHeight * kCursorPitch - 1];
+	for (uint32_t i = 0; i < kCursorHeight * kCursorPitch; i++)
+		slot[i] = 0;
+	for (uint32_t y = 0; y < cursorHeight; y++)
+		for (uint32_t x = 0; x < cursorWidth; x++) {
+			const uint32_t dy = panelRot180 ? cursorHeight - 1 - y : y, dx = panelRot180 ? cursorWidth - 1 - x : x;
+			slot[dy * kCursorPitch + dx] = cursorStage[y * cursorWidth + x];
+		}
+	cursorProgramPlane(false, false);   // (the move that follows turns it on)
+	FBLOG("cursor: pipe %u restored after the power loss, image %ux%u; it had address 0x%x_%08x size 0x%08x ctl 0x%08x, sprite "
+	      "first/last 0x%08x/0x%08x", idx, cursorWidth, cursorHeight, high, addr, size, ctl, first, last);
+}
+
 volatile uint32_t *RDNA4Device::cursorSlot() const { return cursorVram + cursorIndex() * (kCursorBytes / 4); }
 uint64_t RDNA4Device::cursorSlotMc() const { return cursorMcAddr + cursorIndex() * static_cast<uint64_t>(kCursorBytes); }
 
@@ -1625,6 +1654,7 @@ IOReturn RDNA4Device::loadCursorStage(uint32_t w, uint32_t h, uint32_t hotX, uin
 
 			slot[dy * kCursorPitch + dx] = cursorStage[y * cursorWidth + x];
 		}
+	cursorLostPipes &= ~(1u << idx);   // (the sprite whole, the plane programmed below)
 	cursorImageKey[idx] = key;
 	cursorImageArea[idx][0] = static_cast<uint16_t>(cursorWidth);
 	cursorImageArea[idx][1] = static_cast<uint16_t>(cursorHeight);
@@ -1679,6 +1709,8 @@ IOReturn RDNA4Device::drawHardwareCursor(int32_t x, int32_t y, uint32_t visible)
 			y = static_cast<int32_t>(high) - y - static_cast<int32_t>(cursorHeight);
 		}
 	}
+	if (cursorLostPipes & 1u << cursorIndex())
+		cursorRestore();
 	hwCursorX = x;
 	hwCursorY = y;
 	hwCursorVisible = visible != 0;

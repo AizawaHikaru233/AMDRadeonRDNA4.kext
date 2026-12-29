@@ -653,6 +653,10 @@ private:
 	uint64_t returnMc {};
 	uint32_t returnPitch {}, returnWidth {}, returnHeight {};
 	bool pathForHpd(uint8_t hpdPin, AtomBios::DisplayPath &out, uint8_t *ddcLine = nullptr);
+	void cursorPowerLost();   // a system sleep took the sprites and the cursor planes' registers
+	void cursorRestore();     // the cursor pipe's image and plane again, at its first move after that
+	uint32_t cursorLostPipes { 0 };
+	void auxHpdFromVbios();   // each AUX engine on its connector's own HPD pin, after dcn401_init_hw's table
 	// The lit pipe and its connector's wiring as a mode-set target (timings not filled in).
 	bool bootPipeTarget(ModeSet::Target &t);
 	bool hdmiLinkOff { false };   // display sleep took the HDMI boot display's link down (setDisplayPower)

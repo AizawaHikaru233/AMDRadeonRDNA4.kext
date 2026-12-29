@@ -487,6 +487,8 @@ constexpr uint32_t kAuxSwData     = 0x6;
 
 // Field masks/shifts (dcn_3_2_0_sh_mask.h; identical layout on dcn_4_1_0).
 constexpr uint32_t kAuxEn                = 1u << 0;   // AUX_CONTROL.AUX_EN
+constexpr uint32_t kAuxHpdSelShift       = 20;        // AUX_CONTROL.AUX_HPD_SEL [22:20], 0 = HPD1
+constexpr uint32_t kAuxHpdSelMask        = 0x7u << kAuxHpdSelShift;
 constexpr uint32_t kAuxSwGo              = 1u << 0;   // AUX_SW_CONTROL.AUX_SW_GO
 constexpr uint32_t kAuxWrBytesShift      = 16;        // AUX_SW_WR_BYTES [20:16]
 constexpr uint32_t kAuxWrBytesMask       = 0x1fu << 16;
@@ -3011,6 +3013,13 @@ void RDNA4Device::captureGopState() {
 	coldGopTimer = regReadDmu(2, DcnInit::kTimerCntl);
 	FBLOG("cold: the GOP's state kept for a cold start: scanout 0x%llx, DCHUB timer 0x%08x, boot link %s", coldGopSurface,
 	      coldGopTimer, bootDpLinkKnown ? "known" : "NOT known");
+	// The arbiter as well (keepArbiter): a boot display that is not at the table's 4K gets no cold start at the boot, so
+	// nothing had kept it and a wake left the arbiter at its reset values. A boot's cold start keeps its own over these.
+	for (uint32_t i = 0; i < kGopArbCount; i++)
+		coldGopArb[i] = regReadDmu(2, kGopArbFirst + i);
+	coldGopArbKnown = coldGopArb[0x04fc - kGopArbFirst] != 0xFFFFFFFF;
+	FBLOG("cold: the GOP's DCHUBBUB arbiter %s: DRAM_STATE_CNTL 0x%08x", coldGopArbKnown ? "kept" : "NOT read",
+	      coldGopArb[0x04fc - kGopArbFirst]);
 }
 
 // Roadmap item 5, stage 2: a word at the console's start written before sleep and read once woken (whether VRAM
@@ -4247,6 +4256,22 @@ void RDNA4Device::breadcrumb(const char *step) {
 	compute->trail(text);
 }
 
+void RDNA4Device::auxHpdFromVbios() {
+	for (uint8_t hpd = 1; hpd <= 4; hpd++) {
+		AtomBios::DisplayPath path {};
+		uint8_t line = 0xff;
+		if (!pathForHpd(hpd, path, &line) || line > 3)
+			continue;
+		const uint32_t reg = auxDword(line, kAuxControl), was = regReadDmu(2, reg);
+		if (was == 0xFFFFFFFF)
+			return;
+		const uint32_t now = (was & ~kAuxHpdSelMask) | (static_cast<uint32_t>(hpd - 1) << kAuxHpdSelShift);
+		if (now != was)
+			regWriteDmu(2, reg, now);
+		FBLOG("dcninit: AUX%u: HPD%u by the VBIOS, AUX_CONTROL 0x%08x -> 0x%08x", line, hpd, was, regReadDmu(2, reg));
+	}
+}
+
 void RDNA4Device::extraAuxPadsAfterPowerLoss() {
 	if (!coldBoot || !rmmio || !Pipe2::config().dp)
 		return;
@@ -4408,6 +4433,12 @@ bool RDNA4Device::coldStart(uint32_t &relight) {
 	if (ok)
 		breadcrumb("cold start: dcn401_init_hw");
 	ok = ok && runSteps(init, ninit, nullptr, 0, "dcninit: init", otgOff());
+	// 3b. The table has the AUX to HPD wiring of the board it was recorded for. Linux's dcn10_aux_initialize takes each
+	// connector's own pin, so this board's from its VBIOS: an engine on another pin answers "HPD low" for good.
+	if (ok)
+		auxHpdFromVbios();
+	if (ok && coldBoot)
+		cursorPowerLost();
 	// 4. The IP request window open, as the lighting plans require (as the GOP leaves it).
 	if (ok)
 		regWriteDmu(2, 0x00a0, 1);
