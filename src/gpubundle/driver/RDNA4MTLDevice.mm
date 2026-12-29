@@ -6691,14 +6691,27 @@ static void shaderCacheWrite(NSString *file, NSData *blob, uint32_t buffers)
 		unlink(temp.fileSystemRepresentation);
 }
 
+// A translation under way, for the threads that want the same one (translateFunction)
+@interface RDNA4Translation : NSObject
+@property (strong) dispatch_group_t finished;
+@property (strong) NSData *blob;
+@property (strong) NSError *why;
+@property uint32_t buffers;
+@end
+@implementation RDNA4Translation
+@end
+
 // A function's translation, once a process for the same AIR: VideoToolbox makes its transfer pipeline anew for each frame (System Settings'
 // Displays pane started the translator 14 times a second, 2026-11-21); and across processes through the shader cache above. ponytail: kept
 // for the process's life, unbounded; by the library's path or the bitcode's SHA-256, the name, `alpha` and `colours` (translatorEnv; linked
 // functions: not kept).
+// The same function asked for by several threads at once (a game's pipelines compiled in parallel share vertex functions) is translated by the
+// first; the others wait for its result, also a failed one.
 static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
                                   unsigned colours = 0)
 {
 	static NSMutableDictionary<NSString *, NSArray *> *done;
+	static NSMutableDictionary<NSString *, RDNA4Translation *> *running;   // by translationKey
 	NSString *key = nil;
 	const BOOL ours = [(id)function isKindOfClass:[RDNA4MTLFunction class]];
 	NSData *air = linked.count || ours ? nil : functionAir(function, stage);   // (our library's: its file, read below if needed)
@@ -6723,6 +6736,29 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 	}
 	NSString *made = translationKey(function.name, ours && !linked.count ? functionAir(function, stage) : air,
 	                                translatorEnv(stage, alpha, ((RDNA4MTLDevice *)(function.device ?: gGlDevice)).gpu, colours));
+	RDNA4Translation *mine = nil, *theirs = nil;
+	if (made) {
+		@synchronized([RDNA4MTLFunction class]) {
+			if (NSArray *hit = key ? done[key] : nil) {   // (since the look above)
+				*blob = hit[0];
+				*buffers = [hit[1] unsignedIntValue];
+				return nil;
+			}
+			if (!(theirs = running[made])) {
+				mine = [RDNA4Translation new];
+				mine.finished = dispatch_group_create();
+				dispatch_group_enter(mine.finished);
+				running = running ?: [NSMutableDictionary dictionary];
+				running[made] = mine;
+			}
+		}
+	}
+	if (theirs) {
+		dispatch_group_wait(theirs.finished, DISPATCH_TIME_FOREVER);
+		*blob = theirs.blob;
+		*buffers = theirs.buffers;
+		return theirs.why;
+	}
 	NSString *file = shaderCacheFile(made);
 	NSError *why = nil;
 	if (NSArray *hit = archivedTranslation(made)) {
@@ -6739,11 +6775,18 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 			++gShaderCacheMisses;
 		}
 	}
-	if (!why && key && *blob)
-		@synchronized([RDNA4MTLFunction class]) {
+	@synchronized([RDNA4MTLFunction class]) {
+		if (!why && key && *blob) {
 			done = done ?: [NSMutableDictionary dictionary];
 			done[key] = @[ *blob, @(*buffers) ];
 		}
+		if (mine) {
+			mine.why = why, mine.blob = why ? nil : *blob, mine.buffers = why ? 0 : *buffers;
+			[running removeObjectForKey:made];
+		}
+	}
+	if (mine)
+		dispatch_group_leave(mine.finished);
 	return why;
 }
 
@@ -10301,7 +10344,7 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 	__unsafe_unretained id<MTLBuffer> _bound[kMaxBufferIndex];   // (these and the textures kept by the command buffer: hold:)
 	__unsafe_unretained id<MTLTexture> _textures[kMaxTextures];
 	id<MTLSamplerState> _samplers[16];
-	NSMutableArray<RDNA4MTLTexture *> *_used;   // textures in argument buffers (useResource:usage:): kept and written back as bound ones
+	NSMutableOrderedSet<RDNA4MTLTexture *> *_used;   // textures in argument buffers (useResource:usage:): kept and written back as bound ones
 	uint32_t _groupLengths[16];
 	uint32_t _groupMask;
 	BOOL _tableDirty;
@@ -10335,11 +10378,14 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 
 	if (usage & MTLResourceUsageWrite)
 		[_commandBuffer mayWrite:r];
-	if (![(id)r isKindOfClass:[RDNA4MTLTexture class]] || ((RDNA4MTLTexture *)r).isDepth || [_used containsObject:(RDNA4MTLTexture *)r])
+	if (![(id)r isKindOfClass:[RDNA4MTLTexture class]] || ((RDNA4MTLTexture *)r).isDepth)
 		return;
 	if (!_used)
-		_used = [NSMutableArray array];
+		_used = [NSMutableOrderedSet orderedSet];
+	const NSUInteger had = _used.count;
 	[_used addObject:(RDNA4MTLTexture *)r];
+	if (_used.count == had)
+		return;
 	_tableDirty = YES;
 }
 - (void)useResources:(const id<MTLResource> __unsafe_unretained[])r count:(NSUInteger)count usage:(MTLResourceUsage)usage
@@ -10420,7 +10466,8 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 		_commandBuffer = commandBuffer;
 		_dispatchType = type;
 		_tableDirty = YES;
-		_used = [commandBuffer residentSurfaces];   // (as if useResource: named them)
+		if (NSArray *surfaces = [commandBuffer residentSurfaces])   // (as if useResource: named them)
+			_used = [NSMutableOrderedSet orderedSetWithArray:surfaces];
 	}
 	return self;
 }
@@ -10801,8 +10848,9 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 					anyTexture = YES;
 				}
 			}
+			NSArray *const bound = [kernelTextures copy];   // (a bindless heap's thousands in _used are not looked for among themselves)
 			for (RDNA4MTLTexture *t in _used) {
-				if ([kernelTextures containsObject:t])
+				if ([bound containsObject:t])
 					continue;
 				[_commandBuffer hold:t];
 				[kernelTextures ?: (kernelTextures = [NSMutableArray array]) addObject:t];
