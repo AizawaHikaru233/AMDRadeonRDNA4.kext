@@ -1214,7 +1214,8 @@ struct BootDp {
 	IOTimerEventSource *timer { nullptr };
 	bool                seen { false };   // the pin at the last poll
 	bool                gone { false };   // it was low for a second since the link was last good
-	bool                returned { false };   // it came back less than 30 s ago (the checks below)
+	bool                returned { false };   // it, or the picture after display sleep, came back less than 30 s ago (the checks below)
+	bool                on { true };      // macOS had the display on at the last poll
 	bool                lost { false };   // the link did not fit the stream then, and setting the mode again has not cured it yet
 	bool                restart { false };   // a DSC stream was lit again for it with HDR on: its input is still to be restarted
 	uint32_t            inputOff { 0 };   // polls until the input comes on again
@@ -1273,6 +1274,13 @@ void bootDpPoll(OSObject *, IOTimerEventSource *timer) {
 	} else {
 		bootDp.same++;
 	}
+	// Out of display sleep the stream only starts again: a link that dropped meanwhile, its pin high all along, left the monitor
+	// without a signal (issue 216). Looked at as after a return of the pin.
+	if (dev.displayPowerOn && !bootDp.on) {
+		bootDp.returned = true;
+		bootDp.same = 0;
+	}
+	bootDp.on = dev.displayPowerOn;
 	if (!present && bootDp.same == 2)
 		bootDp.gone = true;
 	if (present && bootDp.gone && bootDp.same == 2) {
