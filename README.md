@@ -631,7 +631,8 @@ The programs are `test/metal-bench.m`, `test/ray-bench.m` and `test/mlx-matmul.c
   3840x2160. On other connectors, and for wider modes, the display stays at a slower mode unless the kext's own table has the
   timing. An issue with the monitor's name and the log's `modes:` lines gets it added.
 - Display Stream Compression (DSC, for modes such as 3840x2160 at 120, 144 and 240 Hz) works only on the DisplayPort boot
-  display, on the card's first DisplayPort connector, with the OpenCore console at the mode's own size. 4K at 240 Hz can be
+  display, on the card's first DisplayPort connector, with the OpenCore console at the mode's own size, or with a smaller
+  console when the display is the only one connected (the mode then runs on the larger DP surface). 4K at 240 Hz can be
   missing beside a second display. DSC does not work on a second display.
 - Modes larger than the OpenCore console work on a DisplayPort boot display only when it is the only display connected.
   An HDMI boot display stays at the console's size, except a 4K monitor behind a passive DP++ adapter. OpenCore's

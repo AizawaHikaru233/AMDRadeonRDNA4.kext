@@ -3661,40 +3661,7 @@ void RDNA4Device::buildModeTable() {
 	currentModeId = defaultModeId = modeTable[bootIdx].id;
 	liveTiming = stretched ? bootTiming : modeTable[bootIdx].t;
 	liveTimingValid = bootTimingValid;
-	// High-refresh modes over DSC, past what the link carries uncompressed: offered for every EDID timing the sink's
-	// DSC decoder and DISPCLK ceiling support (dscConfigFor), and switched to by lighting pipe 0 with computed DSC and
-	// timing registers (relightBootPipe).
-	const uint8_t uhbrRate = bootUhbrRate();
-	if (modesetRequested && pipe.valid() && pipe.signal == Pipe::Signal::DpSst && bootDpLinkKnown &&
-	    (bootDpSink.hasDsc || uhbrRate != 0)) {
-		Modes::Mode listed[Modes::MaxModes];
-		const size_t n = Modes::build(edidAll, edidAllLen, Modes::Limits { 0, 0, kDispclkCeilingKHz * 2 }, listed, Modes::MaxModes);
-		for (size_t i = 0; i < n; i++) {
-			const Modes::Mode &m = listed[i];
-			if (m.t.pixelClockKHz <= lim.maxPixelClockKHz)
-				continue;
-			if (uhbrRate && uhbrUncompressedFits(m.t)) {
-				Hpo::Payload pay {};
-				if (Hpo::computePayload(m.t, 30 * 16, DpTrain::Link { 4, uhbrRate, false }, pay)) {
-					Modes::ensure(modeTable, modeCount, Modes::MaxModes, m.t, Modes::SourceBoot);
-					FBLOG("modes: %ux%u@%u.%03u (%u kHz) offered over DP 2.1 UHBR uncompressed 10 bpc (%u slots, DISPCLK %u kHz)",
-					      m.t.hActive, m.t.vActive, m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
-					      pay.slots, dispclkForKHz(m.t.pixelClockKHz));
-					continue;
-				}
-			}
-			Dsc::Config cfg {};
-			Dsc::Pps pps {};
-			bool odm2 = false;
-			if (!bootDpSink.hasDsc || !dscConfigFor(m.t, cfg, pps, &odm2, uhbrRate != 0))
-				continue;
-			Modes::ensure(modeTable, modeCount, Modes::MaxModes, m.t, Modes::SourceBoot);
-			const uint32_t perPipeKHz = odm2 ? (m.t.pixelClockKHz + 1) / 2 : m.t.pixelClockKHz;
-			FBLOG("modes: %ux%u@%u.%03u (%u kHz) offered over DSC%s (%u slices, %u.%04u bpp, DISPCLK %u kHz)",
-			      m.t.hActive, m.t.vActive, m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
-			      odm2 ? " ODM 2:1" : "", cfg.slicesH, cfg.bpp16 / 16, (cfg.bpp16 % 16) * 625, dispclkForKHz(perPipeKHz));
-		}
-	}
+	offerFastModes(lim.maxPixelClockKHz);
 	for (size_t i = 0; i < modeCount; i++) {
 		const Modes::Mode &m = modeTable[i];
 		FBLOG("modes: id %u %ux%u@%u.%03u %u kHz%s%s", m.id, m.t.hActive, m.t.vActive,
@@ -4611,11 +4578,62 @@ bool RDNA4Device::dscNeedsOdm2(const Edid::DetailedTiming &t) const {
 	return dispclkForKHz(t.pixelClockKHz) > kDispclkCeilingKHz;
 }
 
+// The DSC and UHBR tables scan t's own size at its width's pitch: from the console when OpenCore set it to that size, else
+// from the larger DisplayPort surface when that is t's size (prepareDpSurface: a 2560x1440 GOP console on a 4K monitor whose
+// GOP lists no 4K mode, the Gigabyte M28U of issue 227). *onDp tells which.
+bool RDNA4Device::dscSurfaceFits(const Edid::DetailedTiming &t, bool *onDp) const {
+	const bool console = fbWidth == t.hActive && fbHeight == t.vActive && fbRowBytes == t.hActive * 4u;
+	const bool dp = !console && dpAperture && dpSurface.width == t.hActive && dpSurface.height == t.vActive &&
+	                dpSurface.rowBytes == t.hActive * 4u;
+	if (onDp)
+		*onDp = dp;
+	return fbDepth == 32 && (console || dp);
+}
+
+// High-refresh modes over DSC, past what the link carries uncompressed: offered for every EDID timing the sink's DSC decoder
+// and DISPCLK ceiling support (dscConfigFor), and switched to by lighting pipe 0 with computed DSC and timing registers
+// (relightBootPipe). Asked again once the larger DP surface is there, which such a mode may need.
+void RDNA4Device::offerFastModes(uint32_t aboveKHz) {
+	const uint8_t uhbrRate = bootUhbrRate();
+	if (!modesetRequested || !pipe.valid() || pipe.signal != Pipe::Signal::DpSst || !bootDpLinkKnown ||
+	    !(bootDpSink.hasDsc || uhbrRate != 0))
+		return;
+	Modes::Mode listed[Modes::MaxModes];
+	const size_t n = Modes::build(edidAll, edidAllLen, Modes::Limits { 0, 0, kDispclkCeilingKHz * 2 }, listed, Modes::MaxModes);
+	for (size_t i = 0; i < n; i++) {
+		const Modes::Mode &m = listed[i];
+		if (m.t.pixelClockKHz <= aboveKHz || Modes::match(modeTable, modeCount, m.t) >= 0)
+			continue;
+		if (uhbrRate && uhbrUncompressedFits(m.t)) {
+			Hpo::Payload pay {};
+			if (Hpo::computePayload(m.t, 30 * 16, DpTrain::Link { 4, uhbrRate, false }, pay)) {
+				Modes::ensure(modeTable, modeCount, Modes::MaxModes, m.t, Modes::SourceBoot);
+				FBLOG("modes: %ux%u@%u.%03u (%u kHz) offered over DP 2.1 UHBR uncompressed 10 bpc (%u slots, DISPCLK %u kHz)",
+				      m.t.hActive, m.t.vActive, m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
+				      pay.slots, dispclkForKHz(m.t.pixelClockKHz));
+				continue;
+			}
+		}
+		Dsc::Config cfg {};
+		Dsc::Pps pps {};
+		bool odm2 = false;
+		if (!bootDpSink.hasDsc || !dscConfigFor(m.t, cfg, pps, &odm2, uhbrRate != 0))
+			continue;
+		bool onDp = false;
+		(void)dscSurfaceFits(m.t, &onDp);
+		Modes::ensure(modeTable, modeCount, Modes::MaxModes, m.t, Modes::SourceBoot);
+		const uint32_t perPipeKHz = odm2 ? (m.t.pixelClockKHz + 1) / 2 : m.t.pixelClockKHz;
+		FBLOG("modes: %ux%u@%u.%03u (%u kHz) offered over DSC%s (%u slices, %u.%04u bpp, DISPCLK %u kHz)%s",
+		      m.t.hActive, m.t.vActive, m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
+		      odm2 ? " ODM 2:1" : "", cfg.slicesH, cfg.bpp16 / 16, (cfg.bpp16 % 16) * 625, dispclkForKHz(perPipeKHz),
+		      onDp ? " on the larger DP surface" : "");
+	}
+}
+
 bool RDNA4Device::dscModeFits(const Edid::DetailedTiming &t) {
 	if (!pipe.valid() || pipe.signal != Pipe::Signal::DpSst || pipe.otg || pipe.hubp || pipe.dig || pipe.link ||
 	    pipe.hpd != 1 || !bootDpLinkKnown || !bootDpSink.hasDsc || !DpTrain::dscDecodesRgb(bootDpSink.dsc, 10) ||
-	    bootDpSink.maxRate < DpTrain::kHbr3 || bootDpSink.maxLanes < 4 || !dispclkTargetKHz() || fbDepth != 32 ||
-	    fbWidth != t.hActive || fbHeight != t.vActive || fbRowBytes != t.hActive * 4u)
+	    bootDpSink.maxRate < DpTrain::kHbr3 || bootDpSink.maxLanes < 4 || !dispclkTargetKHz() || !dscSurfaceFits(t))
 		return false;
 	if (!dscNeedsOdm2(t))
 		return true;
@@ -4631,8 +4649,7 @@ bool RDNA4Device::dscModeFits(const Edid::DetailedTiming &t) {
 
 bool RDNA4Device::uhbrUncompressedFits(const Edid::DetailedTiming &t) {
 	const uint8_t uhbrRate = bootUhbrRate();
-	if (!uhbrRate || !dispclkTargetKHz() || fbDepth != 32 || fbWidth != t.hActive || fbHeight != t.vActive ||
-	    fbRowBytes != t.hActive * 4u || dscNeedsOdm2(t))
+	if (!uhbrRate || !dispclkTargetKHz() || !dscSurfaceFits(t) || dscNeedsOdm2(t))
 		return false;
 	Hpo::Payload pay {};
 	return Hpo::computePayload(t, 30 * 16, DpTrain::Link { 4, uhbrRate, false }, pay);
@@ -4687,9 +4704,11 @@ bool RDNA4Device::relightBootPipe(bool dsc, const Edid::DetailedTiming *targetTi
 	bootStream = true;
 	constexpr uint8_t kVariant = 4;   // 10 bpc, as Linux runs it
 	const Edid::DetailedTiming &wantDsc = targetTiming ? *targetTiming : Pipe2::dscTiming();
-	// The plane keeps what it shows now: the console, or the native desktop's frame it was last flipped to.
+	// The plane keeps what it shows now: the console, or the native desktop's frame it was last flipped to. Into a DSC mode
+	// larger than the console it shows the larger DP surface (dscSurfaceFits), where macOS then draws (activeDpMode).
 	AtomBios::DisplayPath path {};
-	const uint64_t surface = bootScanout();
+	bool onDp = false;
+	const uint64_t surface = dsc && dscSurfaceFits(wantDsc, &onDp) && onDp ? dpPlaneMc : bootScanout();
 	if (!pipe.valid() || pipe.otg || pipe.hubp || pipe.dig || pipe.link || pipe.hpd != 1 || !bootDpLinkKnown ||
 	    !pathForHpd(pipe.hpd, path) || !surface) {
 		FBLOG("dsc: pipe 0 not lit again: not the DisplayPort boot pipe the tables are for, or no scanout address "
@@ -5120,6 +5139,7 @@ void RDNA4Device::prepareDpSurface(uint64_t extraSlotsBytes, uint64_t displayLim
 	displayReserve = reserved;
 	for (size_t i = 0; i < kept; ++i)
 		Modes::ensure(modeTable, modeCount, Modes::MaxModes, candidates[i].t, candidates[i].source);
+	offerFastModes(bootDpMaxKHz());   // the surface's size over DSC (buildModeTable asked before there was one)
 	Edid::DetailedTiming preferred {};
 	const Modes::Mode *native = Edid::preferredTiming(edidAll, edidAllLen, preferred) ? Modes::widerNative(candidates, kept, preferred) : nullptr;
 	const int at = native ? Modes::match(modeTable, modeCount, native->t) : -1;
@@ -5275,13 +5295,27 @@ IOReturn RDNA4Device::applyModeRaw(const Modes::Mode &m) {
 			return kIOReturnSuccess;
 		const char *refused = toDsc && !dscModeFits(m.t) && !uhbrUncompressedFits(m.t) ? ": the boot display cannot run it now" :
 		                      bootReleased ? ": the boot pipe is released" : nullptr;
+		// Pipe 0 lit on the larger DP surface (a DSC mode larger than the console, or the 3840x2160 table after one): macOS
+		// draws there while the mode it runs is larger than the console.
+		const auto onDpSurface = [&] { return dpAperture && bootScanout() == dpPlaneMc; };
 		if (refused || !relightBootPipe(toDsc, toDsc ? &m.t : nullptr)) {
 			FBLOG("modes: switch to id %u %s the DSC stream FAILED%s", m.id, toDsc ? "into" : "out of",
 			      refused ? refused : "");
+			// relightBootPipe's fallback lit the 3840x2160 table on the larger surface: back to the mode macOS still runs, when
+			// that one is uncompressed (a switch that cannot come back here).
+			const Modes::Mode *was = !refused && !dscLit && !uhbrLit && onDpSurface() ? findMode(currentModeId) : nullptr;
+			if (was && was->t.pixelClockKHz <= bootDpMaxKHz() && !Edid::sameTiming(was->t, liveTiming))
+				FBLOG("modes: back to id %u after the failed switch: %s", was->id,
+				      applyModeRaw(*was) == kIOReturnSuccess ? "done" : "FAILED");
 			return kIOReturnIOError;
 		}
-		if (toDsc || Edid::sameTiming(m.t, liveTiming))
+		if (toDsc || Edid::sameTiming(m.t, liveTiming)) {
+			if (onDpSurface()) {
+				currentModeId = m.id;
+				__atomic_store_n(&dpActiveId, largerThanConsole(m.t) ? m.id : 0, __ATOMIC_RELEASE);
+			}
 			return kIOReturnSuccess;
+		}
 	}
 	if (bootReleased) {
 		FBLOG("modes: switch to id %u refused: the boot pipe is released, its connector is a head's", m.id);

@@ -22,6 +22,14 @@ otherwise). The newest version is on top. How versions and branches work is in `
   the next frame is flipped again. Same M28U, on a build that also lit 4K at 120 and 144 Hz over DSC from the surface: flipped
   on the console and on the surface, no tearing seen; 4K at 60, 120 and 144 Hz, 1440p at 60 and 144 Hz and "looks like"
   2560x1440 at 60 and 144 Hz switched to in turn, none failed; 4K60 presents 298 -> 478 in 10 s.
+- **3840x2160 at 120 and 144 Hz (DSC) from a console smaller than 4K.** DSC modes needed the OpenCore console at the mode's own
+  size, and the M28U's GOP lists no 4K mode (it trains HBR2 from DPCD 0x000 and runs 12 bits, which leave 4K60 out), so its
+  console stops at 2560x1440. A DSC or UHBR mode may now run on the larger DP surface when that is the mode's size: the modes are
+  offered again once the surface is set up (`offerFastModes`), pipe 0 is lit again scanning the surface, and macOS draws there as
+  in the other larger modes. If the DSC stream does not light, the mode macOS runs is set again from the 3840x2160 table. Same
+  M28U: 3840x2160 at 143.999 and 119.999 Hz offered (4 slices, 16 bpp), 4K144 lit at 144.010 Hz measured on four HBR3 lanes,
+  DISPCLK 1400 MHz, a clean picture; `mtlprobe spin` 143 fps, 1434 presents in 10 s; 4K144 -> 4K60 (60.002 Hz) -> 4K144
+  (143.989 Hz); "looks like" 2560x1440 at 144 Hz offered.
 - **A picture after sleep on more boards and monitors** (issue #216, LuisFellp's patch). Which plug-detect pin belongs to which DisplayPort
   channel came from the table of one board: on a card wired otherwise the monitor stayed without signal after a system sleep. It comes from
   the card's own VBIOS now. The display memory settings are kept at every boot, not only with a 3840x2160 boot display (thin flickering
