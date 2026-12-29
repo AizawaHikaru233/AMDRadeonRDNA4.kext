@@ -9395,10 +9395,12 @@ static BOOL integerFormat(MTLPixelFormat f)
 		        : code[i] == 0xc01a0003u ? (uint32_t)RDNA4_TRICOL(kColAttrRingBytes)
 		                                 : code[i];
 	// The colours as halves where the targets take them so. A function that exports one of several attachments (the draw's) does it one way
-	// for all of them: halves when each takes them. A translation from before RDNA4_MTLC_HALF_EXPORTS has no such literal: floats.
+	// for all of them: halves when each takes them. Attachments it does not write have no say (an R32 one beside a blended BGR10A2 made
+	// that floats, and its green wrong, 2026-12-29). A translation from before RDNA4_MTLC_HALF_EXPORTS has no such literal: floats.
 	uint32_t halves = 0, floats = 0;
+	const uint32_t writes = (ps[7] >> 20 & 0xff) ?: 1u << (ps[7] >> 28 & 7);
 	for (uint32_t k = 0; k < 8; k++)
-		if (_formats[k] != MTLPixelFormatInvalid)
+		if (_formats[k] != MTLPixelFormatInvalid && (writes >> k & 1))
 			(colourExport(targetInfo(_formats[k])).halves ? halves : floats) |= 1u << k;
 	if (!_mrtExports)
 		halves = halves && !floats;

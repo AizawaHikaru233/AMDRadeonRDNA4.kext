@@ -3515,6 +3515,8 @@ static std::string legalize(Function &k) {
 			// (texture): the T#'s layers - 1 in word4 [13:0] (pvdraw.hpp linearArray1d / linearArray2d), plus one (Quake II's water); six a cube
 			Value *t = descriptor(c->getArgOperand(0), 8);
 			r = b.CreateAdd(b.CreateAnd(b.CreateExtractElement(t, 4), 0x3fff), b.getInt32(1));
+			// (a 2D texture seen as an array of one: its T# is SQ_RSRC_IMG_2D, whose word4 holds the row pitch)
+			r = b.CreateSelect(b.CreateICmpEQ(b.CreateLShr(b.CreateExtractElement(t, 3), 28), b.getInt32(9)), b.getInt32(1), r);
 			if (name.contains("_cube_"))
 				r = b.CreateUDiv(r, b.getInt32(6));
 		} else if (name.starts_with("get_num_samples_texture_2d_ms") || name.starts_with("get_num_samples_depth_2d_ms")) {

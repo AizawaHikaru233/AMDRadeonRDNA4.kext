@@ -215,6 +215,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   - A private 1D texture said it was shared.
   What is left differs in how a depth clear of 0.5 rounds to 16 bits. `test/copy-gaps-probe.m`: 45 of its 242 checks failed before,
   none now, none on the M5.
+- **Blending beside a target the shader does not write.** With a target of 16-bit integers or a 32-bit format in the pass that the
+  fragment shader leaves alone, blending into the others gave wrong values: a neighbouring pixel's channels in R8 and RG8, the alpha of
+  the wrong equation in RGBA8 and RGB10A2, a wrong green in BGR10A2. 2,000 random draws into several targets, compared with an M5, found it.
+  `test/blend-formats-probe.m` has the case for each format: 50 of its 288 failed before, none now.
+- **The size of an array of one.** A shared or managed 2D texture seen as a 2D array said it had 16, 64 or more slices (its rows' length),
+  so a kernel that asked for the last one read past the texture. 3,000 random texture reads, compared with an M5, found it;
+  `test/texture-calls-probe.m` checks it.
 
 ## 0.6.0 (2026-12-27)
 
