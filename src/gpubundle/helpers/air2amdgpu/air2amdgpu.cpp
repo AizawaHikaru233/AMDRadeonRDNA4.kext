@@ -2318,6 +2318,28 @@ static std::string legalize(Function &k) {
 		// Level `level` (0-7) of a draw's texture as an image of its own: its level 0 T#, else the host's level table entry past it
 		// (RDNA4_MTLC_LEVEL_FIRST; the shader marked rdna4-levels so the host writes it). Draws' shaders only: kernels' tables have none.
 		const bool drawStage = (k.getCallingConv() == CallingConv::AMDGPU_PS || k.getCallingConv() == CallingConv::AMDGPU_GS) && gLevelTables;
+		// Whether texture `t` has its levels in that table. One read from memory (an argument buffer's) has not: it is a slot of the device's
+		// handle pool, and a level's place past it is another texture's T# or none. Its own T# has all its levels, for the hardware's LOD.
+		auto hasLevelTable = [&](Value *t) {
+			SmallVector<Value *, 4> from = {t};
+			SmallPtrSet<Value *, 8> seen;
+			while (drawStage && !from.empty()) {
+				auto *u = dyn_cast<User>(from.pop_back_val());
+				if (!u || !seen.insert(u).second)
+					continue;
+				if (isa<LoadInst>(u))
+					return false;
+				if (auto *select = dyn_cast<SelectInst>(u))
+					from.append({select->getTrueValue(), select->getFalseValue()});
+				else if (auto *phi = dyn_cast<PHINode>(u))
+					from.append(phi->value_op_begin(), phi->value_op_end());
+				else if (isa<GEPOperator, ExtractValueInst, ExtractElementInst, FreezeInst>(u) || Operator::getOpcode(u) == Instruction::IntToPtr ||
+				         Operator::getOpcode(u) == Instruction::PtrToInt || Operator::getOpcode(u) == Instruction::BitCast ||
+				         Operator::getOpcode(u) == Instruction::AddrSpaceCast)
+					from.push_back(u->getOperand(0));
+			}
+			return drawStage;
+		};
 		// Textures 16-30 (their T#s from RDNA4_MTLC_TABLE_TEXTURES_HIGH of the table): their levels at RDNA4_MTLC_LEVEL_FIRST_HIGH, a
 		// fragment shader's level 7 of them as level 6 (src/kext/include/rdna4mtlc.h RDNA4_MTLC_LEVEL_SLOT). Which range: the T#'s place in the table.
 		// A word of the fragment stage's table
@@ -2515,7 +2537,7 @@ static std::string legalize(Function &k) {
 					args.push_back(minLod);
 				types.append({t->getType(), sm->getType()});
 				args.append({t, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
-				if (mode == 2 && !cube && drawStage) {
+				if (mode == 2 && !cube && hasLevelTable(c->getArgOperand(0))) {
 					// An explicit LOD in a draw's shader (WindowServer's glass blurs each level from the one before, Tahoe); kernels'
 					// explicit LODs read level 0 as before
 					texel = sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
@@ -2725,7 +2747,7 @@ static std::string legalize(Function &k) {
 			types.append({t->getType(), sm->getType()});
 			args.append({t, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
 			// an explicit LOD in a draw's shader: the cube's levels as the 2D case's (MetalGraphicsPlayground's prefiltered environment)
-			Value *texel = mode == 2 && drawStage ? sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
+			Value *texel = mode == 2 && hasLevelTable(c->getArgOperand(0)) ? sampleLevels(samplerLod(b, sm, value), [&](Value *level) -> Value * {
 				Value *lt = levelDescriptor(c->getArgOperand(0), level);
 				return b.CreateIntrinsic(ids[3], {v4f, ft, lt->getType(), sm->getType()},
 				                         {b.getInt32(15), sc, tc, face, lt, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
@@ -3214,7 +3236,7 @@ static std::string legalize(Function &k) {
 			// (texture): in a draw's shader, 1 plus the levels of the host's level table whose address differs from the level before
 			// (past the last, it repeats the last). A native chain instead carries the visible level range in its T#.
 			r = b.getInt32(1);
-			if (drawStage) {
+			if (hasLevelTable(c->getArgOperand(0))) {
 				Value *before = b.CreateExtractElement(levelDescriptor(c->getArgOperand(0), b.getInt32(0)), uint64_t(0));
 				for (unsigned l = 1; l < RDNA4_MTLC_LEVELS; l++) {
 					Value *base = b.CreateExtractElement(levelDescriptor(c->getArgOperand(0), b.getInt32(l)), uint64_t(0));
@@ -5370,7 +5392,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none)
 	const char *const alphaEnv = vertex ? nullptr : getenv("RDNA4_AIR2AMDGPU_ALPHA");
 	const bool alphaToOne = alphaEnv && strchr(alphaEnv, 'o'), alphaInZ = alphaEnv && strchr(alphaEnv, 'z');
-	bool perSample = false;      // fragment: [[sample_id]] or a value at the sample: run once a sample (record "PSFL")
+	bool perSample = false;      // fragment: [[sample_id]], used or not, or a value at the sample: run once a sample (record "PSFL")
 	uint32_t texturesRead = 0;   // bit n: texture n is an argument the shader uses (the blob's "TXRD" record)
 	bool ordered = false;   // it has raster order groups: overlapping fragments take turns (the wait before callAir below)
 	auto fnv = [](const std::string &name) {
@@ -5452,8 +5474,9 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			from[index] = 3;
 		else if (!vertex && kind == "air.front_facing" && !unused)
 			from[index] = 5;   // FRONT_FACE: > 0 for a front-facing primitive (Mesa's ac_nir_lower_intrinsics_to_args)
-		else if (!vertex && kind == "air.sample_id" && !unused) {   // (vkQuake's transparency resolve)
-			from[index] = 6;
+		else if (!vertex && kind == "air.sample_id") {   // (vkQuake's transparency resolve)
+			// An unused one asks for a run a sample all the same: so do MoltenVK's shaders for Vulkan's sampleShadingEnable
+			from[index] = unused ? -1 : 6;
 			perSample = samples;
 		} else if (!vertex && kind == "air.sample_mask_in" && !unused && samples)
 			from[index] = 8;   // SAMPLE_COVERAGE: the pixel's samples the primitive covers, all of them also when run for each (as Apple's GPUs)
@@ -5540,14 +5563,28 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			pulled.push_back(v.index);
 	if (const std::string why = lowerInterpolants(m, air, pulled); !why.empty())
 		return why;
-	// A vertex function may also write through a pointer in an argument buffer (MoltenVK's descriptor sets), which no argument tells
+	// Either may also write through a pointer or a texture in an argument buffer (MoltenVK's descriptor sets), which no argument tells
 	bool writesThroughPointer = false;
-	for (BasicBlock &bb : *air)
-		for (Instruction &i : bb) {
-			auto *store = dyn_cast<StoreInst>(&i);
+	SmallVector<Function *, 8> bodies = {air};   // (and the functions it calls, not inlined yet)
+	SmallPtrSet<Function *, 8> looked = {air};
+	while (!bodies.empty())
+		for (Instruction &i : instructions(*bodies.pop_back_val())) {
+			if (auto *store = dyn_cast<StoreInst>(&i))
+				writesThroughPointer |= store->getPointerAddressSpace() == 1;
 			auto *call = dyn_cast<CallBase>(&i);
-			writesThroughPointer |= vertex && store && store->getPointerAddressSpace() == 1;
-			if (vertex && call && call->mayWriteToMemory())
+			if (!call)
+				continue;
+			Function *callee = call->getCalledFunction();
+			if (callee && !callee->isDeclaration()) {
+				if (looked.insert(callee).second)
+					bodies.push_back(callee);
+				continue;
+			}
+			// (of AIR's functions a fragment function calls, those that write by their name: a sample need not be declared as a mere read)
+			const StringRef name = callee ? callee->getName() : StringRef();
+			if (!vertex && name.starts_with("air.") && !name.starts_with("air.atomic") && !name.starts_with("air.write_"))
+				continue;
+			if (call->mayWriteToMemory())
 				for (Value *v : call->args())
 					writesThroughPointer |= v->getType()->isPointerTy() && v->getType()->getPointerAddressSpace() == 1;
 		}
@@ -6411,7 +6448,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	                          static_cast<uint32_t>(vars.size()) | (highAttributes ? 1u << 24 : 0) | writes << 20 | (attachment > 0 ? static_cast<uint32_t>(attachment) << 28 : 0) |
 	                          (noColour ? 1u << 31 : 0) | (f->hasFnAttribute("rdna4-levels") ? 1u << 16 : 0) | (dualMember >= 0 || layerMember >= 0 ? 1u << 18 : 0) |
 	                          (viewportMember >= 0 ? 1u << 29 : 0) | (pointSizeMember >= 0 ? 1u << 30 : 0) | clipDistances << 20 | (depthMember >= 0 ? 1u << 19 : 0) |
-	                          ((vertex ? writesThroughPointer : written != 0) || writesTexture || readsFramebuffer || ordered ? 1u << 17 : 0)};
+	                          (writesThroughPointer || (!vertex && written) || writesTexture || readsFramebuffer || ordered ? 1u << 17 : 0)};
 	out.hsaco.assign(reinterpret_cast<const char *>(head), sizeof(head));
 	out.hsaco += code.str();
 	if (exportsIndices)   // bit 19 of the last word, a fragment stage's depth
@@ -6458,7 +6495,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	}
 	if (!vertex) {   // bit 0: its code is for waves of 64 pixels; 1: it never discards one, nor writes memory; 2: run for each sample; 3: exports a sample mask; 4: a stencil;
 		// 5: exports alpha to coverage's alpha to MRTZ; 6: it discards pixels, but writes no memory; 7: [[early_fragment_tests]]
-		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || f->hasFnAttribute("rdna4-writes") || maskMember >= 0;
+		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || f->hasFnAttribute("rdna4-writes") || writesThroughPointer || maskMember >= 0;
 		const bool keeps = !kills && !aside && !written && !writesTexture;
 		bool early = false;
 		for (unsigned k = 3; k < md->getNumOperands(); k++)

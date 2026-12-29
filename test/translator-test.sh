@@ -122,6 +122,84 @@ define internal float @f(float %x) {
 LL
 check backend refused "LLVM"
 
+# A fragment function that samples at an explicit LOD: of a texture bound to it through the driver's level table, which the object asks for
+# (its header's last word, bit 16), of one read from an argument buffer by the hardware (there is no such table around its descriptor).
+lod() {   # name, the function's texture parameter, its metadata, what it loads
+	cat > "$T/$1.ll" <<LL
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+define <4 x float> @k($2, ptr addrspace(2) %s, ptr addrspace(2) %l) {
+  %lod = load float, ptr addrspace(2) %l, align 4
+  $4
+  %r = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> <float 0.5, float 0.5>, i1 true, <2 x i32> zeroinitializer, i1 true, float %lod, float 0.0, i32 0)
+  %c = extractvalue { <4 x float>, i8 } %r, 0
+  ret <4 x float> %c
+}
+!air.fragment = !{!0}
+!0 = !{ptr @k, !1, !3}
+!1 = !{!2}
+!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!3 = !{!4, !5, !6}
+!4 = !{i32 0, $3}
+!5 = !{i32 1, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s"}
+!6 = !{i32 2, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"l"}
+LL
+	check "$1" ok
+	levels=$(($(od -An -tu4 -j28 -N4 "$T/$1.out" 2> /dev/null || echo 0) >> 16 & 1))
+	[ "$levels" = "$5" ] || { echo "translator-test: FAIL: $1: level table $levels, $5 expected"; fail=1; }
+}
+lod bound "ptr addrspace(1) %t" '!"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t"' "" 1
+lod argument "ptr addrspace(2) %a" '!"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"A", !"air.arg_name", !"a"' \
+	'%t = load ptr addrspace(1), ptr addrspace(2) %a, align 8' 0
+
+# A fragment function without a colour that writes through a pointer it reads from an argument buffer: known to write memory (the header's last
+# word, bit 17), and not as one that never does (the record "PSFL", bit 1), or the card leaves its pixels out. The same without the store: neither.
+writes() {   # name, the store, bit 17, bit 1 of PSFL
+	cat > "$T/$1.ll" <<LL
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+define void @k(ptr addrspace(2) %a) {
+  %p = load ptr addrspace(1), ptr addrspace(2) %a, align 8
+  $2
+  ret void
+}
+!air.fragment = !{!0}
+!0 = !{ptr @k, !1, !2}
+!1 = !{}
+!2 = !{!3}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"A", !"air.arg_name", !"a"}
+LL
+	check "$1" ok
+	said=$(perl -e 'undef $/; $_ = <>; my $h = unpack("V", substr($_, 28, 4)); my $at = index($_, "PSFL");
+		print $h >> 17 & 1, " ", $at < 0 ? "none" : unpack("V", substr($_, $at + 4, 4)) >> 1 & 1' "$T/$1.out" 2> /dev/null)
+	[ "$said" = "$3 $4" ] || { echo "translator-test: FAIL: $1: writes, keeps: $said, $3 $4 expected"; fail=1; }
+}
+writes stores "store i32 7, ptr addrspace(1) %p, align 4" 1 0
+writes silent "" 0 1
+
+# A fragment function with a [[sample_id]] it does not use translates, and runs once a sample (the record "PSFL", bit 2); without one: once a pixel
+samples() {   # name, the argument, its metadata, its node, bit 2 of PSFL
+	cat > "$T/$1.ll" <<LL
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+define <4 x float> @k($2) {
+  ret <4 x float> <float 1.0, float 0.0, float 0.0, float 1.0>
+}
+!air.fragment = !{!0}
+!0 = !{ptr @k, !1, !3}
+!1 = !{!2}
+!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!3 = !{$4}
+$3
+LL
+	RDNA4_DRAW_SCRATCH=1 check "$1" ok
+	said=$(perl -e 'undef $/; $_ = <>; my $at = index($_, "PSFL"); print $at < 0 ? "none" : unpack("V", substr($_, $at + 4, 4)) >> 2 & 1' "$T/$1.out" 2> /dev/null)
+	[ "$said" = "$5" ] || { echo "translator-test: FAIL: $1: once a sample: $said, $5 expected"; fail=1; }
+}
+samples idUnused "i32 %s" '!4 = !{i32 0, !"air.sample_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"s", !"air.arg_unused"}' '!4' 1
+samples noId "" "" "" 0
+
 printf 'no bitcode' > "$T/garbage.ll"
 check garbage refused .
 
