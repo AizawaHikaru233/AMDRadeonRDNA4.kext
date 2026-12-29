@@ -327,7 +327,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-pcidiag=1` | 记录驱动挂载前后显卡的 PCI 状态。 |
 | `-rdna4dbg` | 为本插件启用 Lilu 的调试日志（Lilu DEBUG 构建）。 |
 
-诊断和实验用参数（`rdna4-modedump`、`rdna4-dmubping`、`rdna4-dmubhist`、`rdna4-dmubver`、`rdna4-smuping`、`rdna4-ihdump`、`rdna4-ih`、`rdna4-pspdump`、`rdna4-dptrain`、`rdna4-wakediff`、`rdna4-clocks`、`rdna4-coldprobe`、`rdna4-lutbypass`、`rdna4-8bpc`、`rdna4-pm`、`rdna4-sleeptest`、`rdna4-gfx*`、`rdna4-vm-*`、`rdna4-cursor*`、`rdna4-pvgpu-class`、`rdna4-pvgpu-match`、`rdna4-accelcensus`、`rdna4-dscboot`、`rdna4-flip`、`rdna4-vbl`、`rdna4-faultpage`、`rdna4-sleepkeep`、`rdna4-sleepabort`、`rdna4-steptrace`、`rdna4-ndrvdelay`、`rdna4-kextpoll`、`rdna4-jpegprobe`、`rdna4-vpanub`、`rdna4-vrambench`、`rdna4-vrrprobe`、`rdna4-nativeapps` 等）的说明位于 `src/` 中使用它们的地方以及 `docs/` 中（[docs/index.md](../index.md)）。
+诊断和实验用参数（`rdna4-modedump`、`rdna4-dmubping`、`rdna4-dmubhist`、`rdna4-dmubver`、`rdna4-smuping`、`rdna4-ihdump`、`rdna4-ih`、`rdna4-pspdump`、`rdna4-dptrain`、`rdna4-wakediff`、`rdna4-clocks`、`rdna4-coldprobe`、`rdna4-lutbypass`、`rdna4-8bpc`、`rdna4-keepbpc`、`rdna4-pm`、`rdna4-sleeptest`、`rdna4-gfx*`、`rdna4-vm-*`、`rdna4-cursor*`、`rdna4-pvgpu-class`、`rdna4-pvgpu-match`、`rdna4-accelcensus`、`rdna4-dscboot`、`rdna4-flip`、`rdna4-vbl`、`rdna4-faultpage`、`rdna4-sleepkeep`、`rdna4-sleepabort`、`rdna4-steptrace`、`rdna4-ndrvdelay`、`rdna4-kextpoll`、`rdna4-jpegprobe`、`rdna4-vpanub`、`rdna4-vrambench`、`rdna4-vrrprobe`、`rdna4-nativeapps` 等）的说明位于 `src/` 中使用它们的地方以及 `docs/` 中（[docs/index.md](../index.md)）。
 
 ## 工作原理
 
