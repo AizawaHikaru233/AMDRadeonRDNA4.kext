@@ -6773,10 +6773,6 @@ IOReturn RDNA4Device::setBootRefresh(const Modes::Mode &m, uint32_t extLines) {
 	return pipe.valid() && !pipe.isTmds() ? setPipeRefresh(pipe.otg, sinkAuxInst, m.t, extLines) : kIOReturnUnsupported;
 }
 
-// The boot display's HDR static metadata on (EOTF = PQ) or off, as Linux sends it (vpg3_update_generic_info_packet into
-// packet 3, then DP_SEC_GSP3_ENABLE and the secondary stream's master enable), and, if the sink takes colorimetry from a
-// VSC SDP, BT.2020 in one (packet 0, GSP0) with MSA MISC1 bit 6 pointing the sink at it. Off restores the MSA's own
-// colorimetry. DP only.
 // The boot pipe's uncompressed DP stream at `depth` bits a component (1 = 8, 2 = 10) with the video stream re-armed, as
 // enc401_stream_encoder_dp_unblank does after the attributes (hdr.hpp): FMT's dynamic expansion, DP_PIXEL_FORMAT's component
 // depth and the MSA's MISC0 depth. True when the encoder reads the new depth back.
@@ -6801,6 +6797,10 @@ bool RDNA4Device::setBootStreamDepth(uint32_t depth) {
 	return ((regReadDmu(2, Hdr::kDpPixelFormat + o) & kPixelDepthMask) >> kPixelDepthShift) == depth;
 }
 
+// The boot display's HDR static metadata on (EOTF = PQ) or off, as Linux sends it (vpg3_update_generic_info_packet into
+// packet 3, then DP_SEC_GSP3_ENABLE and the secondary stream's master enable), and, if the sink takes colorimetry from a
+// VSC SDP, BT.2020 in one (packet 0, GSP0) with MSA MISC1 bit 6 pointing the sink at it. Off restores the MSA's own
+// colorimetry. DP only.
 IOReturn RDNA4Device::setBootHdr(bool on) {
 	if (!pipe.valid() || pipe.isTmds())
 		return kIOReturnUnsupported;
