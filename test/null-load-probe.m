@@ -189,6 +189,7 @@ int main(int argc, char **argv)
 	@autoreleasepool {
 		const BOOL wantDraw = argc > 1 && !strcmp(argv[1], "draw");
 		setenv("RDNA4_KEEP_AIR", "1", 1);
+		setenv("RDNA4_SHADER_CACHE", "0", 1);   // (a translation out of the cache keeps no AIR: every run after the first failed)
 		atexit(removeKeptAir);
 		id<MTLDevice> device = openDevice();
 		if (!device) {
