@@ -2646,13 +2646,16 @@ static std::string legalize(Function &k) {
 			return got;
 		};
 		// An explicit LOD sampled as levels floor(lod) and the next, each at its level 0, blended by the LOD's fraction (a linear mip filter).
-		// The callers give the LOD as the sampler takes it (samplerLod).
-		auto sampleLevels = [&](Value *lod, function_ref<Value *(Value *)> sampleAt) {
+		// The callers give the LOD as the sampler takes it (samplerLod). Integer texels are not blended: they are of one level (Metal filters
+		// none), and their bits are not floats (a negative one's are a NaN, and the sum took the next level's: -4 for -3).
+		auto sampleLevels = [&](Value *lod, function_ref<Value *(Value *)> sampleAt, bool integers = false) -> Value * {
 			Type *ft = b.getFloatTy();
 			Value *l = b.CreateBinaryIntrinsic(Intrinsic::minnum, b.CreateBinaryIntrinsic(Intrinsic::maxnum, lod, ConstantFP::get(ft, 0.0)),
 			                                   ConstantFP::get(ft, RDNA4_MTLC_LEVELS - 1.0));
 			Value *whole = b.CreateUnaryIntrinsic(Intrinsic::floor, l), *fraction = b.CreateFSub(l, whole);
 			Value *l0 = b.CreateFPToUI(whole, b.getInt32Ty());
+			if (integers)
+				return perLevel(l0, sampleAt);
 			Value *l1 = b.CreateBinaryIntrinsic(Intrinsic::umin, b.CreateAdd(l0, b.getInt32(1)), b.getInt32(RDNA4_MTLC_LEVELS - 1));
 			Value *s0 = perLevel(l0, sampleAt), *s1 = perLevel(l1, sampleAt);
 			return b.CreateFAdd(s0, b.CreateFMul(b.CreateFSub(s1, s0), b.CreateVectorSplat(4, fraction)));
@@ -2801,7 +2804,7 @@ static std::string legalize(Function &k) {
 							la.push_back(packed);
 						la.append({x, y, lt, sm, b.getFalse(), b.getInt32(0), b.getInt32(0)});
 						return b.CreateIntrinsic(ids[0][packed != nullptr][3], {v4f, b.getFloatTy(), lt->getType(), sm->getType()}, la);
-					});
+					}, readInt);
 				} else
 					texel = b.CreateIntrinsic(cl ? clIds[cube][packed != nullptr][mode] : ids[cube][packed != nullptr][mode], types, args);
 			} else {
