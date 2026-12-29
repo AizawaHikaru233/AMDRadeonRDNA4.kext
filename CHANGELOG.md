@@ -5,6 +5,28 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **A picture after sleep on more boards and monitors** (issue #216, LuisFellp's patch). Which plug-detect pin belongs to which DisplayPort
+  channel came from the table of one board: on a card wired otherwise the monitor stayed without signal after a system sleep. It comes from
+  the card's own VBIOS now. The display memory settings are kept at every boot, not only with a 3840x2160 boot display (thin flickering
+  lines after a wake), and the pointer's image is put back (a square of noise beside it). LuisFellp: two sleeps in a row at 2560x1440,
+  144 Hz, macOS 26.7.5. Here, macOS Tahoe 26.6.2 with a 4K DisplayPort monitor beside a 1080p one: a sleep, and one more with
+  the table made wrong on purpose, which the VBIOS's wiring put right.
+- **Model files in the card's memory** (#219, shaderforge). A file mapped only for reading, from 64 MiB (llama.cpp's models), is copied into
+  VRAM when an app wraps it in a buffer, as long as 1 GiB stays free: read at 13.5 GB/s instead of 1.2 GB/s in
+  `test/weights-overflow-probe.m`. `RDNA4_FILE_VRAM=0`: over PCIe as before.
+- **ggml's matrix products on the matrix units without shuffles** (#220, shaderforge), flash attention's too. The author's numbers for
+  llama.cpp with Qwen3-8B Q4_K_M: prompts at 1878 instead of 1679 tokens/s. MLX is as fast as before. `test/matrix-units-probe.m`: 142
+  kernels, 0 wrong.
+- **Compute work beside the draws, off by default** (#221, shaderforge). `RDNA4_ASYNC=1` gives command buffers of dispatches alone to the
+  card's compute queue, with 75 % of the compute units while the app draws. `test/async-queue-probe.m`: 0 of 16 cases wrong, on and off.
+- **Pipelines compiled in parallel translate a shared function once** (#222, shaderforge), and `useResources:` takes time in
+  proportion to the textures named, not to their square.
+- **As many `gpuResourceID`s as an app asks for** (#223, shaderforge). The 32769th texture or sampler got the handle 0, and a shader that used it
+  faulted. `maxArgumentBufferSamplerCount` is 4096.
+- **Shaders with argument buffers, as MoltenVK makes them** (#224, shaderforge): explicit LODs of a texture from an argument buffer (80 of
+  144 draws wrong before, 0 now), a fragment function's writes through one, and an unused `[[sample_id]]` runs once a sample (6 of 62
+  cases wrong before, 0 now).
+  These six on an RX 9070 XT, macOS Tahoe 26.6.2: their probes, all the others, MLX's 72 operations, a system sleep and the muted suite.
 - **Crash in OBS and Steam** (`-[RDNA4Held sync]`, issue #207, found by LuisFellp). Two `IOSurfaceRef`s can name one surface, and the
   driver's cache of surfaces, kept by their ID, held only the first. A texture made of the second used it without keeping it: once the app
   let go of it, the next draw read freed memory. Each texture, and each surface's copy in VRAM, now keeps the one it was given.
