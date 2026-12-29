@@ -359,10 +359,12 @@ int32_t deviceSwitchTo(void *ctx, const Modes::Mode &m, bool) {
 	auto *dev = static_cast<RDNA4Device *>(ctx);
 #ifdef AMDRadeonRDNA4_PVGPU
 	// The present path's flips held while the plane is moved or lit again: it reads the head's own surface, not a flip buffer.
+	// Not for a paravirtual host after a wake: coldStartHeads has the display lock then, which the host's work loop takes for the cursor.
 	struct FlipHold {
-		FlipHold() { pvHoldFlips(0, true); }
-		~FlipHold() { pvHoldFlips(0, false); }
-	} hold;
+		const bool on;
+		explicit FlipHold(bool o) : on(o) { if (on) pvHoldFlips(0, true); }
+		~FlipHold() { if (on) pvHoldFlips(0, false); }
+	} hold(!(pvHeads && dev->extraLock && IORecursiveLockHaveLock(dev->extraLock)));
 #endif
 	if (m.source != Modes::SourceScaled) {
 		const IOReturn ret = dev->applyMode(m);
