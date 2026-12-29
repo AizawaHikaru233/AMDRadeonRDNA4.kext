@@ -566,6 +566,8 @@ private:
 	bool smuSetHardMin(uint32_t clk, const char *name, uint32_t mhz);
 	uint8_t dscVariant { 0 };   // the useDsc table pipe 0 was lit from while dscLit
 	bool dscNeedsOdm2(const Edid::DetailedTiming &t) const;
+	bool dscSurfaceFits(const Edid::DetailedTiming &t, bool *onDp = nullptr) const;   // a plane the DSC/UHBR tables scan t from
+	void offerFastModes(uint32_t aboveKHz);   // the boot display's EDID modes over DSC or UHBR (buildModeTable, prepareDpSurface)
 	bool dscModeFits(const Edid::DetailedTiming &t);   // the boot display can run t over DSC
 	bool uhbrUncompressedFits(const Edid::DetailedTiming &t);   // the boot display can run t uncompressed over DP 2.1 UHBR
 	bool dscConfigFor(const Edid::DetailedTiming &t, Dsc::Config &cfg, Dsc::Pps &pps, bool *odm2 = nullptr,
