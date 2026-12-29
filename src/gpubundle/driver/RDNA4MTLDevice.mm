@@ -3399,6 +3399,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	uint64_t _largeMipBytes;
 	MTLTextureUsage _usage;
 	IOSurfaceRef _surface;
+	id _surfaceOwner;   // it, retained (a view's: its root has it): the caches by surface ID may hold another IOSurfaceRef of the same surface
 	NSUInteger _plane, _offset;   // an IOSurface plane's, from the surface's base
 	const TextureFormat *_fm;
 	MTLTextureType _type;   // 2D, or 1D (one row), or a 1D array (a row a layer), or 3D
@@ -4003,8 +4004,8 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	RTRACE(40, @"IOSurface texture %u: format %lu %lux%lu of %zux%zu, plane %lu at %lu, %zu bytes a row, usage 0x%lx", IOSurfaceGetID(surface),
 	       (unsigned long)d.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, width, height, (unsigned long)plane,
 	       (unsigned long)offset, bpr, (unsigned long)d.usage);
-	CFRetain(surface);
 	_surface = surface;
+	_surfaceOwner = (__bridge id)surface;
 	// rows the hardware cannot walk in place (WindowServer's small surfaces, 704 bytes a row), or a format it does not have: a copy
 	if ((bpr & 127) || (offset & 255) || extended) {
 		_surfaceRows = (const uint8_t *)base + offset;
@@ -4021,19 +4022,12 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 			_sharedShadow = sharedShadow(device, surface, plane, _rowBytes, d.height, planar);
 		_memory = _sharedShadow ? _sharedShadow.memory
 		                        : [[RDNA4MTLBuffer alloc] initWithDevice:device length:_rowBytes * d.height options:MTLResourceStorageModeShared];
-		if (!_memory && !_sharedShadow.vramGpu) {
-			CFRelease(surface);
+		if (!_memory && !_sharedShadow.vramGpu)
 			return nil;
-		}
-		if (_sharedShadow) {
-			CFRelease(surface);   // (the shared copy holds it)
-		} else {
-			[_memory keepOwner:^{ CFRelease(surface); }];
+		if (!_sharedShadow)
 			[_memory countAsShadow];
-		}
 	} else {
 		_memory = importedSurface(device, surface, base, bytes);
-		CFRelease(surface);   // the import holds it
 		_rowBytes = bpr;
 		// a target of WindowServer's (its displays' frames, the menu bars: made as render targets; the apps' windows it only reads)
 		// With HDR on, the 8-byte surface each frame is drawn into before its conversion to the display's format too ("CoreDisplay Assembly"):
@@ -8151,7 +8145,8 @@ static BOOL coreDisplayOwn(IOSurfaceRef surface)
 @implementation RDNA4Held {
 	RDNA4MTLDevice *_device;
 	RDNA4MTLBuffer *_host;   // the surface's import (its GPU address: what is copied from and into)
-	IOSurfaceRef _surface;   // (the import holds it)
+	IOSurfaceRef _surface;
+	id _surfaceOwner;   // it, retained: the import may hold another IOSurfaceRef of the same surface
 	rdna4_buffer_t _vram;
 	uint64_t _bytes, _dirty[kWrittenRanges][2];   // bytes drawn in VRAM since the last write-back
 	uint32_t _dirtyCount;
@@ -8174,7 +8169,7 @@ static BOOL coreDisplayOwn(IOSurfaceRef surface)
 		rdna4Error([NSString stringWithFormat:@"%llu bytes of VRAM for IOSurface %u", _bytes, IOSurfaceGetID(surface)], kr);
 		return nil;
 	}
-	_device = device, _host = host, _surface = surface;
+	_device = device, _host = host, _surface = surface, _surfaceOwner = (__bridge id)surface;
 	_coreDisplayOwn = coreDisplayOwn(surface);
 	return self;
 }

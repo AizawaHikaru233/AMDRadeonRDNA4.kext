@@ -5,6 +5,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Crash in OBS and Steam** (`-[RDNA4Held sync]`, issue #207, found by LuisFellp). Two `IOSurfaceRef`s can name one surface, and the
+  driver's cache of surfaces, kept by their ID, held only the first. A texture made of the second used it without keeping it: once the app
+  let go of it, the next draw read freed memory. Each texture, and each surface's copy in VRAM, now keeps the one it was given.
+  `test/surface-owner-probe.m` on an RX 9070 XT, macOS Tahoe 26.6.2: 2 of 4 cases crashed before, 0 wrong now; also the other probes and
+  the muted suite. Not run with OBS or Steam themselves.
 - **Hidden pixels rejected 8 by 8 (hierarchical depth).** A single-sampled depth texture keeps the nearest and farthest depth of every
   8x8 tile, and the card drops whole tiles before it shades them. 32 full-screen layers at 3840x2160, all but the first hidden: 4.29 ms
   before, 0.42 ms now; with none hidden, the same as before. Games with little hidden pay for it: vkQuake 190 -> 185 fps, vkQuake2
