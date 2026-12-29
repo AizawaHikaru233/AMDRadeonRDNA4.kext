@@ -4954,12 +4954,29 @@ constexpr uint32_t kMasterUpdateLock = 0x1b89;
 uint32_t RDNA4Device::dpSurfaceClockLimit() {
 	// Keep the running stream encoding. Bits per pixel affect bandwidth even for an ARGB8888 framebuffer.
 	const uint32_t format = regReadDmu(2, kDpPixelFormat), color = regReadDmu(2, kDpMsaColor);
-	const unsigned depth = (format >> 8) & 7;
 	const uint32_t misc = regReadDmu(2, kDpMsaMisc);
-	if ((format & 0x10031) || (misc & 0xc0) || (color & 0x06000000) ||
-	    (color >> 29) != depth || (depth != 1 && depth != 2)) {
+	uint32_t depth = Hdr::rgbStreamDepth(format, color, misc);
+	if (!depth) {
 		FBLOG("modes: larger DP modes unavailable: unsupported stream format 0x%x, MSA color 0x%x misc 0x%x", format, color, misc);
 		return 0;
+	}
+	// A GOP lights a sink whose EDID takes 12 bits a component at 12 (Gigabyte M28U, issue 227): 36 bits a pixel leave the link it
+	// trained (HBR2 x4) short of 3840x2160 at 60 Hz. The framebuffer behind the stream has 8 bits a component, so the link's extra
+	// bits carried nothing: the stream goes to 8, as setBootHdr leaves an SDR stream. rdna4-keepbpc=1 keeps 12 and its budget.
+	uint32_t keep = 0;
+	if (depth == 3 && PE_parse_boot_argn("rdna4-keepbpc", &keep, sizeof(keep)) && keep) {
+		FBLOG("modes: larger DP modes unavailable: the stream runs at 12 bits a component (rdna4-keepbpc=1 keeps it)");
+		return 0;
+	}
+	if (depth == 3) {
+		if (!setBootStreamDepth(1)) {
+			FBLOG("modes: larger DP modes unavailable: the 12-bit stream did not go to 8 bits (DP_PIXEL_FORMAT 0x%x)",
+			      regReadDmu(2, kDpPixelFormat));
+			return 0;
+		}
+		FBLOG("modes: the boot stream went from 12 to 8 bits a component (DP_PIXEL_FORMAT 0x%x -> 0x%x, MSA color 0x%x -> 0x%x)",
+		      format, regReadDmu(2, kDpPixelFormat), color, regReadDmu(2, kDpMsaColor));
+		depth = 1;
 	}
 	DpTrain::Link link {};
 	DpTrain::Sink sink {};
@@ -6760,6 +6777,30 @@ IOReturn RDNA4Device::setBootRefresh(const Modes::Mode &m, uint32_t extLines) {
 // packet 3, then DP_SEC_GSP3_ENABLE and the secondary stream's master enable), and, if the sink takes colorimetry from a
 // VSC SDP, BT.2020 in one (packet 0, GSP0) with MSA MISC1 bit 6 pointing the sink at it. Off restores the MSA's own
 // colorimetry. DP only.
+// The boot pipe's uncompressed DP stream at `depth` bits a component (1 = 8, 2 = 10) with the video stream re-armed, as
+// enc401_stream_encoder_dp_unblank does after the attributes (hdr.hpp): FMT's dynamic expansion, DP_PIXEL_FORMAT's component
+// depth and the MSA's MISC0 depth. True when the encoder reads the new depth back.
+bool RDNA4Device::setBootStreamDepth(uint32_t depth) {
+	using namespace Hdr;
+	const uint32_t o = digOff();
+	auto update = [&](uint32_t reg, uint32_t mask, uint32_t value) {
+		regWriteDmu(2, reg + o, (regReadDmu(2, reg + o) & ~mask) | value);
+	};
+	const uint32_t fmt = kFmtDynExp + Pipe::Reg::kOppStride * pipe.opp;
+	update(kDpVidStreamCntl, kVidStreamEnable, 0);
+	for (int i = 0; i < 500 && (regReadDmu(2, kDpVidStreamCntl + o) & kVidStreamStatus); i++)
+		IODelay(100);
+	regWriteDmu(2, fmt, (regReadDmu(2, fmt) & ~kFmtDynExpMode) | (depth == 2 ? 0 : kFmtDynExpMode));
+	update(Hdr::kDpPixelFormat, kPixelDepthMask, depth << kPixelDepthShift);
+	update(kMsaColorimetry, kMisc0DepthMask, depth << kMisc0DepthShift);
+	update(kDpSteerFifo, kSteerFifoReset, kSteerFifoReset);
+	IODelay(10);
+	update(kDpSteerFifo, kSteerFifoReset, 0);
+	update(kDpSteerFifo, kSteerFifoEnable, kSteerFifoEnable);
+	update(kDpVidStreamCntl, kVidStreamMask, kVidStreamOn);
+	return ((regReadDmu(2, Hdr::kDpPixelFormat + o) & kPixelDepthMask) >> kPixelDepthShift) == depth;
+}
+
 IOReturn RDNA4Device::setBootHdr(bool on) {
 	if (!pipe.valid() || pipe.isTmds())
 		return kIOReturnUnsupported;
@@ -6817,20 +6858,8 @@ IOReturn RDNA4Device::setBootHdr(bool on) {
 	if (regReadDmu(2, kDpSecCntl + o))
 		update(kDpSecCntl, kSecStreamEnable, kSecStreamEnable);
 	update(kMsaMisc, kMisc1VscColorimetry, vsc ? kMisc1VscColorimetry : 0);
-	if (!compressed && ((regReadDmu(2, Hdr::kDpPixelFormat + o) & kPixelDepthMask) >> kPixelDepthShift) != depth) {
-		const uint32_t fmt = kFmtDynExp + Pipe::Reg::kOppStride * pipe.opp;
-		update(kDpVidStreamCntl, kVidStreamEnable, 0);
-		for (int i = 0; i < 500 && (regReadDmu(2, kDpVidStreamCntl + o) & kVidStreamStatus); i++)
-			IODelay(100);
-		regWriteDmu(2, fmt, (regReadDmu(2, fmt) & ~kFmtDynExpMode) | (ten ? 0 : kFmtDynExpMode));
-		update(Hdr::kDpPixelFormat, kPixelDepthMask, depth << kPixelDepthShift);
-		update(kMsaColorimetry, kMisc0DepthMask, depth << kMisc0DepthShift);
-		update(kDpSteerFifo, kSteerFifoReset, kSteerFifoReset);
-		IODelay(10);
-		update(kDpSteerFifo, kSteerFifoReset, 0);
-		update(kDpSteerFifo, kSteerFifoEnable, kSteerFifoEnable);
-		update(kDpVidStreamCntl, kVidStreamMask, kVidStreamOn);
-	}
+	if (!compressed && ((regReadDmu(2, Hdr::kDpPixelFormat + o) & kPixelDepthMask) >> kPixelDepthShift) != depth)
+		(void)setBootStreamDepth(depth);
 	FBLOG("hdr: boot display metadata %s, BT.2020 %s (DPCD 0x2210 = 0x%02x), %s: DP%u_DP_SEC_CNTL=0x%08x DP_MSA_MISC=0x%08x "
 	      "VPG_GENERIC_STATUS=0x%08x", on ? "on (PQ)" : "off", vsc ? "in a VSC SDP" : "not signalled", features,
 	      compressed ? "10 bits a component (DSC)" : ten ? "10 bits a component" : "8 bits a component",

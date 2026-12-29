@@ -3842,6 +3842,17 @@ static int testNdrv() {
 		Hdr::vscBt2020Sdp(sdp);   // Linux's rev 5 header; DB16 0x06 (RGB, BT.2020 RGB), DB17 0x01 (8 bpc, full range)
 		failures += check(sdp[0] == 0x13050700 && sdp[5] == 0x00000106 && !sdp[1] && !sdp[4] && !sdp[6],
 		                  "hdr: VSC SDP 0x%08x 0x%08x", sdp[0], sdp[5]);
+		// Hdr::rgbStreamDepth: the M28U's GOP stream (12 bits, issue 227), 8 and 10 as before; DSC, YCbCr, colorimetry in a VSC
+		// SDP and an MSA that disagrees with the encoder stay out of the larger DP modes.
+		failures += check(Hdr::rgbStreamDepth(0x300, 0x60000000, 0) == 3 && Hdr::rgbStreamDepth(0x100, 0x20000000, 0) == 1 &&
+		                  Hdr::rgbStreamDepth(0x200, 0x40000000, 0) == 2 && !Hdr::rgbStreamDepth(0x201, 0x40000000, 0) &&
+		                  !Hdr::rgbStreamDepth(0x110, 0x20000000, 0) && !Hdr::rgbStreamDepth(0x100, 0x20000000, 0x40) &&
+		                  !Hdr::rgbStreamDepth(0x300, 0x20000000, 0) && !Hdr::rgbStreamDepth(0x000, 0x00000000, 0),
+		                  "hdr: stream depths 12 %u, 8 %u, 10 %u, DSC %u, YCbCr %u, VSC %u, MSA 8 on 12 %u, 6 %u",
+		                  Hdr::rgbStreamDepth(0x300, 0x60000000, 0), Hdr::rgbStreamDepth(0x100, 0x20000000, 0),
+		                  Hdr::rgbStreamDepth(0x200, 0x40000000, 0), Hdr::rgbStreamDepth(0x201, 0x40000000, 0),
+		                  Hdr::rgbStreamDepth(0x110, 0x20000000, 0), Hdr::rgbStreamDepth(0x100, 0x20000000, 0x40),
+		                  Hdr::rgbStreamDepth(0x300, 0x20000000, 0), Hdr::rgbStreamDepth(0x000, 0x00000000, 0));
 		// Edid::takesPq: a CTA block with an HDR Static Metadata block whose EOTFs include PQ (the Samsung's bytes).
 		uint8_t pq[256] {};
 		memcpy(pq, lenovo, 128);

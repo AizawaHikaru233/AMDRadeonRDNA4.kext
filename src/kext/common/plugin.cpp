@@ -3664,8 +3664,13 @@ void PvScanout::offerScaled()
 	if (gApertureRouted && bootState && !pvBootHead && !pvHeads && pvScaledModes && bootState->dev.modesetRequested) {
 		const RDNA4Device &dev = bootState->dev;
 		const Modes::Mode *base = Modes::scaleBase(dev.modeTable, dev.modeCount);
+		// The base lights on the console, or on the larger DP surface when it is larger than the console (a 4K monitor behind a
+		// 2560x1440 GOP console): its frames are presented there like the base's own (activeDpMode).
+		const bool onConsole = base && base->t.hActive <= dev.fbWidth && base->t.vActive <= dev.fbHeight;
+		const bool onDpSurface = base && dev.dpAperture && base->t.hActive <= dev.dpSurface.width &&
+		                         base->t.vActive <= dev.dpSurface.height;
 
-		gBootScaledCount = base && base->t.hActive <= dev.fbWidth && base->t.vActive <= dev.fbHeight
+		gBootScaledCount = onConsole || onDpSurface
 		                   ? Modes::buildScaled(dev.modeTable, dev.modeCount, gBootScaled, Modes::MaxScaledAll, true) : 0;
 		bootState->ndrv.setScaled(gBootScaled, gBootScaledCount);
 		if (gBootScaledCount)

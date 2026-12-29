@@ -277,6 +277,7 @@ public:
 	// The same for the boot display (the firmware keeps its link: the bit is looked at after its pin comes back).
 	IOReturn setBootRefresh(const Modes::Mode &m, uint32_t extLines);
 	IOReturn setBootHdr(bool on);
+	bool setBootStreamDepth(uint32_t depth);   // the boot DP stream at 8 (1) or 10 (2) bits a component, re-armed
 	IOReturn enableAudio(uint8_t dig, const uint8_t *edid, size_t edidLen);   // Linux's DP audio sequence for a lit stream
 	IOReturn enableBootAudio();     // enableAudio for the boot display (docs/audio-plan.md)
 	uint8_t  bootDig() const { return pipe.dig; }

@@ -5,6 +5,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
+  DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
+  goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`
+  used (moved to `setBootStreamDepth`), and 3840x2160 at 60 Hz fits the link the GOP trained (HBR2 x4). `rdna4-keepbpc=1`: as before.
+  On an RX 9070 XT passed through to macOS Tahoe 26.7 (Proxmox), M28U on DisplayPort, OpenCore `Resolution` = `Max`: 3840x2160
+  offered and lit at 60.003 Hz measured, Metal and the compute runtime up. `test/atomdump.cpp`: the stream depths.
+- **Scaled modes on such a monitor too.** They were offered only when the largest mode fitted the console; now also when it fits
+  the larger DP surface it is lit on. On the same M28U: "looks like" 1920x1080, 2560x1440 (5120x2880), 3008x1692 and 3360x1890 at
+  60 Hz. `mtlprobe spin` in each, the presents of 10 s: 4K 546 (2 more than 7/4 of a frame late), 5120x2880 549 (4), 6016x3384
+  472 (9); dragging windows at 5120x2880 44-59 a second, about 2 ms building each scaled frame.
 - **A picture after sleep on more boards and monitors** (issue #216, LuisFellp's patch). Which plug-detect pin belongs to which DisplayPort
   channel came from the table of one board: on a card wired otherwise the monitor stayed without signal after a system sleep. It comes from
   the card's own VBIOS now. The display memory settings are kept at every boot, not only with a 3840x2160 boot display (thin flickering
