@@ -7975,6 +7975,7 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 @property (readonly, direct) BOOL givesStencil;          // it exports [[stencil]] (likewise)
 @property (readonly, direct) BOOL alphaInZ;              // it exports alpha to coverage's alpha to MRTZ in any case (its record; alphaOf)
 @property (readonly, direct) BOOL onlyDiscards;          // it may discard a pixel, but writes no memory (its record)
+@property (readonly, direct) BOOL storesMemory;          // it writes memory or a texture, through an argument buffer too (its record)
 @property (readonly, direct) BOOL testsEarly;            // [[early_fragment_tests]]: depth and stencil are done before it, whatever it discards (its record)
 @property (readonly, direct) const patches::Kind *tessellation;   // of a post-tessellation vertex function's patches (corners 0: it has an ordinary one)
 @property (readonly, direct) uint32_t halfExports;      // bit n: the code's colour export n is four halves, not floats (pvdraw.hpp colourExport)
@@ -8973,7 +8974,7 @@ static BOOL readsPrimitiveId(NSData *blob)
 	uint32_t _textures[2], _posm[2];   // _posm: 0 or 1 + the attribute, the buffer
 	uint32_t _scratchBytes;
 	BOOL _readsPlace;
-	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ, _onlyDiscards, _testsEarly;
+	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ, _onlyDiscards, _testsEarly, _storesMemory;
 	patches::Kind _tessellation;
 	uint32_t _waitAt;                  // the dword of the fragment code that is its s_wait_event
 	NSString *_arguments[2];           // (argumentsOf:)
@@ -9265,7 +9266,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kPsfl) {
 			_wave64 = next[1] & 1, _keepsPixels = next[1] >> 1 & 1, _perSample = next[1] >> 2 & 1, _masksSamples = next[1] >> 3 & 1, _givesStencil = next[1] >> 4 & 1;
-			_alphaInZ = next[1] >> 5 & 1, _onlyDiscards = next[1] >> 6 & 1, _testsEarly = next[1] >> 7 & 1;
+			_alphaInZ = next[1] >> 5 & 1, _onlyDiscards = next[1] >> 6 & 1, _testsEarly = next[1] >> 7 & 1, _storesMemory = next[1] >> 8 & 1;
 			next += 2;
 		}
 		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kRogs)
@@ -9368,6 +9369,7 @@ static BOOL integerFormat(MTLPixelFormat f)
 - (BOOL)alphaInZ { return _alphaInZ; }
 - (BOOL)onlyDiscards { return _onlyDiscards; }
 - (BOOL)testsEarly { return _testsEarly; }
+- (BOOL)storesMemory { return _storesMemory; }
 - (const patches::Kind *)tessellation { return &_tessellation; }
 - (const uint32_t *)vs { return _words[0]; }
 - (const uint32_t *)ps { return _words[1]; }
@@ -20477,9 +20479,10 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// Raster order groups: PRIMITIVE_ORDERED_PIXEL_SHADER, waves that cover the same pixel in primitive order (the shader's s_wait_event), and
 	// OVERRIDE_INTRINSIC_RATE_ENABLE with rate 0: overlap by the pixel whatever the samples (RADV's pixel interlock, gfx11+);
 	// EXEC_ON_NOOP: run also when no colour is written (a write mask of none)
-	// Without a colour a shader that writes memory runs for every pixel (LATE_Z, EXEC_ON_HIER_FAIL and _NOOP); one that only discards is
-	// tested early too. DEPTH_BEFORE_SHADER: early_fragment_tests
-	const uint32_t dbShader = (noColour && !p.keepsPixels && !p.onlyDiscards ? p.testsEarly ? 0x610u : 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) |
+	// A shader that writes memory runs for every pixel, also for those that fail the tests, with a colour or without (LATE_Z, EXEC_ON_HIER_FAIL,
+	// for those HiZ rejects, and _NOOP); one that only discards is tested early. DEPTH_BEFORE_SHADER: early_fragment_tests
+	const BOOL forAll = p.storesMemory || (noColour && !p.keepsPixels && !p.onlyDiscards);
+	const uint32_t dbShader = (forAll ? p.testsEarly ? 0x610u : 0x600u : 0x10u) | (p.keepsPixels ? 0 : 0x40u) |
 	                          (p.testsEarly ? 1u << 12 : 0u) | (p.rasterOrdered ? 1u << 16 | 1u << 25 | 1u << 10 : 0u);
 	static const uint32_t noBlend[10] = {};
 	const uint32_t *blend = place ? noBlend : [p blendOf:d->attachment];
