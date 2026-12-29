@@ -1181,6 +1181,42 @@ static uint64_t vmRegionObjectId(const void *ptr, uint64_t bytes)
 	return 0;
 }
 
+// Large files mapped for reading only (llama.cpp's model files) are read from a copy in the card's memory: the weights are read over and
+// over, and over PCIe each token waits for all of them. Only a file's mapping without write permission (memory
+// another process shares read-only, Core Animation's, is no file and stays an import). A file rewritten meanwhile (write(), another
+// mapping, one made writable later) is not seen, unless the app says so (didModifyRange:). The copy is made only when kWeightsReserve of
+// the card's buffer memory, which all processes share, stays free after it: for the desktop, and the buffers and scratch memory that come
+// later. A buffer that does not fit is imported like any memory, the others keep their copies. RDNA4_FILE_VRAM=0: all are imported.
+constexpr uint64_t kWeightsMin = 64ull << 20, kWeightsReserve = 1ull << 30;
+
+static BOOL readOnlyFileMemory(const void *ptr, uint64_t bytes)
+{
+	const mach_vm_address_t start = (mach_vm_address_t)(uintptr_t)ptr, end = start + bytes;
+	natural_t depth = 0;
+	for (mach_vm_address_t at = start; at < end;) {
+		mach_vm_address_t addr = at;
+		mach_vm_size_t size = 0;
+		vm_region_submap_info_data_64_t info = {};
+		mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+		if (mach_vm_region_recurse(mach_task_self(), &addr, &size, &depth, (vm_region_recurse_info_t)&info, &count) || addr > at)
+			return NO;
+		if (info.is_submap) {
+			depth++;
+			continue;
+		}
+		if (!info.external_pager || (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) != VM_PROT_READ)
+			return NO;
+		at = addr + size;
+	}
+	return YES;
+}
+
+static BOOL fileVramOn(void)
+{
+	static const BOOL on = (!getenv("RDNA4_FILE_VRAM") || atoi(getenv("RDNA4_FILE_VRAM"))) && !isWindowServer();
+	return on;
+}
+
 static std::atomic<uint32_t> gAsyncImportFreePending{0};
 
 static void asyncImportFreeInit(dispatch_queue_t *q, dispatch_group_t *grp, dispatch_semaphore_t *workers,
@@ -1567,6 +1603,30 @@ static bool vramPoolPurge(rdna4_t *gpu)
 	return !evicted.empty();
 }
 
+// A mapped file's bytes in new card memory; NO, with nothing kept, where they do not fit beside kWeightsReserve or cannot be read.
+static BOOL fileIntoVram(rdna4_t *gpu, const void *file, uint64_t bytes, rdna4_buffer_t *buf)
+{
+	const auto room = [&](uint64_t need) {
+		rdna4_info_t info = {};
+		return !rdna4_info(gpu, &info) && info.heapFree >= need;
+	};
+	if (!room(bytes + kWeightsReserve) && !(vramPoolPurge(gpu) && room(bytes + kWeightsReserve)))
+		return NO;
+	if (rdna4_alloc(gpu, bytes, buf))
+		return NO;
+	// Looked at again: another process may have taken as much at the same time.
+	kern_return_t kr = room(kWeightsReserve) ? KERN_SUCCESS : kIOReturnNoMemory;
+	// In small parts: the kext holds its lock while it reads one, from the disk if need be, and WindowServer's work waits for that lock.
+	constexpr uint64_t kPart = 1ull << 20;
+	for (uint64_t at = 0; at < bytes && !kr; at += kPart)
+		kr = rdna4_write(gpu, buf, at, static_cast<const uint8_t *>(file) + at, MIN(kPart, bytes - at));
+	if (!kr)
+		return YES;
+	rdna4_free(gpu, buf);
+	*buf = {};
+	return NO;
+}
+
 // ---- a host buffer's copy on the card
 //
 // A Shared buffer is host memory, and the card reads that at PCIe's 25 GB/s: MLX's products ran at a fifth of their speed. One that nothing
@@ -1728,6 +1788,18 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 			rdna4_free(device.gpu, &_buf);
 			_buf = {};
 		}
+	}
+	if (bytes >= kWeightsMin && sm == MTLStorageModeShared && ((uintptr_t)pointer & 4095) == 0 && fileVramOn() && device.gfx &&
+	    readOnlyFileMemory(pointer, bytes) && fileIntoVram(device.gpu, pointer, bytes, &_buf)) {
+		[device invalidateComputeL2];
+		_vram = _readOnly = YES;
+		_cpu = pointer;
+		_device = device;
+		_length = length;
+		_options = options;
+		_deallocator = deallocator;
+		RTRACE(16, @"a file's %llu MiB, mapped for reading, copied into the card's memory", bytes >> 20);
+		return self;
 	}
 	[device invalidateComputeL2];
 	if (gClPrograms.load() && sm == MTLStorageModeShared && ((uintptr_t)pointer & 4095) == 0 && lazyImportOn()) {
@@ -2255,7 +2327,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 			[self writeVramAt:clamped.location from:(const uint8_t *)_cpu + clamped.location length:clamped.length];
 	}
 }
-- (void)markGpuDirty { _gpuDirty.store(true, std::memory_order_release); }
+- (void)markGpuDirty { if (!_readOnly) _gpuDirty.store(true, std::memory_order_release); }   // (nothing to write back into memory only to be read)
 
 // Every copy given up (dropKept: VRAM ran out)
 static NSUInteger cardCopiesDrop(void)
