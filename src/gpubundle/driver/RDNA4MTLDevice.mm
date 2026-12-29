@@ -240,6 +240,7 @@ static void statReport(void)
 #include "RDNA4Patches.h"
 #include "RDNA4RayTree.h"
 #include "RDNA4MeshGrid.h"
+#include "RDNA4Async.h"
 #include "pm4.hpp"
 #include "gfx12tri.h"
 #include "gfx12tricol.h"
@@ -355,6 +356,52 @@ static inline void *cpuOf(__unsafe_unretained id<MTLBuffer> buffer)
 	return ((void *(*)(__unsafe_unretained id, SEL))objc_msgSend)(buffer, @selector(contents));
 }
 
+// RDNA4_ASYNC=1: command buffers of compute work alone run on a compute queue of the card, beside the draws on the gfx ring, when their
+// queue has nothing on the ring. What one waits for (events, memory two of them reach, its queue's order) it waits for on its queue's gate, so
+// no other queue is held up. Not in WindowServer, not in an OpenGL or OpenCL app. Off unless asked for.
+// While the process draws, one with a large kernel goes the way without RDNA4_ASYNC and any other is held to a share of the card (async4::placeOf).
+// RDNA4_ASYNC_CUS (75): percent of the compute units it may use then, 0: the way without as well; RDNA4_ASYNC_WAVES (100): percent of the wave
+// slots. A command queue that draws keeps its own there in any case: it would only wait for itself.
+static int asyncMode(void);
+static uint32_t asyncEnv(const char *name, uint32_t usual)
+{
+	const char *const v = getenv(name);
+	return v ? (uint32_t)MIN(MAX(atoi(v), 0), 100) : usual;
+}
+static std::mutex gAsyncLimitsLock;
+static async4::Limits gAsyncLimits { asyncEnv("RDNA4_ASYNC_WAVES", 100), asyncEnv("RDNA4_ASYNC_CUS", 75) };
+struct RDNA4AsyncLane {
+	enum : uint64_t { kDrawingUs = 100000 };   // the process draws: a render pass committed this long ago at most
+	enum : uint32_t { kJobs = 2 };             // unfinished ones while it does: the next takes its share when it goes to the card, not long before
+	std::atomic<uint64_t> drewUs {0}, limited {0};   // the last command buffer with a render pass; jobs held to a share
+	std::atomic<uint32_t> unfinished {0};
+	bool drawing() const
+	{
+		const uint64_t drew = drewUs;   // (0: none)
+		return drew && nowUs() < drew + kDrawingUs;
+	}
+	async4::Place place(bool large) const
+	{
+		std::lock_guard<std::mutex> hold(gAsyncLimitsLock);
+		return async4::placeOf(drawing(), large, gAsyncLimits);
+	}
+	enum : uint32_t { kPlaces = 7, kSlab = 256u << 10, kWordBytes = 32 };   // (the kext takes 8 unfinished jobs a client)
+	async4::Timeline timeline;
+	rdna4_buffer_t slabs {}, words {}, scratch {};
+	uint8_t *slabCpu = NULL, *wordCpu = NULL;   // a slab's 32 bytes in words: the job's value, then the job's start and end on the card's clock
+	dispatch_semaphore_t places;
+	dispatch_queue_t finishing;
+	std::mutex lock;                // freeSlabs, sequence, scratch's making, uploadsAsked
+	uint32_t freeSlabs = (1u << kPlaces) - 1, sequence = 0;
+	// What the CPU wrote into buffers in the card's memory goes onto the ring at the commit after it, whatever that one's lane: a compute job
+	// waits for those asked for by its commit
+	uint64_t uploadsAsked = 0, uploadFence = 0;   // (uploadFence: work queue)
+	std::atomic<uint64_t> uploadsPassed {0};
+	int64_t clockUs = INT64_MAX;    // (finishing) our clock less the card's: the least seen, 100 ppm more since clockAt (they drift apart)
+	uint64_t clockAt = 0;
+	std::atomic<uint64_t> jobs {0}, dispatches {0}, waitsOnCpu {0}, uploads {0}, errors {0};
+};
+
 @interface RDNA4MTLDevice : _MTLDevice <MTLDevice>   // MTLAddDevice asserts conformsToProtocol:@protocol(MTLDevice)
 - (instancetype)initWithAcceleratorPort:(io_service_t)service;         // nil unless RDNA4_NATIVE_MTL is set
 - (instancetype)initNativeWithAcceleratorPort:(io_service_t)service;   // whatever the environment (the router's choice)
@@ -385,6 +432,9 @@ static inline void *cpuOf(__unsafe_unretained id<MTLBuffer> buffer)
 - (void)invalidateComputeL2;
 - (void)noteComputeL2Invalidated;
 - (uint64_t)l2InvGen;
+- (RDNA4AsyncLane *)async;   // NULL: every command buffer on the gfx ring, as without RDNA4_ASYNC
+- (NSError *)flushedTo:(uint64_t *)fence;   // (work queue) all so far on the ring, and the fence behind it
+- (uint64_t)computeScratch:(uint32_t)privateBytes wave32:(BOOL)wave32 tmpring:(uint32_t *)tmpring in:(rdna4_buffer_t *)scratch;
 @end
 
 // Committed command buffers until their handlers have run and their buffers are released: a buffer allocation the kext refuses for want of
@@ -1061,7 +1111,7 @@ static BOOL resourceIdle(RDNA4MTLDevice *device, id<MTLCommandBuffer> last, BOOL
 {
 	static const BOOL on = !getenv("RDNA4_RESIDLE") || atoi(getenv("RDNA4_RESIDLE"));
 
-	if (!on || onSurface) {
+	if (!on || onSurface || [device async]) {   // (async: the last user done says nothing of the others)
 		deviceIdle(device);
 
 		return YES;
@@ -1121,6 +1171,12 @@ static BOOL isWindowServer(void)
 {
 	static const BOOL ws = !strcmp(getprogname(), "WindowServer");
 	return ws;
+}
+
+static int asyncMode(void)
+{
+	static const int mode = getenv("RDNA4_ASYNC") && !isWindowServer() ? atoi(getenv("RDNA4_ASYNC")) : 0;
+	return mode;
 }
 
 static BOOL vramManagedOn(void)
@@ -8240,6 +8296,8 @@ static NSError *copyRowsOnCard(RDNA4MTLDevice *device, uint64_t from, uint64_t f
 // earlier use done. ponytail: waits for all of the device's work, not this resource's.
 static void deviceIdle(RDNA4MTLDevice *device)
 {
+	if (RDNA4AsyncLane *lane = [device async])
+		lane->timeline.idle(false);
 	if (dispatch_queue_t work = [device work]) {
 		dispatch_sync(work, ^{});
 		if (dispatch_queue_t finishing = [device finishing])   // (a GL app's command buffers end there: finishAfterDraws)
@@ -9745,6 +9803,7 @@ API_AVAILABLE(macos(15.0)) @interface RDNA4MTLResidencySet : NSObject <MTLReside
 @interface RDNA4MTLCommandQueue : NSObject <MTLCommandQueue>
 @property (readonly) dispatch_queue_t handlers;   // where its command buffers' handlers run: the app's (setCompletionQueue:) or its own
 @property (readonly) dispatch_queue_t gate;       // its command buffers on their way to the work queue, in order (events waited for there)
+@property (nonatomic) uint32_t sinceDraw;         // (gate, RDNA4_ASYNC) its command buffers since the last with a render pass, UINT32_MAX: none had one
 - (void)reserve:(id)commandBuffer;     // enqueue: its place in the queue's order
 - (void)releaseSlot;                   // a command buffer that had one of the queue's limited places completed, or went uncommitted
 - (void)committed:(id)commandBuffer;   // commit: it and the committed ones after it go to the work queue, in enqueue order
@@ -9789,6 +9848,13 @@ struct DispatchStep {
 - (BOOL)refreshLate:(NSArray<RDNA4MTLTexture *> *)late;   // those, when the step runs (work queue), once a command buffer each; YES if any copied
 - (void)uses:(id<MTLResource>)resource;   // (encoding) a texture or buffer of this device it reads or writes (resourceIdle)
 - (NSMutableArray<RDNA4MTLTexture *> *)residentSurfaces;   // (encoding) the IOSurface textures of its and its queue's residency sets, nil: none
+- (void)reaches:(id)resource write:(BOOL)write;   // (encoding, RDNA4_ASYNC) memory of it another command buffer may not write meanwhile
+@property (nonatomic) BOOL kernelReaches;   // (encoding) writesTo: is for a kernel's texture, whose use reaches:write: was told
+// (encoding, RDNA4_ASYNC) The dispatch recorded last can run on a compute queue; what follows waits for the dispatches so far
+- (void)beside:(const std::shared_ptr<DispatchStep> &)step pipeline:(RDNA4MTLComputePipeline *)pipeline concurrent:(BOOL)concurrent large:(BOOL)large
+      textures:(NSArray<RDNA4MTLTexture *> *)textures;
+- (void)besideBarrier;
+- (void)renders;   // (encoding) it has a render pass: compute work beside it leaves it a share of the card (RDNA4_ASYNC)
 - (void)mayWrite:(id)resource;   // (encoding) the card may write this buffer or texture; nil: any buffer (cardCopy:)
 - (void)writesTo:(id<MTLTexture>)texture;   // (encoding) it may write `texture`: commitAndWaitUntilSubmitted waits if an IOSurface's
 - (void)drewInto:(RDNA4MTLTexture *)target;   // (work queue) a shadowed IOSurface's copy drawn: written back to it at the end
@@ -10521,6 +10587,7 @@ static std::shared_ptr<NSRange> indirectRange(RDNA4MTLCommandBuffer *cb, id<MTLI
 	_concurrentActive = NO;
 	__unsafe_unretained RDNA4MTLDevice *device = (RDNA4MTLDevice *)self.device;
 	[_commandBuffer recordDraw:^NSError * { return [device flushConcurrentCompute]; }];
+	[_commandBuffer besideBarrier];
 }
 - (void)memoryBarrierWithResources:(const id<MTLResource> __unsafe_unretained[])resources count:(NSUInteger)count
 {
@@ -10958,11 +11025,14 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			_tableDirty = NO;
 		}
 		NSMutableArray<RDNA4MTLTexture *> *shadowed = _cachedShadowed, *kernelTextures = _cachedKernelTextures;
+		_commandBuffer.kernelReaches = YES;
 		for (RDNA4MTLTexture *t in kernelTextures) {   // (any it can reach: which it writes is not known here)
+			[_commandBuffer reaches:t write:!t.usage || (t.usage & MTLTextureUsageShaderWrite)];
 			[_commandBuffer writesTo:t];
 			if (!t.vramTarget && !t.memory.vram)
 				vramOnly = NO;
 		}
+		_commandBuffer.kernelReaches = NO;
 		// fixIndexBuffer has no textures: the zeroed spare, not a new buffer for each job (a tenth of OpenMW's render thread, 2026-11-24)
 		if (pipeline.indicesOnly)
 			memcpy(p + 8 * n + 24, &spare, 8);
@@ -10998,6 +11068,10 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			}
 			step->reread = threads >= kRereadThreads && total >= 4 * kRereadMin;
 		}
+		BOOL beside = asyncMode() && plain && !indirect && !region && !pipeline.indicesOnly && !step->reread && pipeline.ringLoaded;
+		for (RDNA4MTLTexture *t in beside ? kernelTextures : nil)
+			beside &= !t.onSurface;
+		beside = beside && [device canDispatchOnRing:&ringProg privateBytes:privBytes];
 		const BOOL big = bigQueue && !indirect && ringProg.ldsBytes + step->dynamicLdsBytes >= 2048 && threads >= 1u << 21;
 		if (plain && !big && [device canDispatchOnRing:&ringProg privateBytes:privBytes]) {
 			const BOOL concurrent = _dispatchType == MTLDispatchTypeConcurrent;
@@ -11092,6 +11166,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 				statAdd(kStatDispatchUs, nowUs() - t0);
 				return why;
 			}];
+			if (beside)
+				[_commandBuffer beside:step pipeline:pipeline concurrent:concurrent large:NO textures:kernelTextures];
 			return;
 		}
 		[_commandBuffer record:^NSError * {
@@ -11128,7 +11204,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			const rdna4_program_t *program = &prog;
 			const uint32_t *counts = g;
 			NSError *copied = runRereading(device, pipeline, cb, *step, YES, ^NSError * {
-				kr = device.gpu ? rdna4_dispatch_lds(device.gpu, program, counts, s, step->args, step->argsLength, step->dynamicLdsBytes, 1000, NULL) : kIOReturnNotOpen;
+				kr = device.gpu ? rdna4_dispatch_lds(device.gpu, program, counts, s, step->args, step->argsLength, step->dynamicLdsBytes,
+				                                     [device async] ? RDNA4_MAX_TIMEOUT_MS : 1000, NULL) : kIOReturnNotOpen;
 				return nil;   // (reported below)
 			});
 			if (copied)
@@ -11171,6 +11248,8 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			}
 			return kr ? rdna4Error(@"a dispatch", kr) : nil;
 		}];
+		if (beside)
+			[_commandBuffer beside:step pipeline:pipeline concurrent:NO large:big textures:kernelTextures];
 	}
 }
 
@@ -13896,6 +13975,7 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 	[self flushPendingSyncs];
 	[_commandBuffer uses:from];
 	[_commandBuffer uses:to];
+	[_commandBuffer reaches:to write:YES];
 	// In a GL app on the card, behind the draws before it: on the CPU each one waited for the card to finish them all first (glBufferSubData's
 	// copy from GL's staging memory, a thousand a second in OpenMW, 2026-11-24). RDNA4_RINGCOPY=0 or 1 decides for a process.
 	static const char *const env = getenv("RDNA4_RINGCOPY");
@@ -15045,7 +15125,20 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	NSError *_runningError;            // (running:) the first
 	NSMutableArray<RDNA4MTLEncoderInfo *> *_encoders;   // in the order made; nil: not asked for (errorOptions)
 	id<MTLBuffer> _log;                // (logAddress)
+	// RDNA4_ASYNC (runBeside:): the dispatches as a compute job, one for each of _ops or it cannot be one; what it reaches (_holdsLock)
+	struct Beside { std::shared_ptr<DispatchStep> step; __unsafe_unretained RDNA4MTLComputePipeline *pipeline; NSArray<RDNA4MTLTexture *> *textures; bool barrier; };
+	std::vector<Beside> _beside;
+	NSUInteger _besideOps, _besideBytes;
+	std::unordered_map<const void *, bool> _reached;   // (true: as written)
+	async4::Access _access;
+	BOOL _renders;                     // it has a render pass
+	BOOL _besideLarge;                 // one of _beside is a large kernel (bigQueue)
+	BOOL _reachesAny;                  // it may write any buffer it uses
+	uint64_t _uploads;                 // (the lane's uploadsAsked) at its commit
+	NSError *_uploadError;             // (work queue) its own failed
+	uint64_t _laneId;                  // its place in the lane's timeline
 }
+@synthesize kernelReaches = _kernelReaches;
 
 // (WindowServer's, every frame: answered without the forwarding) nothing protected
 - (NSUInteger)protectionOptions { return 0; }
@@ -15074,8 +15167,57 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 // What a draw recorded into it uses, kept until it has run (letGo): once each, by pointer. Each draw kept the
 // buffers and textures it bound in arrays of its own, 92000 draws a second in OpenMW: half its render thread's time in our encoder,
 // most of that those arrays (2026-12-02).
+- (void)reaches:(id)resource write:(BOOL)write
+{
+	if (!asyncMode() || !resource || _isRunning)
+		return;
+	const void *const key = (__bridge const void *)resource;
+	os_unfair_lock_lock(&_holdsLock);
+	const auto known = _reached.find(key);
+	const bool told = known != _reached.end() && (known->second || !write);
+	if (!told)
+		_reached[key] = write;
+	os_unfair_lock_unlock(&_holdsLock);
+	if (told)
+		return;
+	uint64_t lo = 0, bytes = 0;
+	if ([resource isKindOfClass:[RDNA4MTLTexture class]]) {   // (its root's: views and levels lie in it)
+		RDNA4MTLTexture *t = ((RDNA4MTLTexture *)resource).root ?: resource;
+		lo = t.gpuBase, bytes = t.allocatedSize;
+	} else {
+		RDNA4MTLBuffer *b = [resource isKindOfClass:[RDNA4MTLBuffer class]] ? resource : [resource respondsToSelector:@selector(memory)] ? [resource valueForKey:@"memory"] : nil;
+		if (![b isKindOfClass:[RDNA4MTLBuffer class]] || b.stageChunk || (b.resourceOptions & MTLResourceHazardTrackingModeUntracked))
+			return;   // (untracked: the app says with fences and events what waits)
+		lo = b.gpuAddress, bytes = b.length;
+	}
+	os_unfair_lock_lock(&_holdsLock);
+	_access.add(lo, lo + bytes, write);
+	os_unfair_lock_unlock(&_holdsLock);
+}
+- (void)beside:(const std::shared_ptr<DispatchStep> &)step pipeline:(RDNA4MTLComputePipeline *)pipeline concurrent:(BOOL)concurrent large:(BOOL)large
+      textures:(NSArray<RDNA4MTLTexture *> *)textures
+{
+	if (_isRunning || _onlyIf || _leavesOutFailures)
+		return;
+	_beside.push_back({ step, pipeline, textures, !concurrent });
+	_besideLarge |= large;
+	_besideOps++;
+	_besideBytes += 4 * async4::kDispatchMost + ((MAX((NSUInteger)step->argsLength, (NSUInteger)pipeline.ringProgram.kernargBytes) + 63) & ~(NSUInteger)63);
+}
+- (void)besideBarrier
+{
+	if (_beside.empty() || _isRunning || _onlyIf || _leavesOutFailures)
+		return;
+	_beside.back().barrier = true;
+	_besideOps++;
+}
+
 - (void)mayWrite:(id)resource
 {
+	if (resource)
+		[self reaches:resource write:YES];
+	else
+		_reachesAny = YES;
 	markVramBufferGpuDirty(resource);
 	if (!cardCopiesOn() || _isRunning)   // (running: said when it was encoded, executeLate:)
 		return;
@@ -15151,6 +15293,8 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	_stagedChunks = nil;
 	_residencySets = nil;
 	_refreshed = nil, _refreshedLate = nil;
+	_beside.clear();
+	_reached.clear();
 	_stagedVramCopies.clear();
 	_stagedVramError = nil;
 }
@@ -15495,7 +15639,7 @@ static RDNA4Op runsOnlyIf(BOOL (^when)(void), RDNA4Op op)
 - (void)runPart:(NSUInteger)from to:(NSUInteger)to signals:(NSArray<NSArray *> *)signals
 {
 	RDNA4MTLDevice *device = (RDNA4MTLDevice *)self.device;
-	NSError *why = _splitError;
+	NSError *why = _splitError ?: _uploadError;
 	if (!why && from == 0) {
 		[self writesStart];
 		why = [self flushStagedVramCopies:device];
@@ -15532,6 +15676,7 @@ static RDNA4Op runsOnlyIf(BOOL (^when)(void), RDNA4Op op)
 {
 	if (!resource)
 		return;
+	[self reaches:resource write:NO];
 	// marked by this command buffer already, while it held it (so not another at a freed one's address): a weak store and its locks a draw
 	const uintptr_t recent = ((uintptr_t)(__bridge const void *)resource >> 4) & 63;
 	const BOOL held = _holdRecent[recent] == resource;
@@ -15549,6 +15694,8 @@ static RDNA4Op runsOnlyIf(BOOL (^when)(void), RDNA4Op op)
 
 - (void)writesTo:(id<MTLTexture>)texture
 {
+	if (!_kernelReaches)
+		[self reaches:texture write:YES];
 	[self uses:texture];
 
 	markVramBufferGpuDirty(texture);
@@ -15842,9 +15989,11 @@ enum { kLogRingHead = 20 };
 	return [self computeCommandEncoder];
 }
 
+- (void)renders { _renders = YES; }
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)pass
 {
 	[self renderSamples:pass];   // (before the pass's clears)
+	[self renders];
 	const NSUInteger first = _ops.count;
 	return [self made:[[RDNA4MTLRenderEncoder alloc] initWithCommandBuffer:self pass:pass] at:first];
 }
@@ -15942,11 +16091,273 @@ enum { kLogRingHead = 20 };
 		antiLagPace(self);
 }
 
+- (void)becomeScheduled
+{
+	surfacesWritten(_writtenSurfaces);
+	_scheduledUs = nowUs();
+	_status = MTLCommandBufferStatusScheduled;
+	if (--gUnscheduled <= 0) {
+		std::lock_guard<std::mutex> hold(gScheduledLock);
+
+		gAllScheduled.notify_all();
+	}
+	dispatch_group_leave(_scheduledGroup);
+	NSArray<MTLCommandBufferHandler> *scheduled = [_scheduled copy];
+	// given up once run, as the completed ones: a handler holding its command buffer (iTerm2's) kept it, its set*Bytes buffers and
+	// its ops alive for good, 52 small buffers a frame, until the client's buffer quota ran out and iTerm2 crashed (2026-11-21)
+	[_scheduled removeAllObjects];
+	if (scheduled.count)
+		dispatch_async(_queue.handlers, ^{
+			for (MTLCommandBufferHandler h in scheduled)
+				h(self);
+		});
+}
+// Its work done and its error known: its signals, its drawables, its handlers
+- (void)becomeDone
+{
+	letGoLater(_ops);
+	_ops = nil;
+	for (id<MTLDrawable> d in _drawables)
+		[d present];
+	[_drawables removeAllObjects];
+	[self leavesInPlace];
+	for (NSArray *s in _signals)
+		eventSignal(s[0], [s[1] unsignedLongLongValue]);
+	[_signals removeAllObjects];
+	_status = _error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
+
+	if (--gUndone <= 0) {
+		std::lock_guard<std::mutex> hold(gScheduledLock);
+
+		gAllScheduled.notify_all();
+	}
+
+	statAdd(kStatBuffers, 1);
+	statReport();
+	// the handlers on the queue's handler queue, in order (one that waits for the app's main thread must not stop the GPU work behind
+	// it), then waitUntilCompleted returns, as Metal's does
+	NSArray<MTLCommandBufferHandler> *completed = [_completed copy];
+	[_completed removeAllObjects];
+	[self dropSlot];   // (before the handlers: one of them may take a new command buffer)
+	const uint64_t inFlightId = _inFlightId;
+	if (completed.count) {
+		dispatch_async(_queue.handlers, ^{
+			for (MTLCommandBufferHandler h in completed)
+				h(self);
+			[self letGo];
+			dispatch_group_leave(_done);
+			noteDoneCb(inFlightId);
+		});
+	} else {
+		[self letGo];
+		dispatch_group_leave(_done);
+		noteDoneCb(inFlightId);
+	}
+}
+
+- (std::vector<std::pair<const void *, uint64_t>>)signalsToCome
+{
+	std::vector<std::pair<const void *, uint64_t>> all;
+	for (NSArray *s in _signals)
+		all.push_back({ (__bridge const void *)s[0], [s[1] unsignedLongLongValue] });
+	return all;
+}
+// (its queue's gate) An event's value given, or a command buffer that will give it submitted: that one is waited for then
+static void eventOrSignaller(RDNA4AsyncLane *lane, async4::Lane on, id event, uint64_t value, std::vector<async4::Wait> &waits)
+{
+	enum : uint64_t { kTimeoutUs = 60000000, kSoonUs = 5000 };   // (eventWait's)
+	const BOOL shared = [event respondsToSelector:@selector(signaledValue)];
+	const uint64_t from = nowUs();
+	for (;;) {
+		if ((shared ? [(id<MTLSharedEvent>)event signaledValue] : [objc_getAssociatedObject(event, kEventValue) unsignedLongLongValue]) >= value)
+			return;
+		async4::Wait wait;
+		if (lane->timeline.signaller((__bridge const void *)event, value, on, &wait)) {
+			waits.push_back(wait);
+			return;
+		}
+		const uint64_t waited = nowUs() - from;
+		if (waited > kTimeoutUs) {
+			RTRACE(20, @"event %p: value %llu not reached within 60 s: the work after the wait goes on", event, value);
+			return;
+		}
+		lane->timeline.doze(waited < kSoonUs ? 100 : 1000);
+	}
+}
+// (its queue's gate, RDNA4_ASYNC) Its turn: what it waits for waited for. YES: it is on the compute queue and nothing is
+// left to do here; NO: it goes to the work queue.
+- (BOOL)takeTurn:(RDNA4AsyncLane *)lane waits:(NSArray<NSArray *> *)events
+{
+	enum : uint32_t { kForgotten = 32 };
+	if (_renders)
+		lane->drewUs = nowUs(), _queue.sinceDraw = 0;
+	else if (_queue.sinceDraw < kForgotten)
+		_queue.sinceDraw++;
+	const BOOL beside = !_beside.empty() && _queue.sinceDraw >= kForgotten && !lane->place(_besideLarge).ring && _besideOps == _ops.count &&
+	                    !_splits.count && !_drawables.count && !_writesSurface && !_refusedCounts && !_log && !_encoders && _samples.empty() && !_splitError && _besideBytes + 4 * (async4::kJobStartDwords + async4::kShareEndDwords + async4::kJobEndDwords) + 64 <= RDNA4AsyncLane::kSlab &&
+	                    !lane->timeline.open((__bridge const void *)_queue, async4::Lane::Gfx);
+	std::vector<async4::Wait> waits;
+	for (NSArray *e in events)
+		eventOrSignaller(lane, beside ? async4::Lane::Compute : async4::Lane::Gfx, e[0], [e[1] unsignedLongLongValue], waits);
+	if (_reachesAny) {
+		_access.writes.insert(_access.writes.end(), _access.reads.begin(), _access.reads.end());
+		_access.reads.clear();
+	}
+	if (beside && [self runBeside:lane waits:waits])
+		return YES;
+	for (async4::Wait &w : waits)
+		w.done |= beside;   // (they were a compute job's)
+	_laneId = lane->timeline.reserve((__bridge const void *)_queue, async4::Lane::Gfx, _access, waits);
+	if (lane->timeline.wait(waits))
+		lane->waitsOnCpu++;
+	return NO;
+}
+// Its dispatches as one job on the compute queue. NO: not possible, and nothing of it done.
+- (BOOL)runBeside:(RDNA4AsyncLane *)lane waits:(std::vector<async4::Wait> &)waits
+{
+	RDNA4MTLDevice *const device = (RDNA4MTLDevice *)self.device;
+	std::vector<async4::Dispatch> dispatches;
+	for (const Beside &b : _beside) {
+		const rdna4_program_t p = b.pipeline.ringProgram;
+		const DispatchStep &s = *b.step;
+		const BOOL wave32 = (p.properties & 1u << 10) != 0;
+		async4::Dispatch d = {};
+		memcpy(d.groups, s.groups, sizeof d.groups);
+		memcpy(d.size, s.size, sizeof d.size);
+		if (!foldGroups(d.groups))
+			return NO;
+		if (p.rsrc2 & 1) {
+			std::lock_guard<std::mutex> hold(lane->lock);
+			if (!(d.scratch = [device computeScratch:b.pipeline.privateBytes wave32:wave32 tmpring:&d.tmpring in:&lane->scratch]))
+				return NO;
+		}
+		const uint32_t lds = ((uint32_t)p.ldsBytes + s.dynamicLdsBytes + 1023) / 1024 * 1024 / 512;   // (as dispatchOnRing:)
+		d.code = p.gpu;
+		d.rsrc1 = (uint32_t)p.rsrc1, d.rsrc2 = ((uint32_t)p.rsrc2 & ~(0x1ffu << 15)) | lds << 15, d.rsrc3 = (uint32_t)p.rsrc3;
+		d.wave32 = wave32, d.userData = (p.rsrc2 >> 1 & 0x1f) != 0, d.barrier = b.barrier;
+		dispatches.push_back(d);
+	}
+	dispatch_semaphore_wait(lane->places, DISPATCH_TIME_FOREVER);
+	uint32_t slab, value;
+	{
+		std::lock_guard<std::mutex> hold(lane->lock);
+		slab = (uint32_t)__builtin_ctz(lane->freeSlabs);
+		lane->freeSlabs &= lane->freeSlabs - 1;
+		value = ++lane->sequence ?: ++lane->sequence;
+	}
+	uint8_t *const cpu = lane->slabCpu + (uint64_t)slab * RDNA4AsyncLane::kSlab;
+	const uint64_t gpuAt = lane->slabs.gpu + (uint64_t)slab * RDNA4AsyncLane::kSlab;
+	const uint32_t wordAt = slab * RDNA4AsyncLane::kWordBytes;
+	volatile uint32_t *const word = (volatile uint32_t *)(lane->wordCpu + wordAt);
+	volatile uint64_t *const stamps = (volatile uint64_t *)(lane->wordCpu + wordAt + 8);
+	const uint64_t wordGpu = lane->words.gpu + wordAt;
+	stamps[0] = stamps[1] = 0;
+	_laneId = lane->timeline.reserve((__bridge const void *)_queue, async4::Lane::Compute, _access, waits);
+	if (lane->timeline.wait(waits))
+		lane->waitsOnCpu++;
+	// (behind the waits: whether there are frames now. Those under way end by themselves, as they had their waits behind them)
+	while (lane->unfinished.load() >= RDNA4AsyncLane::kJobs && lane->drawing())
+		lane->timeline.doze(1000);
+	async4::Place place = lane->place(_besideLarge);
+	if (place.ring)   // (draws since its turn began: too late to go there)
+		place.share = async4::shareOf(100, 50);
+	const async4::Share share = place.share;
+	lane->limited += !share.none();
+	uint32_t *const ib = (uint32_t *)cpu, n = async4::putStamp(ib, wordGpu + 8);
+	uint64_t argsAt = RDNA4AsyncLane::kSlab;   // (the kernargs from the slab's end down, the packets from its start up)
+	for (size_t i = 0; i < dispatches.size(); i++) {
+		const DispatchStep &s = *_beside[i].step;
+		const uint64_t bytes = MAX((uint64_t)s.argsLength, _beside[i].pipeline.ringProgram.kernargBytes);
+		argsAt = (argsAt - bytes) & ~63ull;
+		memset(cpu + argsAt, 0, bytes);
+		memcpy(cpu + argsAt, s.args, s.argsLength);
+		dispatches[i].kernarg = gpuAt + argsAt, dispatches[i].share = share;
+		n += async4::putDispatch(ib + n, dispatches[i]);
+	}
+	if (!share.none())
+		n += async4::putShareEnd(ib + n);
+	n += async4::putEnd(ib + n, wordGpu + 16, wordGpu, value);
+	__sync_synchronize();
+
+	_schedulingUs = nowUs();
+	__block NSError *why = nil;
+	if (lane->uploadsPassed.load() < _uploads) {
+		__block uint64_t fence = 0;
+		dispatch_sync(device.work, ^{ why = self->_uploadError, fence = lane->uploadFence; });
+		const kern_return_t kr = !why && fence ? rdna4_wait_gfx_fence(device.gpu, fence, 2000, NULL) : KERN_SUCCESS;
+		if (kr)
+			why = rdna4Error(@"waiting for a compute job's uploads", kr);
+		else if (!why)
+			for (uint64_t seen = lane->uploadsPassed.load(); seen < _uploads && !lane->uploadsPassed.compare_exchange_weak(seen, _uploads);)
+				;
+		lane->uploads++;
+	}
+	[self writesStart];
+	for (const Beside &b : _beside)
+		for (RDNA4MTLTexture *t in b.textures)
+			[t wroteAll];
+	[device invalidateComputeL2];   // (the ring may not count on an L2 without lines of the Mac's memory)
+	const uint64_t started = nowUs();
+	uint64_t fence = 0;
+	kern_return_t kr = KERN_SUCCESS;
+	while (!why && (kr = rdna4_submit_ib(device.gpu, &lane->slabs, (uint64_t)slab * RDNA4AsyncLane::kSlab, n, &fence)) == kIOReturnBusy &&
+	       nowUs() - started < 5000000)
+		usleep(100);
+	if (kr)
+		why = rdna4Error(@"a job onto the compute queue", kr);
+	lane->unfinished++;
+	lane->jobs++, lane->dispatches += dispatches.size();
+	statAdd(kStatDispatches, dispatches.size());
+	[self becomeScheduled];
+	lane->timeline.submitted(_laneId, [self signalsToCome]);
+	dispatch_async(lane->finishing, ^{
+		// (kext: a wait that is not over in its time resets the waves of the whole queue: as long as it goes)
+		kern_return_t waited = KERN_SUCCESS;
+		for (int i = 0; !why && *word != value && i < 10; i++)
+			if ((waited = rdna4_wait_fence(device.gpu, fence, RDNA4_MAX_TIMEOUT_MS, NULL)) != kIOReturnAborted)   // (the Mac went to sleep)
+				break;
+		if (*word != value) {
+			why = why ?: rdna4Error(@"waiting for a compute job", waited);
+			lane->errors++;
+		}
+		const uint64_t now = nowUs();
+		self->_startedUs = started, self->_doneUs = now;
+		if (!why && stamps[0] && stamps[1] > stamps[0]) {   // the card's 100 MHz clock on ours: the shortest way back seen so far
+			const int64_t end = (int64_t)(stamps[1] / 100);
+			if (lane->clockAt)
+				lane->clockUs += (int64_t)((now - lane->clockAt) / 10000);
+			lane->clockAt = now;
+			lane->clockUs = MIN(lane->clockUs, (int64_t)now - end);
+			self->_doneUs = (uint64_t)(end + lane->clockUs);
+			self->_startedUs = (uint64_t)((int64_t)(stamps[0] / 100) + lane->clockUs);
+		}
+		[device invalidateComputeL2];
+		const uint64_t usedGen = [device l2InvGen];
+		for (RDNA4MTLBuffer *b in self->_stagedChunks)
+			b.l2UsedGen = usedGen;
+		self->_stagedChunks = nil;
+		{
+			std::lock_guard<std::mutex> hold(lane->lock);
+			lane->freeSlabs |= 1u << slab;
+		}
+		lane->unfinished--;
+		dispatch_semaphore_signal(lane->places);
+		if (why)
+			[self samplesLost];
+		self->_error = why;
+		statAdd(kStatRunUs, now - started);
+		[self becomeDone];
+		lane->timeline.done(self->_laneId);
+	});
+	return YES;
+}
+
 // Its steps on the device's work queue (the queue calls it in enqueue order).
 - (void)submit
 {
 	RDNA4MTLDevice *device = (RDNA4MTLDevice *)self.device;
 	NSArray *waits = [_waits copy];   // (a command buffer is submitted once)
+	RDNA4AsyncLane *const lane = [device async];
 	// A commit that waits until the buffer is scheduled runs its steps itself, in its turn on the gate and the work queue, and does not
 	// hand them to the queue's thread and sleep: two thread switches a flush, about 80 us, 16 times a frame of Mixxx's and a tenth of
 	// its main thread (2026-11-30). RDNA4_INPLACE=0 hands them over as before.
@@ -15954,17 +16365,29 @@ enum { kLogRingHead = 20 };
 	// frame rate, and 28 % of it went here (OpenMW 89 fps, 115 with the work queue's thread doing it, 2026-12-24).
 	static const BOOL inPlaceOn = !getenv("RDNA4_INPLACE") || atoi(getenv("RDNA4_INPLACE"));
 	const BOOL inPlace = inPlaceOn && dispatch_get_specific(&kWorkQueueKey) == NULL && !_splits.count &&
+	                     (!lane || !lane->timeline.count()) &&   // (commit does not wait for other command buffers)
 	                     (_waitsScheduled || (!isWindowServer() && !_drawables.count && !waits.count && !gClPrograms.load() && !gGlPrograms.load()));
 	const BOOL held = waits.count || _splits.count;
 	if (held)
 		gHeldByEvents++;
 	if (self->_ops.count)
 		[device snapshotDirtyVramForCommandBuffer:self inPlace:inPlace];
+	if (lane) {
+		std::lock_guard<std::mutex> hold(lane->lock);
+		if (_stagedVramError || !_stagedVramCopies.empty()) {
+			lane->uploadsAsked++;
+			dispatch_async(device.work, ^{
+				uint64_t fence = 0;
+				self->_uploadError = [self flushStagedVramCopies:device] ?: [device flushedTo:&fence];
+				lane->uploadFence = fence;
+			});
+		}
+		_uploads = lane->uploadsAsked;
+	}
 	dispatch_block_t run = ^{
 		const uint64_t started = nowUs();
 		self->_startedUs = started;
 		statAdd(kStatWaitUs, started - self->_committedUs);
-		dispatch_queue_t handlers = self->_queue.handlers;
 		NSError *why = nil;
 		uint64_t slowest = 0, slowestAt = 0;   // its longest step (a command buffer of 200 ms or more is logged: the pointer stood at times)
 		// (RDNA4_DRAWTIME) the work queue's timeline of command buffers 300 to 305: where it waited (MetalQuake, 2026-11-24)
@@ -15976,7 +16399,7 @@ enum { kLogRingHead = 20 };
 			RLOG(@"RDNA4MTL timeline: cb %u (%@) starts, %lu ops, %lu draws, %.2f ms after commit", cbNumber, self.label ?: @"-",
 			     (unsigned long)self->_ops.count, (unsigned long)self->_draws.count, (started - self->_committedUs) / 1e3);
 		[self writesStart];
-		why = self->_splitError;
+		why = self->_splitError ?: self->_uploadError;
 		if (self->_ops.count && !why)
 			why = [self flushStagedVramCopies:device];
 		NSUInteger step = [self->_splits.lastObject[0] unsignedIntegerValue];
@@ -16060,26 +16483,7 @@ enum { kLogRingHead = 20 };
 		}
 		if (tl)
 			RLOG(@"RDNA4MTL timeline: cb %u submitted at +%.2f ms", cbNumber, (nowUs() - started) / 1e3);
-		void (^scheduledNow)(void) = ^{
-			surfacesWritten(self->_writtenSurfaces);
-			self->_scheduledUs = nowUs();
-			self->_status = MTLCommandBufferStatusScheduled;
-			if (--gUnscheduled <= 0) {
-				std::lock_guard<std::mutex> hold(gScheduledLock);
-
-				gAllScheduled.notify_all();
-			}
-			dispatch_group_leave(self->_scheduledGroup);
-			NSArray<MTLCommandBufferHandler> *scheduled = [self->_scheduled copy];
-			// given up once run, as the completed ones: a handler holding its command buffer (iTerm2's) kept it, its set*Bytes buffers and
-			// its ops alive for good, 52 small buffers a frame, until the client's buffer quota ran out and iTerm2 crashed (2026-11-21)
-			[self->_scheduled removeAllObjects];
-			if (scheduled.count)
-				dispatch_async(handlers, ^{
-					for (MTLCommandBufferHandler h in scheduled)
-						h(self);
-				});
-		};
+		void (^scheduledNow)(void) = ^{ [self becomeScheduled]; };
 		// A buffer that drew into shadows (surfaces the card cannot draw in place) or a held surface another process reads
 		// right away (e.g. a screenshot IOSurface when WindowServer/capture IPC waits on waitUntilScheduled, or an unshared
 		// app drawable) is scheduled only once its pixels are back in the surface's host memory, so readers never race the
@@ -16151,44 +16555,9 @@ enum { kLogRingHead = 20 };
 			RTRACE(60, @"command buffer %@: %lu steps, %lu draws, %lu drawables%@%@", self.label ?: @"-", (unsigned long)self->_ops.count,
 			       (unsigned long)self->_draws.count, (unsigned long)self->_drawables.count, self->_error ? @": " : @"",
 			       self->_error.localizedDescription ?: @"");
-			letGoLater(self->_ops);
-			self->_ops = nil;
-			for (id<MTLDrawable> d in self->_drawables)
-				[d present];
-			[self->_drawables removeAllObjects];
-			[self leavesInPlace];
-			for (NSArray *s in self->_signals)
-				eventSignal(s[0], [s[1] unsignedLongLongValue]);
-			[self->_signals removeAllObjects];
-			self->_status = self->_error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
-
-			if (--gUndone <= 0) {
-				std::lock_guard<std::mutex> hold(gScheduledLock);
-
-				gAllScheduled.notify_all();
-			}
-
-			statAdd(kStatBuffers, 1);
-			statReport();
-			// the handlers on the queue's handler queue, in order (one that waits for the app's main thread must not stop the GPU work behind
-			// it), then waitUntilCompleted returns, as Metal's does
-			NSArray<MTLCommandBufferHandler> *completed = [self->_completed copy];
-			[self->_completed removeAllObjects];
-			[self dropSlot];   // (before the handlers: one of them may take a new command buffer)
-			const uint64_t inFlightId = self->_inFlightId;
-			if (completed.count) {
-				dispatch_async(handlers, ^{
-					for (MTLCommandBufferHandler h in completed)
-						h(self);
-					[self letGo];
-					dispatch_group_leave(self->_done);
-					noteDoneCb(inFlightId);
-				});
-			} else {
-				[self letGo];
-				dispatch_group_leave(self->_done);
-				noteDoneCb(inFlightId);
-			}
+			[self becomeDone];
+			if (lane)
+				lane->timeline.done(self->_laneId);
 			// (on the work queue: an overlapped command buffer ends on the finishing queue, and the write-back writes the gfx ring)
 			// Not in an app that never made a held surface: a thread switch and a 100 ms timer a command buffer, for nothing.
 			if (heldOn() || (appHeld() && gHeldAlive))
@@ -16198,6 +16567,8 @@ enum { kLogRingHead = 20 };
 		};
 		// (run on the committing thread, commitAndWaitUntilSubmitted: that thread waited until this point only, so an end that waits for
 		// the card goes behind this block on the work queue, ahead of every later command buffer)
+		if (lane)   // (its signals count from here on for one that the ring keeps behind it, unless the CPU has a part in its end)
+			lane->timeline.submitted(self->_laneId, canOverlap ? [self signalsToCome] : std::vector<std::pair<const void *, uint64_t>>());
 		if (inPlace && !canOverlap)
 			dispatch_async(device.work, ^{
 				[device finishAfterDraws:finish canOverlap:NO];
@@ -16208,7 +16579,12 @@ enum { kLogRingHead = 20 };
 	// through the queue's gate, in order: the events it waits for first, there (its queue's later buffers wait behind it, others do not)
 	if (inPlace) {
 		dispatch_sync(_queue.gate, ^{
-			for (NSArray *w in waits)
+			if (lane && [self takeTurn:lane waits:waits]) {
+				if (held)
+					gHeldByEvents--;
+				return;
+			}
+			for (NSArray *w in lane ? nil : waits)
 				eventWait(w[0], [w[1] unsignedLongLongValue]);
 			self->_schedulingUs = nowUs();
 			dispatch_sync(device.work, run);
@@ -16220,14 +16596,23 @@ enum { kLogRingHead = 20 };
 	}
 
 	dispatch_async(_queue.gate, ^{
-		for (NSArray *w in waits)
+		if (lane && [self takeTurn:lane waits:waits]) {
+			if (held)
+				gHeldByEvents--;
+			return;
+		}
+		for (NSArray *w in lane ? nil : waits)
 			eventWait(w[0], [w[1] unsignedLongLongValue]);
 		self->_schedulingUs = nowUs();
 		NSUInteger from = 0;
 		for (NSArray *split in self->_splits) {
 			const NSUInteger to = [split[0] unsignedIntegerValue];
 			dispatch_sync(device.work, ^{ [self runPart:from to:to signals:split[1]]; });
-			for (NSArray *w in split[2])
+			if (lane) {   // (that part is done, and what it waits for next may need the same memory: a turn of its own for the next part)
+				lane->timeline.done(self->_laneId);
+				[self takeTurn:lane waits:split[2]];
+			}
+			for (NSArray *w in lane ? nil : split[2])
 				eventWait(w[0], [w[1] unsignedLongLongValue]);
 			from = to;
 		}
@@ -16444,6 +16829,7 @@ RDNA4_ANSWER_MISSING
 	if (!pass)
 		return nil;
 	[self renderSamples:pass];   // (before the pass's clears; its end's by the pass's endEncoding)
+	[self renders];
 	const NSUInteger first = _ops.count;
 	return [self made:[[RDNA4MTLParallelRenderEncoder alloc] initWithCommandBuffer:self pass:pass] at:first];
 }
@@ -16452,6 +16838,7 @@ RDNA4_ANSWER_MISSING
 @implementation RDNA4MTLCommandQueue {
 	RDNA4MTLDevice *_device;
 	dispatch_queue_t _own, _app, _gate;
+	uint32_t _sinceDraw;
 	NSMutableArray *_order;   // enqueued, not yet submitted, in enqueue order
 	dispatch_semaphore_t _slots;   // Metal's places for uncompleted command buffers (nil: no limit)
 	std::atomic<bool> _unlimited;  // a wait for one gave up
@@ -16459,6 +16846,7 @@ RDNA4_ANSWER_MISSING
 	NSArray *_sets;   // (addResidencySet:) replaced, never changed
 }
 
+@synthesize sinceDraw = _sinceDraw;
 - (NSArray *)residencySets
 {
 	std::lock_guard<std::mutex> hold(_setsLock);
@@ -16543,6 +16931,7 @@ RDNA4_ANSWER_MISSING
 		if (limited)
 			_slots = dispatch_semaphore_create((intptr_t)MIN(limit ?: 64, (NSUInteger)65536));
 		_own = dispatch_queue_create("RDNA4MTL handlers", DISPATCH_QUEUE_SERIAL);
+	_sinceDraw = UINT32_MAX;
 		_gate = dispatch_queue_create("RDNA4MTL gate", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 	}
 	return self;
@@ -18050,6 +18439,8 @@ static HandleSlab *handleSlab(std::vector<HandleSlab> &slabs, uint64_t handle)
 	BOOL _drawsWrote;                    // a draw since the last idleBarrier had a shader that writes memory
 	BOOL _gpuIdleSynced;                 // YES when all prior work on gfx ring ended with an idleBarrier (no redundant leading idleBarrier needed)
 	std::atomic<bool> _l2CleanForCompute;
+	std::once_flag _laneOnce;
+	RDNA4AsyncLane *_lane;               // (async) NULL: off, or no memory for it
 	std::atomic<uint64_t> _l2InvGen;
 	uint32_t _clRunDispatches;   // the open compute run's dispatches so far
 	rdna4_buffer_t _clArgs;              // (VRAM) a ring of chained dispatches' kernargs, kArgsStep apart, written by the CP; made by the first
@@ -18212,6 +18603,12 @@ static void abortStack(int sig)
 			rdna4_free(&_gpu, &ring);
 	if (_csScratch.handle)
 		rdna4_free(&_gpu, &_csScratch);
+	if (_lane) {
+		for (rdna4_buffer_t *b : { &_lane->slabs, &_lane->words, &_lane->scratch })
+			if (b->handle)
+				rdna4_free(&_gpu, b);
+		delete _lane;
+	}
 	if (_counted.handle)
 		rdna4_free(&_gpu, &_counted);
 	for (rdna4_buffer_t &slab : _codeSlabs)
@@ -18256,6 +18653,47 @@ static inline BOOL skipBatchRingsOn(void)
 	return _rereadCopies[slot].vram ? _rereadCopies[slot].gpuAddress : 0;
 }
 
+- (RDNA4AsyncLane *)async
+{
+	if (!asyncMode() || gGlPrograms.load() || gClPrograms.load())
+		return NULL;
+	std::call_once(_laneOnce, [self] {
+		RDNA4AsyncLane *lane = new RDNA4AsyncLane;
+		if (!self.gfx || rdna4_alloc_host_flags(&_gpu, (uint64_t)RDNA4AsyncLane::kPlaces * RDNA4AsyncLane::kSlab, RDNA4_HOST_EXECUTABLE, &lane->slabs, (void **)&lane->slabCpu) ||
+		    rdna4_alloc_host(&_gpu, 4096, &lane->words, (void **)&lane->wordCpu)) {
+			RLOG(@"RDNA4MTL: RDNA4_ASYNC without memory for it: off");
+			if (lane->slabs.handle)
+				rdna4_free(&_gpu, &lane->slabs);
+			delete lane;
+			return;
+		}
+		memset(lane->wordCpu, 0, 4096);
+		lane->places = dispatch_semaphore_create(RDNA4AsyncLane::kPlaces);
+		lane->finishing = dispatch_queue_create("RDNA4MTL compute finishing", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+		_lane = lane;
+	});
+	return _lane;
+}
+// (test/async-queue-probe.m, test/async-frame-bench.m) what RDNA4_ASYNC did so far, nil: it is off
+- (NSDictionary<NSString *, NSNumber *> *)asyncCounts
+{
+	RDNA4AsyncLane *const lane = [self async];
+	return lane ? @{ @"jobs" : @(lane->jobs.load()), @"dispatches" : @(lane->dispatches.load()), @"waitsOnCpu" : @(lane->waitsOnCpu.load()),
+		             @"uploads" : @(lane->uploads.load()), @"errors" : @(lane->errors.load()), @"limited" : @(lane->limited.load()) } : nil;
+}
+// (test/async-frame-bench.m) @[percent of the waves, of the compute units]: beside any draw from now on; @[]: the rule's
+- (void)setAsyncShare:(NSArray<NSNumber *> *)share
+{
+	std::lock_guard<std::mutex> hold(gAsyncLimitsLock);
+	gAsyncLimits = share.count < 2 ? async4::Limits { asyncEnv("RDNA4_ASYNC_WAVES", 100), asyncEnv("RDNA4_ASYNC_CUS", 75) }
+	                               : async4::Limits { share[0].unsignedIntValue, share[1].unsignedIntValue, true };
+}
+- (NSError *)flushedTo:(uint64_t *)fence
+{
+	NSError *why = [self flushBatch];
+	*fence = _lastFence;
+	return why;
+}
 - (void)invalidateComputeL2 { _l2CleanForCompute.store(false, std::memory_order_release); }
 - (void)noteComputeL2Invalidated
 {
@@ -19312,6 +19750,10 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 // waves of one lay over the other's. An odd count of 256s a slot, as the draws' ring.
 - (uint64_t)computeScratch:(uint32_t)privateBytes wave32:(BOOL)wave32 tmpring:(uint32_t *)tmpring
 {
+	return [self computeScratch:privateBytes wave32:wave32 tmpring:tmpring in:&_csScratch];
+}
+- (uint64_t)computeScratch:(uint32_t)privateBytes wave32:(BOOL)wave32 tmpring:(uint32_t *)tmpring in:(rdna4_buffer_t *)scratch
+{
 	constexpr uint32_t kWavesPerEngine = 256u, kEngines = 8u, kMaxWaveBytes = 64u << 10, kSlotBytes = kMaxWaveBytes + 256u, kMargin = 256u;
 	if (privateBytes == UINT32_MAX) {
 		*tmpring = 0;
@@ -19322,10 +19764,10 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 		*tmpring = 0;
 		return 0;
 	}
-	if (!_csScratch.handle && rdna4_alloc(&_gpu, (uint64_t)kSlotBytes * kWavesPerEngine * kEngines, &_csScratch))
-		_csScratch = rdna4_buffer_t {};
-	*tmpring = _csScratch.handle ? (kWavesPerEngine | (kSlotBytes >> 8) << 12) : 0;
-	return _csScratch.handle ? _csScratch.gpu : 0;
+	if (!scratch->handle && rdna4_alloc(&_gpu, (uint64_t)kSlotBytes * kWavesPerEngine * kEngines, scratch))
+		*scratch = rdna4_buffer_t {};
+	*tmpring = scratch->handle ? (kWavesPerEngine | (kSlotBytes >> 8) << 12) : 0;
+	return scratch->handle ? scratch->gpu : 0;
 }
 
 // User data other than the kernarg pointer stays with the kext's dispatch (rdna4_dispatch).
@@ -19857,6 +20299,8 @@ static uint32_t putDispatch(uint32_t *ib, const uint32_t groups[3], uint64_t cou
 
 - (void)drainForUnload
 {
+	if (_lane)
+		_lane->timeline.idle(true);
 	if (dispatch_get_specific(&kWorkQueueKey)) {
 		[self drainGfx];
 		if (_finishing)
