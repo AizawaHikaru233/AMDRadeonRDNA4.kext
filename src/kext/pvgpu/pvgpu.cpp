@@ -384,6 +384,7 @@ public:
 	static RDNA4PvHost *start(RDNA4PvNub *nub, uint32_t level);
 	// pvPresent: on a host without a guest (startDisplay), made the first time; its tick opens the runtime and shows finished copies.
 	static bool display(uint32_t port, uint32_t sid);
+	static void holdFlips(uint32_t port, bool held);   // pvHoldFlips, on each host's work loop
 	void tick();
 	int dumpTexture(uint32_t task, uint32_t id, struct sysctl_req *req);
 
@@ -780,6 +781,9 @@ private:
 	void scanoutHome(ScanoutMap &sm, uint64_t mc);
 	void dropScanout(ScanoutMap &sm);
 	void pauseFlips(ScanoutMap &sm);
+	// pvHoldFlips: a mode switch of the port's head runs (deviceSwitchTo): its frames go into the head's own surface, no flips
+	bool mFlipsHeld[kScanoutPorts] {};
+	static IOReturn holdAction(OSObject *owner, void *port, void *held, void *, void *);
 	bool clearOnCard(uint32_t task, uint32_t tex, uint64_t gpu, uint64_t bytes, uint32_t pattern);
 	GfxBuffers mFillCode {};   // nggfill.s and psfill.s, as a shader pair's slot
 	bool clearByDraw(uint32_t task, uint32_t tex, uint64_t gpu, uint32_t pitch, uint32_t width, uint32_t height, uint32_t format, bool swap,
@@ -8795,7 +8799,10 @@ bool RDNA4PvHost::presentOnCard(uint32_t port, uint32_t sid)
 		setUpFlips(sm, port);
 	}
 
-	if (sm.paused) {   // the frame before went by the CPU: this one is flipped again
+	if (port < kScanoutPorts && mFlipsHeld[port]) {   // the head's mode switch runs (pvHoldFlips): into its own surface
+		if (sm.flips)
+			pauseFlips(sm);
+	} else if (sm.paused) {   // the frame before went by the CPU, or a mode switch held the flips: this one is flipped again
 		sm.paused = false;
 		sm.flips = sm.mc[1] && sm.mc[2];
 	}
@@ -9210,7 +9217,7 @@ void RDNA4PvHost::setUpFlips(ScanoutMap &sm, uint32_t port)
 	uint8_t hubp = 0;
 	uint64_t mc = 0;
 
-	if (PvScanout::fixedFrontBuffer(port) || gPresentOnCard != 1 || !gCompute->rtScanoutHubp(sm.phys, hubp, mc))
+	if (gPresentOnCard != 1 || !gCompute->rtScanoutHubp(sm.phys, hubp, mc))
 		return;
 
 	sm.hubp = hubp;
@@ -9408,6 +9415,31 @@ void RDNA4PvHost::pauseFlips(ScanoutMap &sm)
 	scanoutHome(sm, PvScanout::head(port, h) && gCompute->rtScanoutHubp(h.phys, hubp, mc) ? mc : sm.mc[0]);
 	sm.flips = false;
 	sm.paused = true;
+}
+
+IOReturn RDNA4PvHost::holdAction(OSObject *owner, void *port, void *held, void *, void *) {
+	auto *h = static_cast<RDNA4PvHost *>(owner);
+	const uint32_t p = *static_cast<uint32_t *>(port);
+
+	if (p >= kScanoutPorts)
+		return kIOReturnBadArgument;
+
+	h->mFlipsHeld[p] = *static_cast<bool *>(held);
+	if (h->mFlipsHeld[p] && h->mScanout[p].flips)
+		h->pauseFlips(h->mScanout[p]);
+
+	return kIOReturnSuccess;
+}
+
+// Before the head's mode switch moves or relights its plane (the larger DP surface, a DSC stream): no flip of a frame of the mode
+// before lands after it, and the device reads the plane at the head's own surface (applyModeRaw, relightBootPipe). Let go after it;
+// the next frame flips again (set up anew for a head that moved).
+void RDNA4PvHost::holdFlips(uint32_t port, bool held) {
+	RDNA4PvHost *const hosts[] = {gHost, gDisplayHost};
+
+	for (RDNA4PvHost *h : hosts)
+		if (h && h->mLoop)
+			h->mLoop->runAction(holdAction, h, &port, &held);
 }
 
 // A port's scanout given up (the head moved): what the HUBP reads is the head's own surface again.
@@ -11338,6 +11370,11 @@ void pvgpu::routeGlPages(KernelPatcher &patcher) { routeGlPagesNow(patcher); }
 bool pvPresent(uint32_t port, uint32_t sid)
 {
 	return RDNA4PvHost::display(port, sid);
+}
+
+void pvHoldFlips(uint32_t port, bool held)
+{
+	RDNA4PvHost::holdFlips(port, held);
 }
 
 IOReturn pvPresentSource(const void *client, uint32_t sid, uint64_t handle)

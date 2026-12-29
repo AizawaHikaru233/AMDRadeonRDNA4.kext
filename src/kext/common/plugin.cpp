@@ -357,6 +357,13 @@ bool gAudioOn;   // the displays' audio is wanted (rdna4-audio=1 or debug.rdna4_
 
 int32_t deviceSwitchTo(void *ctx, const Modes::Mode &m, bool) {
 	auto *dev = static_cast<RDNA4Device *>(ctx);
+#ifdef AMDRadeonRDNA4_PVGPU
+	// The present path's flips held while the plane is moved or lit again: it reads the head's own surface, not a flip buffer.
+	struct FlipHold {
+		FlipHold() { pvHoldFlips(0, true); }
+		~FlipHold() { pvHoldFlips(0, false); }
+	} hold;
+#endif
 	if (m.source != Modes::SourceScaled) {
 		const IOReturn ret = dev->applyMode(m);
 		if (ret == kIOReturnSuccess && gAudioOn)
@@ -3713,7 +3720,11 @@ bool PvScanout::setMode(uint32_t port, uint32_t width, uint32_t height)
 
 	if (port == 0 && !h && bootModes(table, n, liveW, liveH)) {
 		const Modes::Mode *m = (pvFastModes ? fastest : nearest60)(table, n, width, height);
+		if (m)
+			pvHoldFlips(0, true);   // (on the present path's work loop already: as deviceSwitchTo's)
 		const IOReturn r = m ? bootState->dev.applyMode(*m) : kIOReturnUnsupported;
+		if (m)
+			pvHoldFlips(0, false);
 
 		FBLOG("pvgpu: port 0: the boot display switched to %ux%u for macOS's mode: %s", width, height,
 		      !m ? "no such mode" : r == kIOReturnSuccess ? "done" : "FAILED");
@@ -3927,10 +3938,6 @@ bool PvScanout::cursorMove(uint32_t port, int32_t x, int32_t y, bool visible)
 		return dev.drawHardwareCursor(x - static_cast<int32_t>(dev.cursorHotX()), y - static_cast<int32_t>(dev.cursorHotY()), visible) ==
 		       kIOReturnSuccess;
 	});
-}
-
-bool PvScanout::fixedFrontBuffer(uint32_t port) {
-	return port == 0 && !pvBootHead && bootState && bootState->dev.dpVram;
 }
 
 // rdna4-rot180 as the device holds it: the display host pushes it into the runtime (pvgpu.cpp setUpFlips).

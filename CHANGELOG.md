@@ -15,6 +15,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   the larger DP surface it is lit on. On the same M28U: "looks like" 1920x1080, 2560x1440 (5120x2880), 3008x1692 and 3360x1890 at
   60 Hz. `mtlprobe spin` in each, the presents of 10 s: 4K 546 (2 more than 7/4 of a frame late), 5120x2880 549 (4), 6016x3384
   472 (9); dragging windows at 5120x2880 44-59 a second, about 2 ms building each scaled frame.
+- **No tearing on a boot display with the larger DP surface.** Once the surface was set up, the boot display's frames were no
+  longer flipped at vblank, in any mode, but copied into the buffer it scans: a window dragged slowly showed a tear line. The
+  mode switch, which moves the plane between the console and the surface (and reads where it scans), now holds the flips
+  instead (`pvHoldFlips`): the plane goes back to the head's own surface, frames are copied there until the switch is done, and
+  the next frame is flipped again. Same M28U, on a build that also lit 4K at 120 and 144 Hz over DSC from the surface: flipped
+  on the console and on the surface, no tearing seen; 4K at 60, 120 and 144 Hz, 1440p at 60 and 144 Hz and "looks like"
+  2560x1440 at 60 and 144 Hz switched to in turn, none failed; 4K60 presents 298 -> 478 in 10 s.
 - **A picture after sleep on more boards and monitors** (issue #216, LuisFellp's patch). Which plug-detect pin belongs to which DisplayPort
   channel came from the table of one board: on a card wired otherwise the monitor stayed without signal after a system sleep. It comes from
   the card's own VBIOS now. The display memory settings are kept at every boot, not only with a 3840x2160 boot display (thin flickering

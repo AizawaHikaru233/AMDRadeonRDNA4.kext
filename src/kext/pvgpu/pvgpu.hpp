@@ -207,6 +207,9 @@ IOReturn pvPresentSource(const void *client, uint32_t sid, uint64_t handle);
 // Our own accelerator's display pipes (rdna4accel.cpp): surface `sid` onto head `port` as the host presents the guest's frames (by the
 // card: from the native device's VRAM, flipped at vblank; else copied by the CPU), on a host without a guest made the first time.
 bool pvPresent(uint32_t port, uint32_t sid);
+// Head `port`'s frames flipped at vblank, held while its mode switch runs (plugin.cpp deviceSwitchTo): the plane back on the head's own
+// surface first, and frames copied into it until let go.
+void pvHoldFlips(uint32_t port, bool held);
 void pvPresentSourcesOf(const void *client);
 // An app's drawable kept in its VRAM: surface `sid`'s pixels in runtime client `client`'s VRAM buffer `handle` while the surface's seed is
 // `seed` (0 handle: no longer). `import` is the caller's own host import of the surface (rtImportHost), which must be the surface's memory.
