@@ -28,6 +28,17 @@ constexpr uint32_t kFmtDynExp = 0x183f, kFmtDynExpMode = 0x10, kDpPixelFormat = 
 // card were the VSC SDP's depth, vscBt2020Sdp.)
 constexpr uint32_t kDpVidStreamCntl = 0x2122, kVidStreamEnable = 1, kVidStreamStatus = 0x10000, kVidStreamOn = 0x201,
                    kVidStreamMask = 0x301, kDpSteerFifo = 0x2123, kSteerFifoReset = 2, kSteerFifoEnable = 1;
+
+// The component depth of an uncompressed RGB stream as the firmware lit it (1 = 8, 2 = 10, 3 = 12 bits), from DP_PIXEL_FORMAT,
+// the MSA's colorimetry and DP_MSA_MISC; 0 for a stream the larger DP modes cannot keep: compressed, not RGB, colorimetry in a
+// VSC SDP, or an MSA whose MISC0 depth disagrees with the encoder's.
+inline uint32_t rgbStreamDepth(uint32_t format, uint32_t color, uint32_t misc) {
+	const uint32_t depth = (format & kPixelDepthMask) >> kPixelDepthShift;
+	if ((format & 0x10031) || (misc & 0xc0) || (color & 0x06000000) || (color >> kMisc0DepthShift) != depth ||
+	    depth < 1 || depth > 3)
+		return 0;
+	return depth;
+}
 // DPCD DPRX_FEATURE_ENUMERATION_LIST (0x2210) bit 3: the sink takes colorimetry from a VSC SDP.
 constexpr uint32_t kDpcdFeatureList = 0x2210;
 constexpr uint8_t kVscColorimetrySupported = 0x08;

@@ -5,6 +5,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
+  DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
+  goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`
+  used (moved to `setBootStreamDepth`), and 3840x2160 at 60 Hz fits the link the GOP trained (HBR2 x4). `rdna4-keepbpc=1`: as before.
+  On an RX 9070 XT passed through to macOS Tahoe 26.7 (Proxmox), M28U on DisplayPort, OpenCore `Resolution` = `Max`: 3840x2160
+  offered and lit at 60.003 Hz measured, Metal and the compute runtime up. `test/atomdump.cpp`: the stream depths.
 - **Hidden pixels rejected 8 by 8 (hierarchical depth).** A single-sampled depth texture keeps the nearest and farthest depth of every
   8x8 tile, and the card drops whole tiles before it shades them. 32 full-screen layers at 3840x2160, all but the first hidden: 4.29 ms
   before, 0.42 ms now; with none hidden, the same as before. Games with little hidden pay for it: vkQuake 190 -> 185 fps, vkQuake2
