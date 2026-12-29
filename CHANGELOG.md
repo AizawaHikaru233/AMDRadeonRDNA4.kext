@@ -224,6 +224,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
   `test/texture-calls-probe.m` checks it.
 - **A kernel's or shader's writes into sRGB textures are stored as sRGB**, as Apple's GPUs store them: the card's image stores leave the encoding
   out, so such a picture came out much too dark (a linear 0.12 was stored as 31, not 98).
+- **RGB9E5 and the one- and two-channel sRGB formats as render targets.** Pipelines that drew into them were refused. They clear, draw,
+  blend and resolve now, the sRGB ones in linear light. (Apple lists them as targets for its own GPUs only, so apps made there use them.)
+- **Dark clears of sRGB targets.** A clear colour took its place on the sRGB curve after it was rounded to 8 linear bits: 0.003 was stored
+  as 13, not 10. `test/target-formats-probe.m` checks it, `test/resolve-format-probe.m` the new formats' resolves.
+- **Stencil resolved by the depth's nearest sample** takes the last of samples equally near, as an M5 does (the first before). 4,000 random
+  render passes (clears, loads, resolves into levels and slices, depth and stencil), compared with an M5, now differ in the last bits only.
 
 ## 0.6.0 (2026-12-27)
 

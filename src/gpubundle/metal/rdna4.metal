@@ -88,7 +88,7 @@ kernel void rdna4_tiles_resolve(constant rdna4_tile_copy &c [[buffer(1)]], textu
 		float best = as_type<float>(by.read(at, 0).x);
 		for (uint s = 1; s < by.get_num_samples(); s++) {
 			const float d = as_type<float>(by.read(at, s).x);
-			if (c.kind == 1 ? d < best : d > best)
+			if (c.kind == 1 ? d <= best : d > best)   // (of samples as near the last, of samples as far the first: as an M5)
 				best = d, sample = s;
 		}
 	}

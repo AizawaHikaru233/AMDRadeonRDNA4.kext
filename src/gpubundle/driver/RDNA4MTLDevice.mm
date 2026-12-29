@@ -2529,7 +2529,7 @@ static BOOL isTargetFormat(MTLPixelFormat f)
 {
 	switch (f) {
 	case 70: case 71: case 80: case 81: case 115: case 110: case 65: case 10: case 25: case 90: case 94: case 103: case 104: case 63: case 53:
-	case 55: case 105: case 125: case 92: case 30: case 13: case 12: case 32: case 72: case 22: case 62: case 112:
+	case 55: case 105: case 125: case 92: case 93: case 11: case 31: case 30: case 13: case 12: case 32: case 72: case 22: case 62: case 112:
 	case 20: case 60: case 1: case 33: case 73: case 23: case 113: case 123: case 91: case 14: case 34: case 74: case 24: case 64: case 114: case 124: case 54:
 		return YES;
 	default: return xr::is((uint32_t)f);
@@ -5553,6 +5553,13 @@ static void downsampleMipRow(uint8_t *out, const uint8_t *const rows[4], uint32_
 		const double low = _format == MTLPixelFormatRGBA16Sint ? -32768 : 0, top = _format == MTLPixelFormatRGBA16Sint ? 32767 : 65535;
 		for (int k = 0; k < 4; k++)
 			px |= (uint64_t)(uint16_t)(int32_t)fmin(fmax(ch[k], low), top) << 16 * k;
+	} else if (srgb8888(_format)) {   // (clearPattern's, which the kext shares, takes the curve of 8 linear bits: dark colours up to 6 steps off)
+		uint32_t pattern = 0;
+		for (int k = 0; k < 4; k++) {
+			const double x = ch[k] > 0 ? fmin(ch[k], 1) : 0, stored = k == 3 ? x : x < 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055;
+			pattern |= (uint32_t)(stored * 255 + 0.5) << 8 * (k < 3 && isBgra(_format) ? 2 - k : k);
+		}
+		px = pattern | (uint64_t)pattern << 32;
 	} else {
 		uint32_t pattern = 0;
 		*exact = clearPattern((uint32_t)_format, bits, pattern);
@@ -13558,9 +13565,10 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			continue;
 		}
 		const MTLPixelFormat f = ms.pixelFormat;
-		const BOOL srgb = srgb8888(f);
-		const uint32_t raw = srgb ? 42 : ms.gfxFormat;   // (42: 8_8_8_8 unorm)
-		const uint32_t sel = 4 | 5 << 3 | 6 << 6 | 7 << 9, w = (uint32_t)ms.width, h = (uint32_t)ms.height;
+		const BOOL srgb = srgb8888(f) || f == MTLPixelFormatR8Unorm_sRGB || f == MTLPixelFormatRG8Unorm_sRGB;
+		const uint32_t raw = !srgb ? ms.gfxFormat : ms.bpp == 4 ? 42 : ms.bpp == 2 ? 14 : 1;   // (8_8_8_8, 8_8 and 8 unorm)
+		// (two channels have a selector of their own: with the four's the second is the alpha, which stays linear)
+		const uint32_t sel = srgb && ms.bpp == 2 ? 4 | 5 << 3 | 1 << 9 : 4 | 5 << 3 | 6 << 6 | 7 << 9, w = (uint32_t)ms.width, h = (uint32_t)ms.height;
 		const rdna4_program_t *prog = [device resolveKernel:srgb];
 		const BOOL onRing = ringOn && prog && [device canDispatchOnRing:prog];
 		id<MTLBuffer> tb = [device newBufferWithLength:0x400 options:MTLResourceStorageModeShared];
