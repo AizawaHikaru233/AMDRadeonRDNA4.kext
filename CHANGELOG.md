@@ -11,6 +11,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   used (moved to `setBootStreamDepth`), and 3840x2160 at 60 Hz fits the link the GOP trained (HBR2 x4). `rdna4-keepbpc=1`: as before.
   On an RX 9070 XT passed through to macOS Tahoe 26.7 (Proxmox), M28U on DisplayPort, OpenCore `Resolution` = `Max`: 3840x2160
   offered and lit at 60.003 Hz measured, Metal and the compute runtime up. `test/atomdump.cpp`: the stream depths.
+- **Scaled modes on such a monitor too.** They were offered only when the largest mode fitted the console; now also when it fits
+  the larger DP surface it is lit on. On the same M28U: "looks like" 1920x1080, 2560x1440 (5120x2880), 3008x1692 and 3360x1890 at
+  60 Hz. `mtlprobe spin` in each, the presents of 10 s: 4K 546 (2 more than 7/4 of a frame late), 5120x2880 549 (4), 6016x3384
+  472 (9); dragging windows at 5120x2880 44-59 a second, about 2 ms building each scaled frame.
 - **Hidden pixels rejected 8 by 8 (hierarchical depth).** A single-sampled depth texture keeps the nearest and farthest depth of every
   8x8 tile, and the card drops whole tiles before it shades them. 32 full-screen layers at 3840x2160, all but the first hidden: 4.29 ms
   before, 0.42 ms now; with none hidden, the same as before. Games with little hidden pay for it: vkQuake 190 -> 185 fps, vkQuake2
