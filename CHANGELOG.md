@@ -222,6 +222,8 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **The size of an array of one.** A shared or managed 2D texture seen as a 2D array said it had 16, 64 or more slices (its rows' length),
   so a kernel that asked for the last one read past the texture. 3,000 random texture reads, compared with an M5, found it;
   `test/texture-calls-probe.m` checks it.
+- **A kernel's or shader's writes into sRGB textures are stored as sRGB**, as Apple's GPUs store them: the card's image stores leave the encoding
+  out, so such a picture came out much too dark (a linear 0.12 was stored as 31, not 98).
 
 ## 0.6.0 (2026-12-27)
 

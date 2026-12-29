@@ -4894,6 +4894,36 @@ struct LlvmErrors : DiagnosticHandler {
 	}
 };
 
+// A texel written to an sRGB texture as sRGB, as Apple's GPUs do: the card's image stores leave the encoding out. The descriptor says which
+// it is (SQ_IMG_RSRC_WORD1 FORMAT: 64 8_SRGB, 65 8_8_SRGB, 66 8_8_8_8_SRGB); the alpha stays linear.
+static void encodeSrgbWrites(Function &f) {
+	SmallVector<IntrinsicInst *, 8> stores;
+	for (Instruction &i : instructions(f))
+		if (auto *c = dyn_cast<IntrinsicInst>(&i); c && c->getCalledFunction()->getName().starts_with("llvm.amdgcn.image.store."))
+			if (c->getArgOperand(0)->getType() == FixedVectorType::get(Type::getFloatTy(f.getContext()), 4))
+				stores.push_back(c);
+	for (IntrinsicInst *c : stores) {
+		IRBuilder<> b(c);
+		Value *texel = c->getArgOperand(0), *t = c->getArgOperand(c->arg_size() - 3);
+		Value *format = b.CreateAnd(b.CreateLShr(b.CreateExtractElement(t, 1), 17), 255);
+		BasicBlock *before = c->getParent();
+		Instruction *then = SplitBlockAndInsertIfThen(b.CreateICmpULT(b.CreateSub(format, b.getInt32(64)), b.getInt32(3)), c, false);
+		b.SetInsertPoint(then);
+		Type *v3 = FixedVectorType::get(b.getFloatTy(), 3), *v4 = texel->getType();
+		auto k = [&](double x) { return ConstantFP::get(v3, x); };
+		Value *v = b.CreateShuffleVector(texel, ArrayRef<int>{0, 1, 2});
+		v = b.CreateMinNum(b.CreateMaxNum(v, k(0)), k(1));   // (0 for a NaN)
+		Value *curve = b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(b.CreateUnaryIntrinsic(Intrinsic::log2, v), k(1 / 2.4)));
+		v = b.CreateSelect(b.CreateFCmpOLT(v, k(0.0031308)), b.CreateFMul(v, k(12.92)), b.CreateFSub(b.CreateFMul(curve, k(1.055)), k(0.055)));
+		Value *encoded = b.CreateShuffleVector(b.CreateShuffleVector(v, ArrayRef<int>{0, 1, 2, -1}), texel, ArrayRef<int>{0, 1, 2, 7});
+		b.SetInsertPoint(c);
+		PHINode *stored = b.CreatePHI(v4, 2);
+		stored->addIncoming(texel, before);
+		stored->addIncoming(encoded, then->getParent());
+		c->setArgOperand(0, stored);
+	}
+}
+
 static std::string compile(Module &m, Function *entry, Function *air, bool pal, SmallVectorImpl<char> &object, bool *localArrays = nullptr,
                            unsigned guardTable = ~0u, unsigned guardMaxInstrs = ~0u, bool *guarded = nullptr, bool allowWave64 = false) {
 	auto *errors = new LlvmErrors;   // (the context's; a copy of the module compiled later brings its own)
@@ -4941,6 +4971,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	}
 	if (std::string why = legalize(*entry); !why.empty())
 		return why;
+	encodeSrgbWrites(*entry);
 
 	// Retarget: AMDGPU's triple (HSA for kernels, PAL for shaders: its metadata carries their register values) and data layout, no AIR
 	// metadata.
