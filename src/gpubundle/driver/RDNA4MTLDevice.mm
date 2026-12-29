@@ -9779,7 +9779,9 @@ RDNA4_ANSWER_MISSING
 			rm[i] = face[i] ? face[i].readMask & 0xff : 0xff;
 			wm[i] = face[i] ? face[i].writeMask & 0xff : 0xff;
 		}
-		_stencilDepthControl = 1 | 1u << 7 | fn[0] << 8 | fn[1] << 20;
+		// STENCIL_ENABLE only for a test that can fail or change something: with it a draw goes without HiZ
+		const bool idle = fn[0] == 7 && fn[1] == 7 && !ops[0] && !ops[1];
+		_stencilDepthControl = idle ? 0 : 1 | 1u << 7 | fn[0] << 8 | fn[1] << 20;
 		_stencilControl = ops[0] | ops[1] << 12;
 		_readMask = rm[0] | rm[1] << 8;
 		_writeMask = wm[0] | wm[1] << 8;
@@ -11991,8 +11993,9 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	memcpy(&zbits, &zf, 4);
 	const BOOL clearZ = _depth && z.loadAction == MTLLoadActionClear;
 	const BOOL clearS = _stencil && sa.loadAction == MTLLoadActionClear;
+	// (the depth by a draw, which sets up its HiZ; a stencil cleared with it is filled below, in memory of its own)
 	BOOL hizClearDone = NO;
-	if (clearZ && !_depthLayers && _depth.hizGpu && !clearS && isfinite(zf) && zf >= 0.0f && zf <= 1.0f) {
+	if (clearZ && !_depthLayers && _depth.hizGpu && isfinite(zf) && zf >= 0.0f && zf <= 1.0f) {
 		RDNA4MTLDevice *device = (RDNA4MTLDevice *)commandBuffer.device;
 		RDNA4MTLTexture *depthTex = _depth;
 		RDNA4MTLRenderPipeline *dp = (RDNA4MTLRenderPipeline *)[device depthClearPipelineForDepth:depthTex.pixelFormat stencil:MTLPixelFormatInvalid samples:depthTex.samples];
