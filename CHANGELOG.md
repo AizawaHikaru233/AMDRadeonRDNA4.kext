@@ -205,6 +205,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
     pixel at exactly 0.5: more than half.
   - A shader's own depth and a depth bias were kept within the viewport's depth range without depth clamping: within 0..1 only.
   `test/fixed-state-probe.m` checks each on both.
+- **Copies write their own bytes and none beside them.** 4,000 random sequences of copies, fills, uploads, clears and read-backs among
+  textures of every type, 30 formats and every storage mode, compared byte for byte with an M5; 86 of the first 1,000 differed. Fixed:
+  - A texture copied to a buffer with its rows or images apart zeroed the bytes between them.
+  - A managed texture or buffer that the GPU had written and the CPU then wrote in part lost the GPU's bytes between the CPU's rows or
+    ranges: they were sent as one piece from the CPU's older copy.
+  - Rows of one- and two-byte formats that do not start and end on four bytes were copied by the CPU, after a wait for the card; the
+    card copies them now, as all others.
+  - A private 1D texture said it was shared.
+  What is left differs in how a depth clear of 0.5 rounds to 16 bits. `test/copy-gaps-probe.m`: 45 of its 242 checks failed before,
+  none now, none on the M5.
 
 ## 0.6.0 (2026-12-27)
 

@@ -540,6 +540,7 @@ struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna
 - (void)flushDirtyVramSync;
 - (void)markGpuDirty;
 - (BOOL)consumeGpuDirty;
+- (BOOL)gpuDirty;                               // the card may have written it since the CPU's copy was last made current
 - (void)reachable;                             // it is in a residency set: kernels may write it unannounced (consumeGpuDirty)
 - (void)ensureImported;
 @property (readonly) BOOL unseen, mappedVram;   // (see kUnseenMin) nobody asked where it is yet; its memory is VRAM, the CPU's pointer the BAR
@@ -2313,9 +2314,14 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	const uint64_t hi = MIN((uint64_t)_length, ((uint64_t)(range.location + clampedLen) + 3ull) & ~3ull);
 	if (lo >= hi)
 		return YES;
+	// Two ranges are sent as one, with the bytes between them: not where the card has written, whose bytes the CPU's copy lacks
+	const BOOL gpuDirty = self.gpuDirty;
+	if (gpuDirty && ((range.location | clampedLen) & 3))
+		return NO;
+	const uint64_t apart = gpuDirty ? 0 : 256u << 10;
 	os_unfair_lock_lock(&_importLock);
 	const bool hadDirty = _hasDirty.load(std::memory_order_relaxed);
-	if (hadDirty && (lo > _dirtyHi + (256u << 10) || _dirtyLo > hi + (256u << 10))) {
+	if (hadDirty && (lo > _dirtyHi + apart || _dirtyLo > hi + apart)) {
 		const uint64_t oldLo = _dirtyLo, oldHi = _dirtyHi;
 		_dirtyLo = lo;
 		_dirtyHi = hi;
@@ -2506,6 +2512,7 @@ static NSUInteger cardCopiesDrop(void)
 	return card;
 }
 - (BOOL)consumeGpuDirty { return _gpuDirty.exchange(false, std::memory_order_acq_rel) || _reachable.load(std::memory_order_acquire); }
+- (BOOL)gpuDirty { return _gpuDirty.load(std::memory_order_acquire) || _reachable.load(std::memory_order_acquire); }
 - (void)reachable { _reachable.store(true, std::memory_order_release); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
@@ -3523,7 +3530,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	RDNA4MTLBuffer *_memory;
 	NSUInteger _width, _height;
 	MTLPixelFormat _format;
-	BOOL _managed;          // the descriptor's Metal storage mode, independent of its backing
+	BOOL _managed, _private;   // the descriptor's Metal storage mode, independent of its backing
 	uint64_t _largeMipBytes;
 	MTLTextureUsage _usage;
 	IOSurfaceRef _surface;
@@ -4266,6 +4273,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_device = t->_device;
 	_memory = t->_memory;
 	_managed = t->_managed;
+	_private = t->_private;
 	_mipTailStart = t->_mipTailStart;
 	_nativeMipChain = t->_nativeMipChain;
 	_firstNativeMip = t->_firstNativeMip + l;
@@ -4558,6 +4566,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	}
 	_device = (RDNA4MTLDevice *)buffer.device;
 	_managed = buffer.storageMode == MTLStorageModeManaged;
+	_private = buffer.storageMode == MTLStorageModePrivate;
 	_width = d.width;
 	_height = d.height;
 	_format = d.pixelFormat;
@@ -4752,6 +4761,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	}
 	// Core Animation pools Managed textures by their reported storage mode.
 	_managed = d.storageMode == MTLStorageModeManaged;
+	_private = d.storageMode == MTLStorageModePrivate;
 	if (_memory && _levels > 1 && (bytes >= (8ull << 20) || _mipTailStart)) {
 		_largeMipBytes = _memory.allocatedSize;
 		const uint64_t total = (gLargeMipBytes += _largeMipBytes);
@@ -4786,7 +4796,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 {
 	if (_managed)
 		return MTLStorageModeManaged;
-	return (_vramTarget || _isDepth || _samples > 1) ? MTLStorageModePrivate : MTLStorageModeShared;
+	return (_private || _vramTarget || _isDepth || _samples > 1) ? MTLStorageModePrivate : MTLStorageModeShared;
 }
 - (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)self.storageMode << MTLResourceStorageModeShift; }
 - (NSUInteger)allocatedSize
@@ -5076,6 +5086,17 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	wrote(_memory.gpuAddress + off, _memory.gpuAddress + off + len);
 }
 
+// A region's rows of the image `z`: one by one where the card has written the texture, for what is beside them is not the CPU's to send
+- (void)syncVramRows:(MTLRegion)r level:(NSUInteger)level z:(NSUInteger)z
+{
+	if (!r.size.width || !r.size.height)
+		return;
+	const NSUInteger rows = r.size.height, each = _memory.vram && _memory.gpuDirty ? 1 : rows;
+	for (NSUInteger y = 0; y < rows; y += each)
+		[self syncVramFrom:[self at:level x:r.origin.x y:r.origin.y + y z:z]
+		                to:[self at:level x:r.origin.x y:r.origin.y + y + each - 1 z:z] + r.size.width * self.bpp];
+}
+
 - (void)loadVramFrom:(uint8_t *)first to:(uint8_t *)last
 {
 	if (!_memory.vram || !cpuOf(_memory) || first >= last)
@@ -5145,17 +5166,14 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 			uint8_t *image = (uint8_t *)bytes + z * imageStride;
 			for (NSUInteger y = 0; y < r.size.height; y++)
 				memcpy([self at:level x:r.origin.x y:r.origin.y + y z:r.origin.z + z], image + y * bpr, r.size.width * self.bpp);
-			if (r.size.width && r.size.height)
-				[self syncVramFrom:[self at:level x:r.origin.x y:r.origin.y z:r.origin.z + z]
-				                to:[self at:level x:r.origin.x y:r.origin.y + r.size.height - 1 z:r.origin.z + z] + r.size.width * self.bpp];
+			[self syncVramRows:r level:level z:r.origin.z + z];
 		}
 		return;
 	}
 	for (NSUInteger y = 0; [self fits:r level:level] && y < r.size.height; y++)
 		memcpy([self at:level x:r.origin.x y:r.origin.y + y z:r.origin.z], (const uint8_t *)bytes + y * bpr, r.size.width * self.bpp);
-	if ([self fits:r level:level] && r.size.width && r.size.height)
-		[self syncVramFrom:[self at:level x:r.origin.x y:r.origin.y z:r.origin.z]
-		                to:[self at:level x:r.origin.x y:r.origin.y + r.size.height - 1 z:r.origin.z] + r.size.width * self.bpp];
+	if ([self fits:r level:level])
+		[self syncVramRows:r level:level z:r.origin.z];
 	[self shadowToSurface];
 }
 
@@ -5433,17 +5451,13 @@ static void downsampleMipRow(uint8_t *out, const uint8_t *const rows[4], uint32_
 	} else if (_slices && slice < _slices && [self fits:r level:level]) {   // an array's or cube's image: a slice of the level
 		for (NSUInteger y = 0; y < r.size.height; y++)
 			memcpy([self at:level x:r.origin.x y:r.origin.y + y z:slice], (const uint8_t *)bytes + y * bpr, r.size.width * self.bpp);
-		if (r.size.width && r.size.height)
-			[self syncVramFrom:[self at:level x:r.origin.x y:r.origin.y z:slice]
-			                to:[self at:level x:r.origin.x y:r.origin.y + r.size.height - 1 z:slice] + r.size.width * self.bpp];
+		[self syncVramRows:r level:level z:slice];
 	} else if (_type == MTLTextureType3D && [self fits:r level:level]) {
 		const NSUInteger d = MAX(r.size.depth, (NSUInteger)1);
 		for (NSUInteger z = r.origin.z; z < r.origin.z + d; z++, bytes = (const uint8_t *)bytes + (bpi ?: bpr * r.size.height)) {
 			for (NSUInteger y = 0; y < r.size.height; y++)
 				memcpy([self at:level x:r.origin.x y:r.origin.y + y z:z], (const uint8_t *)bytes + y * bpr, r.size.width * self.bpp);
-			if (r.size.width && r.size.height)   // (plane by plane: other levels lie between them)
-				[self syncVramFrom:[self at:level x:r.origin.x y:r.origin.y z:z]
-				                to:[self at:level x:r.origin.x y:r.origin.y + r.size.height - 1 z:z] + r.size.width * self.bpp];
+			[self syncVramRows:r level:level z:z];   // (plane by plane: other levels lie between them)
 		}
 	} else if (!slice)
 		[self put:r level:level bytes:bytes rowBytes:bpr];
@@ -13954,23 +13968,10 @@ static void tileBufferCopy(RDNA4MTLCommandBuffer *cb, RDNA4MTLTexture *z, BOOL s
 	}
 }
 
-// The bytes the card moves for each row of `width` units from the left edge of both: it copies whole 4-byte words, so a row of a narrow
-// format (R8, RG8, the small mip levels of most) that goes whole into a texture only the card reaches takes the padding after it along.
-// 0: not a row the card can copy.
-static NSUInteger wholeRowBytes(RDNA4MTLTexture *f, RDNA4MTLTexture *t, NSUInteger width)
-{
-	const NSUInteger bytes = width * f.bpp, words = (bytes + 3) & ~(NSUInteger)3;
-	if ((f.rowBytes | t.rowBytes) & 3)
-		return 0;
-	if (words != bytes && !(cardOnly(t) && width == [f wide:0] && width == [t wide:0] && words <= MIN(f.rowBytes, t.rowBytes)))
-		return 0;
-	return words;
-}
-
 // Whether copyFromTexture: below can copy one whole image. The slice-and-level copy leaves out one it cannot, rather than failing the
 // command buffer: the iOS Simulator takes any command buffer error as fatal.
 static BOOL canCopyImage(id<MTLTexture> from, NSUInteger fromSlice, NSUInteger fromLevel, id<MTLTexture> to, NSUInteger toSlice,
-                         NSUInteger toLevel, NSUInteger width)
+                         NSUInteger toLevel)
 {
 	if (!copiesImages(from) || !copiesImages(to) || (from.textureType == MTLTextureType3D) != (to.textureType == MTLTextureType3D))
 		return NO;
@@ -13979,7 +13980,7 @@ static BOOL canCopyImage(id<MTLTexture> from, NSUInteger fromSlice, NSUInteger f
 		return NO;
 	if (f.pixelFormat != t.pixelFormat && (isExtended(f) || isExtended(t)))
 		return YES;   // (through a buffer of their bytes)
-	if ((cardOnly(from) || cardOnly(to)) && f.gpuBase && t.gpuBase && !f.shadowed && !t.shadowed && wholeRowBytes(f, t, unitsOf(width, f.block)))
+	if ((cardOnly(from) || cardOnly(to)) && f.gpuBase && t.gpuBase && !f.shadowed && !t.shadowed)
 		return YES;
 	// Else the step on the CPU, where it reaches both. An IOSurface whose rows the card cannot walk in place (a 64-pixel 420v picture's
 	// planes) copied whole into a managed texture was left out here since managed textures are in the card's memory: it stayed zero.
@@ -14004,6 +14005,14 @@ static BOOL pairedLevels(id<MTLTexture> from, id<MTLTexture> to, NSUInteger *fro
 			return YES;
 		}
 	return NO;
+}
+
+// Whether a copy between `t` (one image: a level and slice) and a buffer stays inside both. In units; the card would fault past either.
+static BOOL insideBoth(RDNA4MTLTexture *t, MTLOrigin origin, MTLSize size, id<MTLBuffer> buffer, NSUInteger offset, NSUInteger bpr, NSUInteger bpi)
+{
+	const NSUInteger depth = MAX(size.depth, (NSUInteger)1);
+	return size.width && size.height && [t fits:MTLRegionMake3D(origin.x, origin.y, origin.z, size.width, size.height, depth) level:0] &&
+	       offset + (depth - 1) * bpi + (size.height - 1) * bpr + size.width * t.bpp <= buffer.length;
 }
 
 // A texture in host memory whose rows the card can copy into too, behind the draws before it on the ring: the CPU's copy was a step,
@@ -14205,28 +14214,25 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 	bpi = bpi ?: bpr * size.height;
 	// (a 3D texture: its images, `bpi` apart in the buffer, one `cardRowCopy` a slice; a 2D texture's one, as before)
 	RDNA4MTLTexture *t = size.depth <= 1 || to.textureType == MTLTextureType3D ? cardOnly([cardOnly(to) image:level slice:slice]) : nil;
-	if (t) {
+	if (t && insideBoth(t, origin, size, from, offset, bpr, bpi)) {
 		const NSUInteger depth = MAX(size.depth, (NSUInteger)1);
 		const uint64_t srcAddr = from.gpuAddress + offset, dstAddr = t.gpuBase + origin.z * t.slicePitch + origin.y * t.rowBytes + origin.x * t.bpp;
 		const NSUInteger rowBytes = size.width * t.bpp;
-		if (!((srcAddr | dstAddr | bpr | t.rowBytes | rowBytes) & 3) && !(depth > 1 && ((bpi | t.slicePitch) & 3))) {
-			[_commandBuffer hold:from];
-			[_commandBuffer hold:to];
-			if (depth > 1 && bpr == rowBytes && t.rowBytes == rowBytes && bpi == t.slicePitch && t.slicePitch == size.height * rowBytes)   // (its images end to end)
-				cardRowCopy(_commandBuffer, srcAddr, bpr, dstAddr, t.rowBytes, rowBytes, depth * size.height);
-			else
-				for (NSUInteger z = 0; z < depth; z++)
-					cardRowCopy(_commandBuffer, srcAddr + z * bpi, bpr, dstAddr + z * t.slicePitch, t.rowBytes, rowBytes, size.height);
-			return;
-		}
+		[_commandBuffer hold:from];
+		[_commandBuffer hold:to];
+		if (depth > 1 && bpr == rowBytes && t.rowBytes == rowBytes && bpi == t.slicePitch && t.slicePitch == size.height * rowBytes)   // (its images end to end)
+			cardRowCopy(_commandBuffer, srcAddr, bpr, dstAddr, t.rowBytes, rowBytes, depth * size.height);
+		else
+			for (NSUInteger z = 0; z < depth; z++)
+				cardRowCopy(_commandBuffer, srcAddr + z * bpi, bpr, dstAddr + z * t.slicePitch, t.rowBytes, rowBytes, size.height);
+		return;
 	}
 
 	RDNA4MTLTexture *host = size.depth <= 1 ? [hostRowsOnCard(to) image:level slice:slice] : nil;
-	const uint64_t src = from.gpuAddress + offset, dst = host ? host.gpuBase + origin.z * host.slicePitch + origin.y * host.rowBytes + origin.x * host.bpp : 0;
+	const uint64_t src = from.gpuAddress + offset;
 	const NSUInteger rowBytes = host ? size.width * host.bpp : 0;
 
-	if (host && from.gpuAddress && offset + bpr * (size.height - 1) + rowBytes <= from.length &&
-	    !((src | bpr | dst | host.rowBytes | rowBytes) & 3)) {
+	if (host && from.gpuAddress && insideBoth(host, origin, size, from, offset, bpr, bpi)) {
 		// Resolve the destination address when the step runs: a render pass recorded after this blit may have moved `to` to VRAM (moveToVram:).
 		[_commandBuffer hold:from];   // (the copy keeps their addresses only)
 		[_commandBuffer hold:to];
@@ -14378,20 +14384,18 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 	}
 	bpi = bpi ?: bpr * size.height;
 	RDNA4MTLTexture *t = size.depth <= 1 || from.textureType == MTLTextureType3D ? cardOnly([cardOnly(from) image:level slice:slice]) : nil;
-	if (t) {
+	if (t && insideBoth(t, origin, size, to, offset, bpr, bpi)) {
 		const NSUInteger depth = MAX(size.depth, (NSUInteger)1);
 		const uint64_t srcAddr = t.gpuBase + origin.z * t.slicePitch + origin.y * t.rowBytes + origin.x * t.bpp, dstAddr = to.gpuAddress + offset;
 		const NSUInteger rowBytes = size.width * t.bpp;
-		if (!((srcAddr | dstAddr | t.rowBytes | bpr | rowBytes) & 3) && !(depth > 1 && ((bpi | t.slicePitch) & 3))) {
-			[_commandBuffer hold:from];
-			[_commandBuffer hold:to];
-			if (depth > 1 && bpr == rowBytes && t.rowBytes == rowBytes && bpi == t.slicePitch && t.slicePitch == size.height * rowBytes)
-				cardRowCopy(_commandBuffer, srcAddr, t.rowBytes, dstAddr, bpr, rowBytes, depth * size.height);
-			else
-				for (NSUInteger z = 0; z < depth; z++)
-					cardRowCopy(_commandBuffer, srcAddr + z * t.slicePitch, t.rowBytes, dstAddr + z * bpi, bpr, rowBytes, size.height);
-			return;
-		}
+		[_commandBuffer hold:from];
+		[_commandBuffer hold:to];
+		if (depth > 1 && bpr == rowBytes && t.rowBytes == rowBytes && bpi == t.slicePitch && t.slicePitch == size.height * rowBytes)
+			cardRowCopy(_commandBuffer, srcAddr, t.rowBytes, dstAddr, bpr, rowBytes, depth * size.height);
+		else
+			for (NSUInteger z = 0; z < depth; z++)
+				cardRowCopy(_commandBuffer, srcAddr + z * t.slicePitch, t.rowBytes, dstAddr + z * bpi, bpr, rowBytes, size.height);
+		return;
 	}
 	[_commandBuffer record:^NSError * {
 		NSError *why = colourOnly(from);
@@ -14411,6 +14415,10 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 		if (toVram) {
 			staged.resize(need);
 			dst = staged.data();
+			const NSUInteger row = (srcTex ? srcTex.bpp : 4) * size.width;
+			if ((size.height > 1 && bpr != row) || (depth > 1 && bpi != row * size.height))   // the bytes between the rows and images stay as they are
+				if (const kern_return_t kr = [(RDNA4MTLBuffer *)to readVramAt:offset into:dst length:need])
+					return rdna4Error(@"reading a buffer from VRAM", kr);
 		}
 		const MTLRegion region = threeD ? MTLRegionMake3D(origin.x, origin.y, origin.z, size.width, size.height, depth)
 		                                : MTLRegionMake2D(origin.x, origin.y, size.width, size.height);
@@ -14531,30 +14539,27 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 		RDNA4MTLTexture *f = [(RDNA4MTLTexture *)from image:fromLevel slice:fromSlice], *t = [(RDNA4MTLTexture *)to image:toLevel slice:toSlice];
 		if (f && t && f.bpp == t.bpp && f.block == t.block && f.samples == 1 && t.samples == 1 && !f.isDepth && !t.isDepth && f.gpuBase && t.gpuBase && !f.shadowed &&
 		    !t.shadowed) {
-			const NSUInteger words = fromOrigin.x || toOrigin.x ? 0 : wholeRowBytes(f, t, size.width);   // (whole narrow rows)
 			const NSUInteger depth = with3D ? MAX(size.depth, (NSUInteger)1) : 1;
 			const NSUInteger fz = from.textureType == MTLTextureType3D ? f.slicePitch : 0;
 			const NSUInteger tz = to.textureType == MTLTextureType3D ? t.slicePitch : 0;
 			const uint64_t srcAddr = f.gpuBase + fromOrigin.z * fz + fromOrigin.y * f.rowBytes + fromOrigin.x * f.bpp;
 			const uint64_t dstAddr = t.gpuBase + toOrigin.z * tz + toOrigin.y * t.rowBytes + toOrigin.x * t.bpp;
-			const NSUInteger copyBytes = words ?: size.width * t.bpp;
-			if (!((srcAddr | dstAddr | f.rowBytes | t.rowBytes | copyBytes | fz | tz) & 3)) {
-				[_commandBuffer hold:from];
-				[_commandBuffer hold:to];
-				if (f.held || t.held) {
-					[_commandBuffer recordDraw:^NSError * {
-						NSError *why = [f.held sync] ?: [t.held sync];
-						if (!why && t.held && size.height && size.width)
-							[t heldRows:(uint32_t)toOrigin.y to:(uint32_t)(toOrigin.y + size.height)
-							       width:(uint32_t)(toOrigin.x + size.width)];
-						return why;
-					}];
-				}
-				for (NSUInteger z = 0; z < depth; z++)
-					cardRowCopy(_commandBuffer, srcAddr + z * fz, f.rowBytes, dstAddr + z * tz, t.rowBytes, copyBytes, size.height);
-				[_commandBuffer drewInto:t];
-				return;
+			const NSUInteger copyBytes = size.width * t.bpp;
+			[_commandBuffer hold:from];
+			[_commandBuffer hold:to];
+			if (f.held || t.held) {
+				[_commandBuffer recordDraw:^NSError * {
+					NSError *why = [f.held sync] ?: [t.held sync];
+					if (!why && t.held && size.height && size.width)
+						[t heldRows:(uint32_t)toOrigin.y to:(uint32_t)(toOrigin.y + size.height)
+						       width:(uint32_t)(toOrigin.x + size.width)];
+					return why;
+				}];
 			}
+			for (NSUInteger z = 0; z < depth; z++)
+				cardRowCopy(_commandBuffer, srcAddr + z * fz, f.rowBytes, dstAddr + z * tz, t.rowBytes, copyBytes, size.height);
+			[_commandBuffer drewInto:t];
+			return;
 		}
 	}
 	// A plane WindowServer only reads whose copy is in VRAM alone (sharedShadow) has no CPU memory, but its pixels are in the IOSurface:
@@ -14686,7 +14691,7 @@ static RDNA4MTLTexture *hostRowsOnCard(id<MTLTexture> t)
 			                            toSlice + s, toLevel + l))
 				continue;
 			if (from.sampleCount == 1 && to.sampleCount == 1 &&   // (else copySamples)
-			    !canCopyImage(from, fromSlice + s, fromLevel + l, to, toSlice + s, toLevel + l, size.width)) {
+			    !canCopyImage(from, fromSlice + s, fromLevel + l, to, toSlice + s, toLevel + l)) {
 				RTRACE(20, @"a texture copy left out: level %lu slice %lu, format %lu type %lu to format %lu type %lu, %lu texels a row",
 				       (unsigned long)(fromLevel + l), (unsigned long)(fromSlice + s), (unsigned long)from.pixelFormat,
 				       (unsigned long)from.textureType, (unsigned long)to.pixelFormat, (unsigned long)to.textureType,
