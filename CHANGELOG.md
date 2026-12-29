@@ -194,6 +194,17 @@ otherwise). The newest version is on top. How versions and branches work is in `
   byte for each text column and does not make room when a wider mode is set first at login, for example 5120x1440 after a 3840x2160 console.
   That can go unnoticed; once it was a panic in `initialize_screen`. The text console now never gets wider than it was. On the RX 9070 XT, macOS Tahoe
   26.6.2: the login that had panicked.
+- **Fixed-function state drawn as an M5 draws it.** 1,500 random states (blending, multisampling, viewports, scissors, depth, stencil,
+  bias, layers, clip distances, points, lines) drawn on both GPUs and compared pixel by pixel. Fixed:
+  - Dual-source blending: an alpha equation of its own went to the green (BGR10A2) or was replaced by the colour's (RGB10A2, RGBA8);
+    a shader with a second source drew its neighbour's colours where the blending took none; pixels at the edges of lines, points and
+    triangles got half of their values from an uncovered neighbour.
+  - A viewport that starts or ends inside a pixel lost that pixel, and a point or a wide line centred past the viewport was dropped
+    whole. Primitives are now cut by the scissor, as far as the rasterizer's fixed point reaches, and not by the clipper.
+  - Alpha to one changed every attachment's alpha and the second source's: attachment 0's only. Alpha to coverage of one sample kept a
+    pixel at exactly 0.5: more than half.
+  - A shader's own depth and a depth bias were kept within the viewport's depth range without depth clamping: within 0..1 only.
+  `test/fixed-state-probe.m` checks each on both.
 
 ## 0.6.0 (2026-12-27)
 

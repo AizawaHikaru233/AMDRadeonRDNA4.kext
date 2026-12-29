@@ -168,7 +168,7 @@ static NSString *kept(Image got, int samples, float alpha, Vec want, Vec clear) 
 			return [NSString stringWithFormat:@"alpha %g: a sample of %g %g %g %g", alpha, g[0], g[1], g[2], g[3]];
 		n += is;
 	}
-	const float mean = (float)n / (N * N), wanted = samples == 1 ? alpha >= 0.5f : alpha * samples;
+	const float mean = (float)n / (N * N), wanted = samples == 1 ? alpha > 0.5f : alpha * samples;
 	return fabsf(mean - wanted) > 0.01f ? [NSString stringWithFormat:@"alpha %g keeps %g of %d samples a pixel, not %g", alpha, mean, samples, wanted] : nil;
 }
 
@@ -196,16 +196,17 @@ static void toOne(void) {
 		d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 		return draw(d, nil, t, nil, nil, nil, c) ?: fetch(t, @"readMs", gA) ?: all(gA, 4, (Vec) { { 128 / 255.f, 64 / 255.f, 32 / 255.f, 1 } });
 	});
-	check(@"4x alpha to one, an integer target left alone", ^NSString * {
-		const Vec w[2] = { { { 1, 2, 3, 40 } } };
-		id<MTLTexture> t = texture(MTLPixelFormatRGBA8Uint, 4);
-		return draw(describe(@"whole", MTLPixelFormatRGBA8Uint, kNone, 4, NO, YES), nil, t, nil, nil, nil, w) ?: fetch(t, @"readUintMs", gA) ?: all(gA, 4, w[0]);
-	});
+	if (![gDevice.name hasPrefix:@"Apple"])   // (whose validation refuses it)
+		check(@"4x alpha to one, an integer target left alone", ^NSString * {
+			const Vec w[2] = { { { 1, 2, 3, 40 } } };
+			id<MTLTexture> t = texture(MTLPixelFormatRGBA8Uint, 4);
+			return draw(describe(@"whole", MTLPixelFormatRGBA8Uint, kNone, 4, NO, YES), nil, t, nil, nil, nil, w) ?: fetch(t, @"readUintMs", gA) ?: all(gA, 4, w[0]);
+		});
 	for (int samples = 1; samples <= 4; samples *= 4)
 		check([NSString stringWithFormat:@"%dx alpha to one, two attachments", samples], ^NSString * {
 			id<MTLTexture> a = texture(kFloat, samples), b = texture(kFloat, samples);
 			return draw(describe(@"two", kFloat, kFloat, samples, NO, YES), nil, a, b, nil, nil, c) ?: fetch(a, reader(samples), gA) ?:
-			       fetch(b, reader(samples), gB) ?: all(gA, samples, (Vec) { { 0.5f, 0.25f, 0.125f, 1 } }) ?: all(gB, samples, (Vec) { { 0.75f, 2, 3, 1 } });
+			       fetch(b, reader(samples), gB) ?: all(gA, samples, (Vec) { { 0.5f, 0.25f, 0.125f, 1 } }) ?: all(gB, samples, (Vec) { { 0.75f, 2, 3, c[1].v[3] } });   // (the first's alone, as an M5)
 		});
 	for (int samples = 1; samples <= kMost; samples *= 2)
 		check([NSString stringWithFormat:@"%dx alpha to coverage, then to one", samples], ^NSString * {
@@ -239,7 +240,7 @@ static void toCoverage(void) {
 					id<MTLTexture> a = texture(kFloat, samples), b = texture(kFloat, samples);
 					what = draw(describe(@"two", kFloat, kFloat, samples, YES, one), nil, a, b, nil, nil, from) ?: fetch(a, reader(samples), gA) ?:
 					       fetch(b, reader(samples), gB) ?: kept(gA, samples, alpha, (Vec) { { 1, 2, 3, one ? 1 : alpha } }, kZero) ?:
-					       kept(gB, samples, alpha, (Vec) { { 4, 5, 6, one ? 1 : 1 - alpha } }, kZero);
+					       kept(gB, samples, alpha, (Vec) { { 4, 5, 6, 1 - alpha } }, kZero);
 					for (int k = 0; k < N * N * samples && !what; k++)
 						if ((gA[k / samples][k % samples].v[0] != 0) != (gB[k / samples][k % samples].v[0] != 0))
 							what = [NSString stringWithFormat:@"alpha %g: the two keep different samples", alpha];

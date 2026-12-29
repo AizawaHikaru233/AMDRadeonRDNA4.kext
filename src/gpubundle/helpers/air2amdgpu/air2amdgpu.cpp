@@ -5647,9 +5647,11 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	bool highAttributes = false;   // it reads one of 16-30 (RDNA4_MTLC_TABLE_ATTRIBUTES_HIGH)
 	const MDNode *controlPoints = nullptr;   // its patch_control_point input: the function that reads one, and what of it
 	// fragment, what the native driver says of the pipeline ($RDNA4_AIR2AMDGPU_ALPHA): 'o' alpha to one; 'z' alpha to coverage takes the alpha
-	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none)
+	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none); '2' its blending takes the
+	// second source (its [[color(0), index(1)]] is ignored without)
 	const char *const alphaEnv = vertex ? nullptr : getenv("RDNA4_AIR2AMDGPU_ALPHA");
 	const bool alphaToOne = alphaEnv && strchr(alphaEnv, 'o'), alphaInZ = alphaEnv && strchr(alphaEnv, 'z');
+	const bool secondSource = !getenv("RDNA4_DRAW_SCRATCH") || (alphaEnv && strchr(alphaEnv, '2'));   // (the PV host never says)
 	bool perSample = false;      // fragment: [[sample_id]], used or not, or a value at the sample: run once a sample (record "PSFL")
 	uint32_t texturesRead = 0;   // bit n: texture n is an argument the shader uses (the blob's "TXRD" record)
 	bool ordered = false;   // it has raster order groups: overlapping fragments take turns (the wait before callAir below)
@@ -5906,7 +5908,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		else if (!vertex && kind == "air.sample_mask")
 			maskMember = static_cast<int>(k);
 		else if (!vertex && kind == "air.render_target" && mdInt(o, 1) == 0 && o->getNumOperands() > 2 && mdInt(o, 2) == 1)
-			dualMember = static_cast<int>(k);
+			dualMember = secondSource ? static_cast<int>(k) : -1;
 		else if (!vertex && kind == "air.render_target" && mdInt(o, 1) == 0) {
 			memberOf[0] = static_cast<int>(k);
 			colourMember = k;
@@ -6343,16 +6345,21 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		return b.CreateCall(mov);
 	};
 	// A colour: as halves, packed two to a word (cut short, as Mesa's), when the host's literal says so for this target, else as floats. The
-	// card blends 8 and 8_8 targets right only from halves (issue 136), and takes a target of 32 bits a pixel or less faster from them.
+	// card blends 8 and 8_8 targets right only from halves (issue 136), and takes a target of 32 bits a pixel or less faster from them. Both
+	// sources of dual-source blending (targets 21 and 22) as the first target; from floats the alpha's equation went to the green or nowhere.
+	// Those in whole-quad mode, as ACO: a pixel whose neighbour is not covered has half of its values in that one's lane.
 	Value *halves = nullptr;
 	auto exportColour = [&](unsigned target, Value *v4, bool last) {
 		BasicBlock *asHalves = BasicBlock::Create(ctx, "halves", f), *asFloats = BasicBlock::Create(ctx, "floats", f), *after = BasicBlock::Create(ctx, "exported", f);
 		halves = halves ?: literal(RDNA4_MTLC_HALF_EXPORTS);
-		b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(halves, 1u << target), b.getInt32(0)), asHalves, asFloats);
+		auto everyLane = [&](Value *x) -> Value * { return target < 21 ? x : b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {f32}, {x}); };
+		for (unsigned k = 0; k < 4 && target >= 21; k++)
+			v4 = b.CreateInsertElement(v4, everyLane(b.CreateExtractElement(v4, k)), k);
+		b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(halves, target < 21 ? 1u << target : 1u), b.getInt32(0)), asHalves, asFloats);
 		b.SetInsertPoint(asHalves);
 		Value *two[2], *undef = PoisonValue::get(f32);
 		for (unsigned k = 0; k < 2; k++)
-			two[k] = b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v4, 2 * k), b.CreateExtractElement(v4, 2 * k + 1)}), f32);
+			two[k] = everyLane(b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v4, 2 * k), b.CreateExtractElement(v4, 2 * k + 1)}), f32));
 		b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(target), b.getInt32(3), two[0], two[1], undef, undef, b.getInt1(last), b.getInt1(last)});
 		b.CreateBr(after);
 		b.SetInsertPoint(asFloats);
@@ -6557,24 +6564,23 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			if (!colour->getType()->isStructTy() || static_cast<unsigned>(depthMember) == colourMember)
 				depthMember = -1;
 			Value *alpha = b.CreateExtractElement(out, 3);   // the first colour's, for alpha to coverage, whichever attachment is drawn
-			// alpha to one: after alpha to coverage took the shader's. An integer's fourth component is no alpha
-			auto withOne = [&](Value *v4, int member) -> Value * {
-				Type *t = colour->getType()->isStructTy() ? cast<StructType>(colour->getType())->getElementType(static_cast<unsigned>(member)) : colour->getType();
-				return alphaToOne && !t->isIntOrIntVectorTy() ? b.CreateInsertElement(v4, ConstantFP::get(f32, 1.0), uint64_t(3)) : v4;
-			};
-			out = withOne(out, static_cast<int>(colourMember));
+			// alpha to one, after alpha to coverage took the shader's: attachment 0's only, and not its second source's (the M5's). An
+			// integer's fourth component is no alpha
+			Type *t = colour->getType()->isStructTy() ? cast<StructType>(colour->getType())->getElementType(colourMember) : colour->getType();
+			if (alphaToOne && attachment == 0 && !t->isIntOrIntVectorTy())
+				out = b.CreateInsertElement(out, ConstantFP::get(f32, 1.0), uint64_t(3));
 			if (writes) {   // the attachment the host draws into, from the table
 				Value *at = b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(RDNA4_MTLC_TABLE_ATTACHMENT)), PointerType::get(ctx, 4));
 				Value *sel = b.CreateAlignedLoad(i32, at, Align(4));
 				for (unsigned n = 0; n < 8; n++)
 					if ((writes >> n & 1) && static_cast<unsigned>(memberOf[n]) != colourMember)
 						out = b.CreateSelect(b.CreateICmpEQ(sel, b.getInt32(n)),
-						                     withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n]), out);
+						                     toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), out);
 			}
-			{   // alpha to coverage, one sample a pixel: kept when the table's flag is 0 or the alpha is at least 0.5 (bit 0)
+			{   // alpha to coverage, one sample a pixel: kept when the table's flag is 0 or the alpha is more than 0.5 (bit 0; the M5's)
 				Value *at = b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(RDNA4_MTLC_TABLE_ALPHA_TO_COVERAGE)), PointerType::get(ctx, 4));
 				Value *on = b.CreateICmpNE(b.CreateAnd(b.CreateAlignedLoad(i32, at, Align(4)), 1), b.getInt32(0));
-				b.CreateIntrinsic(Intrinsic::amdgcn_kill, {}, {b.CreateOr(b.CreateNot(on), b.CreateFCmpOGE(alpha, ConstantFP::get(f32, 0.5)))});
+				b.CreateIntrinsic(Intrinsic::amdgcn_kill, {}, {b.CreateOr(b.CreateNot(on), b.CreateFCmpOGT(alpha, ConstantFP::get(f32, 0.5)))});
 			}
 			// (behind that discard: a pixel it drops writes no depth, stencil or sample mask either)
 			if (depthMember >= 0 || stencil || mask || alphaInZ)
@@ -6582,25 +6588,25 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			if (dualMember >= 0 && colour->getType()->isStructTy()) {
 				// Both sources to the dual-source targets (21, 22), swizzled as gfx11+ wants them: Mesa's ac_build_dual_src_blend_swizzle (the
 				// first source's odd and even lanes swapped, the even lanes swapped between the sources, the first's lanes swapped back)
-				Value *second = withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(dualMember))), dualMember);
+				Value *second = toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(dualMember)));
 				Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_hi, {}, {b.getInt32(-1), b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)})});
 				Value *even = b.CreateICmpEQ(b.CreateAnd(lane, 1), b.getInt32(0));
 				auto swapPairs = [&](Value *v) { return b.CreateIntrinsic(Intrinsic::amdgcn_mov_dpp8, {i32}, {v, b.getInt32(0xde54c1)}); };
-				Value *c0[4], *c1[4];
+				Value *first = PoisonValue::get(v4f32), *other = first;
 				for (unsigned k = 0; k < 4; k++) {
 					Value *s0 = swapPairs(b.CreateBitCast(b.CreateExtractElement(out, k), i32)), *s1 = b.CreateBitCast(b.CreateExtractElement(second, k), i32);
 					Value *t0 = s0;
 					s0 = b.CreateSelect(even, s1, s0);
 					s1 = b.CreateSelect(even, t0, s1);
-					c0[k] = b.CreateBitCast(swapPairs(s0), f32);
-					c1[k] = b.CreateBitCast(s1, f32);
+					first = b.CreateInsertElement(first, b.CreateBitCast(swapPairs(s0), f32), k);
+					other = b.CreateInsertElement(other, b.CreateBitCast(s1, f32), k);
 				}
-				b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(21), b.getInt32(15), c0[0], c0[1], c0[2], c0[3], b.getFalse(), b.getTrue()});
-				b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(22), b.getInt32(15), c1[0], c1[1], c1[2], c1[3], b.getTrue(), b.getTrue()});
+				exportColour(21, first, false);
+				exportColour(22, other, true);
 			} else if (together) {   // mrt0 .. mrtn-1; done and the valid mask on the last only
 				const unsigned targets = __builtin_popcount(together);
 				for (unsigned n = 0; n < targets; n++)
-					exportColour(n, !n ? out : several >> n & 1 ? withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n])
+					exportColour(n, !n ? out : several >> n & 1 ? toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n])
 					                                            : Constant::getNullValue(v4f32), n + 1 == targets);
 			} else {
 				exportColour(0, out, true);   // mrt0 (missing components 0, alpha 1)

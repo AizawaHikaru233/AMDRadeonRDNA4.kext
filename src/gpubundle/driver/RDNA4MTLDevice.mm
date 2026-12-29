@@ -6652,15 +6652,23 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 
 // What a fragment function's translation takes from its render pipeline (RDNA4_AIR2AMDGPU_ALPHA, part of a translation's keys): alpha to one,
 // and alpha to coverage of several samples where the alpha is not MRT0's: with alpha to one, several attachments (drawn one at a time) or no
-// attachment 0. 0 for nearly every pipeline, and for every other stage.
-enum { kAlphaToOne = 1, kAlphaInZ = 2,
+// attachment 0; and whether its blending takes a second source: a function's [[color(0), index(1)]] is ignored without (RADV's
+// radv_is_dual_src_enabled), or both sources' lanes, exchanged for the blender, are drawn as they are. 0 for nearly every pipeline, and for
+// every other stage.
+enum { kAlphaToOne = 1, kAlphaInZ = 2, kSecondSource = 8,
        kLargeGroups = 4 };   // (in the same place, a kernel's: for groups of up to 1024 threads whatever it spills, -forLargeGroups)
 static unsigned alphaOf(MTLRenderPipelineDescriptor *desc)
 {
 	BOOL inZ = desc.alphaToOneEnabled || desc.colorAttachments[0].pixelFormat == MTLPixelFormatInvalid;
 	for (NSUInteger k = 1; k < 8; k++)
 		inZ |= desc.colorAttachments[k].pixelFormat != MTLPixelFormatInvalid;
-	return (desc.alphaToOneEnabled ? kAlphaToOne : 0) | (inZ && desc.alphaToCoverageEnabled && desc.rasterSampleCount > 1 ? kAlphaInZ : 0);
+	MTLRenderPipelineColorAttachmentDescriptor *first = desc.colorAttachments[0];
+	auto takesSecond = [](MTLBlendOperation op, MTLBlendFactor source, MTLBlendFactor destination) {   // (the smaller and the larger take no factors)
+		return op != MTLBlendOperationMin && op != MTLBlendOperationMax && MAX(source, destination) >= MTLBlendFactorSource1Color;
+	};
+	const BOOL second = first.blendingEnabled && (takesSecond(first.rgbBlendOperation, first.sourceRGBBlendFactor, first.destinationRGBBlendFactor) ||
+	                                              takesSecond(first.alphaBlendOperation, first.sourceAlphaBlendFactor, first.destinationAlphaBlendFactor));
+	return (desc.alphaToOneEnabled ? kAlphaToOne : 0) | (second ? kSecondSource : 0) | (inZ && desc.alphaToCoverageEnabled && desc.rasterSampleCount > 1 ? kAlphaInZ : 0);
 }
 
 // The translator: $RDNA4_AIR2AMDGPU, else the bundle's own (Contents/Helpers: the translator these functions need, ray queries say), else
@@ -7120,11 +7128,15 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		                   NULL };
 	const unsigned env = translatorEnv(stage, alpha, device.gpu, colours);
 	const std::string together = std::to_string(MAX(env >> 16, 1u));
+	std::string letters;
+	if (alpha & kAlphaToOne) letters += 'o';
+	if (alpha & kAlphaInZ) letters += 'z';
+	if (alpha & kSecondSource) letters += '2';
 	const struct { const char *name, *value; } settings[] = {
 		{ "RDNA4_DRAW_SCRATCH", "1" },   // (gfxScratch; it only turns refusals into translations, so no part of the cache's key)
 		{ "RDNA4_AIR2AMDGPU_MRT", env & 1 ? together.c_str() : NULL },
 		{ "RDNA4_ALLOW_SCRATCH", env & 2 ? "1" : NULL },   // (translatorEnv)
-		{ "RDNA4_AIR2AMDGPU_ALPHA", (alpha & 3) == kAlphaToOne ? "o" : (alpha & 3) == kAlphaInZ ? "z" : alpha & 3 ? "oz" : NULL },
+		{ "RDNA4_AIR2AMDGPU_ALPHA", letters.empty() ? NULL : letters.c_str() },
 		{ "RDNA4_AIR2AMDGPU_GROUPS", alpha & kLargeGroups ? NULL : "512" },
 	};
 	std::string request;
@@ -20399,6 +20411,38 @@ static uint32_t putDispatch(uint32_t *ib, const uint32_t groups[3], uint64_t cou
 	return nil;
 }
 
+// The pixels {left, top, right, bottom} (the last two outside; none: not left < right and top < bottom) of a target that a viewport and a
+// scissor rectangle leave to a draw: the viewport's edges are rounded outward, as the M5's are (and RADV's radv_scissor_from_viewport)
+struct PixelRect { uint32_t left, top, right, bottom; };
+static PixelRect pixelsOf(const float v[4], const uint32_t scissor[4], uint32_t width, uint32_t height)
+{
+	auto from = [&](int k) { return (uint32_t)fminf(fmaxf(floorf(fminf(v[k], v[k] + v[2 + k])), scissor[k]), 65535); };
+	auto to = [&](int k, uint32_t size) { return (uint32_t)fmaxf(fminf(ceilf(fmaxf(v[k], v[k] + v[2 + k])), MIN(scissor[k] + scissor[2 + k], size)), 0); };
+	return { from(0), from(1), to(0, width), to(1, height) };
+}
+
+// How far past a viewport's edges, in halves of its size, a draw's primitives are left whole for the scissor to cut (`clip`: as far as the
+// rasterizer's fixed point of 1/256 of a pixel reaches), and where one is dropped unseen (`discard`: half its width further out for a line,
+// any size for a point). x, y. RADV's ac_compute_guardband with no PA_SU_HARDWARE_SCREEN_OFFSET; of several viewports, the narrowest band.
+struct GuardBand { float clip[2], discard[2]; };
+static GuardBand guardBand(const RDNA4Draw *d)
+{
+	const float beyond = d->type == 0 ? 8191.875f : d->type <= 2 || d->lines ? 1 : 0;
+	const uint32_t n = d->several ? d->several->viewports : 0;
+	GuardBand band;
+	for (int k = 0; k < 2; k++) {
+		band.clip[k] = INFINITY, band.discard[k] = 1;
+		for (uint32_t i = 0; i < MAX(n, 1u); i++) {
+			const float *v = n ? d->several->viewport[i].rect : d->viewport, half = fmaxf(fabsf(v[2 + k] / 2), 0.5f), centre = v[k] + v[2 + k] / 2;
+			band.clip[k] = fminf(band.clip[k], (32768 - fabsf(centre)) / half);
+			band.discard[k] = fmaxf(band.discard[k], 1 + beyond / (2 * half));
+		}
+		band.clip[k] = fmaxf(band.clip[k], 1);
+		band.discard[k] = fminf(band.discard[k], band.clip[k]);
+	}
+	return band;
+}
+
 // One draw, submitted (not waited for: drainGfx): the PV host's runDraw for a single-sampled target of a colourInfo format, blended or not.
 // PA_SC_BINNER_CNTL_0 with binning on: bins whose pixels the colour and depth blocks' caches hold (RADV's radv_gfx10_compute_bin_size with this
 // card's 16 render backends and 32 L2 channels), 128x128 at least (gfx12). An overdrawn RGBA16Float target went at half the rate without.
@@ -20559,8 +20603,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	const bool alphaAlone = noColour && p.alphaInZ && t.samples > 1;
 	const uint32_t emptyFormat = noColour && ((p.rasterOrdered && !depthOut) || (!p.keepsPixels && !toZ) || alphaAlone) ? (ps[7] >> 31 ? 1u : exportFormat) : 0u;
 	const uint32_t targetMask = noColour ? 0u : mask | besideMask;
-	uint32_t sx = d->scissor[0], sy = d->scissor[1], sx2 = MIN(sx + d->scissor[2], (uint32_t)t.width), sy2 = MIN(sy + d->scissor[3], (uint32_t)t.height);
-	const bool outside = sx >= sx2 || sy >= sy2;
+	auto [sx, sy, sx2, sy2] = pixelsOf(d->viewport, d->scissor, (uint32_t)t.width, (uint32_t)t.height);
+	const bool outside = !(d->several && d->several->viewports) && (sx >= sx2 || sy >= sy2);
 	if (outside && !vertexWrites)
 		return nil;   // nothing inside the scissor rectangle
 	// Every primitive dropped behind the vertex stage: rasterization off, or an empty scissor with a vertex function that writes memory (its
@@ -20571,6 +20615,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	const uint64_t rings = self.gfxRings;
 	const uint32_t width = (uint32_t)t.width, height = (uint32_t)t.height, pitch = t.tiled ? width : (uint32_t)(t.rowBytes / t.bpp);
 	const float *v = d->viewport;
+	const GuardBand guard = guardBand(d);
 	const BOOL perSample = p.perSample && logSamples, alphaMask = p.alphaToCoverage && logSamples && (!noColour || p.alphaInZ);
 	bool linear = targetMask && logSamples == 0 && !t.tiled;
 	uint32_t pixelBytes = place ? 0 : t.bpp;
@@ -20613,6 +20658,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		{ 0x69, 0x94, sx | sy << 16 }, { 0x69, 0x95, (sx2 - 1) | (sy2 - 1) << 16 },   // PA_SC_VPORT_SCISSOR_0_TL, _BR: the scissor, BR inclusive
 		{ 0x69, 0x10f, floatBits(v[2] / 2) }, { 0x69, 0x110, floatBits(v[0] + v[2] / 2) },    // PA_CL_VPORT_XSCALE, XOFFSET
 		{ 0x69, 0x111, floatBits(-v[3] / 2) }, { 0x69, 0x112, floatBits(v[1] + v[3] / 2) },   // YSCALE (Metal's y up), YOFFSET
+		{ 0x69, 0x10b, floatBits(guard.clip[1]) }, { 0x69, 0x10c, floatBits(guard.discard[1]) },   // PA_CL_GB_VERT_CLIP_ADJ, VERT_DISC_ADJ
+		{ 0x69, 0x10d, floatBits(guard.clip[0]) }, { 0x69, 0x10e, floatBits(guard.discard[0]) },   // HORZ_CLIP_ADJ, HORZ_DISC_ADJ
 		{ 0x79, 0x242, kPrimitive[d->type][0] }, { 0x79, 0x266, kPrimitive[d->type][1] },     // VGT_PRIMITIVE_TYPE, VGT_GS_OUT_PRIM_TYPE
 		// SPI_SHADER_GS_OUT_CONFIG_PS: VS_EXPORT_COUNT, NUM_INTERP, or NO_PC_EXPORT; PRIM_EXPORT_COUNT and NUM_PRIM_INTERP the primitive's id
 		{ 0x76, 0x31, p.primitiveId ? (MAX(outs, 1u) - 1) | 1u << 5 | (ins - 1) << 11 | 1u << 17 : outs ? (outs - 1) | ins << 11 : 0x400u },
@@ -20621,8 +20668,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		{ 0x69, 0x1d8, dualSource ? 0u : blend[2] ? both.opt : 0x06000600u },   // SX_MRT0_BLEND_OPT: else BLEND_DISABLED; NONE for dual source
 		{ 0x69, 0x216, dualSource ? 0x00cc0011u : 0x00cc0010u },         // CB_COLOR_CONTROL: ROP3 copy, MODE normal; DISABLE_DUAL_QUAD
 		{ 0x69, 0x214, targetMask },   // CB_TARGET_MASK
-		// SPI_SHADER_COL_FORMAT: every target the code exports to, FP16_ABGR or 32_ABGR (both sources of dual-source blending 32_ABGR)
-		{ 0x69, 0x195, noColour && exports == 1 ? emptyFormat : dualSource ? 0x99u : exportFormat },
+		// SPI_SHADER_COL_FORMAT: every target the code exports to, FP16_ABGR or 32_ABGR (both sources of dual-source blending alike)
+		{ 0x69, 0x195, noColour && exports == 1 ? emptyFormat : dualSource ? exportFormat * 0x11 : exportFormat },
 		{ 0x69, 0x1d5, downconvert }, { 0x69, 0x1d6, epsilon },          // SX_PS_DOWNCONVERT, SX_BLEND_OPT_EPSILON
 		{ 0x69, 0x215, emptyFormat && !alphaAlone ? 0u : exports > 1 ? 0xffffffffu >> (32 - 4 * exports) : dualSource ? 0xffu : 0xfu },   // CB_SHADER_MASK: the exports' channels
 		// DB_SHADER_CONTROL; with the shader's depth Z_EXPORT_ENABLE and LATE_Z (Z_ORDER 0), its stencil likewise (STENCIL_TEST_VAL_EXPORT_ENABLE),
@@ -20734,7 +20781,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	} else if (_hwHizEnabled || !_batchPreambleSet) {
 		PUT(0xc0016900u), PUT(0x2e5), PUT(0);                 // PA_SC_HIZ_INFO: SURFACE_ENABLE=0 (also on each batch's first draw: shared ring)
 	}
-	{   // the viewport's depth range: z = znear + ndc z (Metal's 0..1) * (zfar - znear), kept between the two. Without a depth texture too: a
+	{   // the viewport's depth range: z = znear + ndc z (Metal's 0..1) * (zfar - znear). Kept between the two where depths are clamped, else
+		// within 0..1 (as the M5's: a depth bias and a shader's own depth go past the viewport's range). Without a depth texture too: a
 		// fragment function reads it as [[position]].z, and the stream's own scale is OpenGL's, 0.75 for 0.5
 		// OpenGL's ndc z is -1..1 (DX_CLIP_SPACE_DEF off). Its renderer hands over the middle of its depth range as znear and the far end as
 		// zfar, so scale and offset are Metal's, and the depths kept start as far before the middle as zfar is past it. Clipped as Metal's,
@@ -20742,7 +20790,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		const bool gl = d->openGLClip;
 		const float zn = d->depthRange[0], zf = d->depthRange[1], from = gl ? 2 * zn - zf : zn;
 		PUT(0xc0026900u), PUT(0x113), PUT(floatBits(zf - zn)), PUT(floatBits(zn));   // PA_CL_VPORT_ZSCALE, ZOFFSET
-		PUT(0xc0026900u), PUT(0x115), PUT(floatBits(fminf(from, zf))), PUT(floatBits(fmaxf(from, zf)));   // PA_SC_VPORT_ZMIN_0, ZMAX_0
+		PUT(0xc0026900u), PUT(0x115), PUT(floatBits(d->depthClamp ? fminf(from, zf) : 0)), PUT(floatBits(d->depthClamp ? fmaxf(from, zf) : 1));   // PA_SC_VPORT_ZMIN_0, ZMAX_0
 	}
 	if (depthBias) {   // PA_SU_POLY_OFFSET_DB_FMT_CNTL, CLAMP, FRONT_SCALE, FRONT_OFFSET, BACK_SCALE, BACK_OFFSET (RADV's radv_emit_depth_bias): the
 		// slope times 16; the unit 2^-16 for Depth16Unorm, else that of the depth's float (NEG_NUM_DB_BITS -23, DB_IS_FLOAT_FMT)
@@ -20792,16 +20840,16 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	if (const uint32_t n = several ? several->viewports : 0) {   // PA_SC_VPORT_SCISSOR_n_TL, _BR, then the eight registers of each viewport, as above
 		PUT(0xc0006900u | 2 * n << 16), PUT(0x094);
 		for (uint32_t i = 0; i < n; i++) {
-			const uint32_t *r = several->viewport[i].scissor, x2 = MIN(r[0] + r[2], width), y2 = MIN(r[1] + r[3], height);
-			const bool any = r[0] < x2 && r[1] < y2;   // (else empty as RADV's: the bottom right is inclusive)
-			PUT(any ? r[0] | r[1] << 16 : 0x00010001u), PUT(any ? (x2 - 1) | (y2 - 1) << 16 : 0);
+			const auto [x, y, x2, y2] = pixelsOf(several->viewport[i].rect, several->viewport[i].scissor, width, height);
+			const bool any = x < x2 && y < y2;   // (else empty as RADV's: the bottom right is inclusive)
+			PUT(any ? x | y << 16 : 0x00010001u), PUT(any ? (x2 - 1) | (y2 - 1) << 16 : 0);
 		}
 		PUT(0xc0006900u | 8 * n << 16), PUT(0x10f);
 		for (uint32_t i = 0; i < n; i++) {
 			const float *r = several->viewport[i].rect, zn = several->viewport[i].range[0], zf = several->viewport[i].range[1];
 			const float from = d->openGLClip ? 2 * zn - zf : zn;
 			PUT(floatBits(r[2] / 2)), PUT(floatBits(r[0] + r[2] / 2)), PUT(floatBits(-r[3] / 2)), PUT(floatBits(r[1] + r[3] / 2));
-			PUT(floatBits(zf - zn)), PUT(floatBits(zn)), PUT(floatBits(fminf(from, zf))), PUT(floatBits(fmaxf(from, zf)));
+			PUT(floatBits(zf - zn)), PUT(floatBits(zn)), PUT(floatBits(d->depthClamp ? fminf(from, zf) : 0)), PUT(floatBits(d->depthClamp ? fmaxf(from, zf) : 1));
 		}
 	}
 	PUT(0xc0016900u), PUT(0x191), PUT(p.sprite ? 0x86bu : 0x869u);   // SPI_INTERP_CONTROL_0
