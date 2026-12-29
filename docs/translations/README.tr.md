@@ -638,7 +638,7 @@ Programlar: `test/metal-bench.m`, `test/ray-bench.m` ve `test/mlx-matmul.cpp`.
   hesaplanır. Diğer konektörlerde ve daha geniş modlarda, kext'in kendi tablosunda zamanlama yoksa ekran daha yavaş bir modda
   kalır. Monitörün adını ve logdaki `modes:` satırlarını içeren bir issue, eklenmesi için yeterlidir.
 - Display Stream Compression (DSC; 120, 144 ve 240 Hz'de 3840x2160 gibi modlar için) yalnızca DisplayPort önyükleme ekranında,
-  kartın ilk DisplayPort konnektöründe ve OpenCore konsolu modun kendi boyutundayken çalışır. İkinci bir ekranın yanında 240 Hz'de
+  kartın ilk DisplayPort konnektöründe ve OpenCore konsolu modun kendi boyutundayken çalışır. Bağlı tek ekran buysa daha küçük bir konsol da yeterlidir. İkinci bir ekranın yanında 240 Hz'de
   4K eksik olabilir. DSC ikinci bir ekranda çalışmaz.
 - OpenCore konsolundan büyük modlar DisplayPort önyükleme ekranında yalnızca bağlı tek ekran o olduğunda çalışır. HDMI önyükleme
   ekranı, pasif bir DP++ adaptörünün arkasındaki 4K monitör dışında, konsolun boyutunda kalır. OpenCore'un `Resolution` ayarını

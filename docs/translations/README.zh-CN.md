@@ -462,7 +462,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 - 在 Tahoe 上，启动时未连接的显示器在之后接入时不会点亮：请接好它再重启。（`rdna4-accelbare=0` 会像 Tahoe 之前那样把未使用的端口展示给 WindowServer，那时这样是可行的；尚未在 Tahoe 上尝试。）
 - 不使用 DSC 的高速 DisplayPort 模式只会为接在显卡第一个 DisplayPort 接口上的启动显示器计算，最高 3840x2160。在其他接口上，或使用更宽的模式时，如果 kext 自己的表中没有相应时序，显示器会停留在较慢的模式。提交一个包含显示器名称和日志中 `modes:` 行的 issue，即可添加。
-- 显示流压缩（DSC，用于 3840x2160 120 Hz、144 Hz 和 240 Hz 等模式）只能在 DisplayPort 启动显示器上工作，该显示器须接在显卡的第一个 DisplayPort 接口上，且 OpenCore 控制台的尺寸须与该模式一致。接有第二台显示器时，4K 240 Hz 可能不会出现。DSC 在第二台显示器上不可用。
+- 显示流压缩（DSC，用于 3840x2160 120 Hz、144 Hz 和 240 Hz 等模式）只能在 DisplayPort 启动显示器上工作，该显示器须接在显卡的第一个 DisplayPort 接口上，且 OpenCore 控制台的尺寸须与该模式一致。如果只连接了这一台显示器，较小的控制台也可以。接有第二台显示器时，4K 240 Hz 可能不会出现。DSC 在第二台显示器上不可用。
 - DisplayPort 启动显示器上大于 OpenCore 控制台的模式仅在它是唯一连接的显示器时可用。HDMI 启动显示器保持控制台的尺寸，接在被动 DP++ 转接头后面的 4K 显示器除外。将 OpenCore 的 `Resolution` 设为 `Max` 可以避免这两个问题。
 - 不支持 DisplayPort MST（菊花链显示器、MST 集线器和扩展坞）。
 - 不支持 HDMI 2.1（FRL）：HDMI 最高 600 MHz，即 3840x2160 60 Hz。

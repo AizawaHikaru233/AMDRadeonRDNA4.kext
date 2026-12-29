@@ -461,7 +461,7 @@ tools/vm/vm-opencore.sh --kext "$(make -s product-dir VMTEST=1)"/AMDRadeonRDNA4.
 
 - Tahoe では、起動時に接続されていなかったディスプレイを後から接続しても点灯しません。接続した状態で再起動してください。（`rdna4-accelbare=0` にすると Tahoe より前と同様に未使用ポートを WindowServer に見せます。Tahoe より前ではこれで動作しますが、Tahoe では未試行です。）
 - DSC を使わない高速な DisplayPort モードのタイミングを計算できるのは、カードの最初の DisplayPort コネクタに接続したブートディスプレイだけで、3840x2160 までです。ほかのコネクタや、より幅の広いモードでは、kext 自身のテーブルにタイミングがなければ、ディスプレイは低速なモードのままになります。モニター名とログの `modes:` 行を添えた issue があれば追加します。
-- Display Stream Compression（DSC。3840x2160 の 120 Hz、144 Hz、240 Hz などのモード向け）は、カードの 1 番目の DisplayPort コネクターに接続した DisplayPort ブートディスプレイで、OpenCore コンソールがそのモードと同じサイズの場合にのみ動作します。2 台目のディスプレイがあると、4K 240 Hz が表示されないことがあります。2 台目のディスプレイでは DSC は動作しません。
+- Display Stream Compression（DSC。3840x2160 の 120 Hz、144 Hz、240 Hz などのモード向け）は、カードの 1 番目の DisplayPort コネクターに接続した DisplayPort ブートディスプレイで、OpenCore コンソールがそのモードと同じサイズの場合にのみ動作します。接続されているディスプレイがその 1 台だけの場合は、より小さいコンソールでも動作します。2 台目のディスプレイがあると、4K 240 Hz が表示されないことがあります。2 台目のディスプレイでは DSC は動作しません。
 - OpenCore コンソールより大きいモードは、DisplayPort ブートディスプレイだけが接続されている場合に限り動作します。HDMI ブートディスプレイは、パッシブ DP++ アダプター経由の 4K モニターを除き、コンソールのサイズのままです。OpenCore の `Resolution` を `Max` に設定すれば、どちらの問題も避けられます。
 - DisplayPort MST（デイジーチェーン接続のモニター、MST ハブやドック）には対応していません。
 - HDMI 2.1（FRL）には対応していません。HDMI は 600 MHz、3840x2160 60 Hz までです。

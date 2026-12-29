@@ -652,7 +652,7 @@ Programy to `test/metal-bench.m`, `test/ray-bench.m` i `test/mlx-matmul.cpp`.
   Na innych złączach i w szerszych trybach ekran pozostaje w wolniejszym trybie, jeśli tabela kexta nie zawiera danego czasu.
   Wystarczy zgłoszenie z nazwą monitora i liniami `modes:` z logu, żeby został dodany.
 - Display Stream Compression (DSC, dla trybów takich jak 3840x2160 przy 120, 144 i 240 Hz) działa tylko na rozruchowym
-  wyświetlaczu DisplayPort, na pierwszym złączu DisplayPort karty, z konsolą OpenCore w rozmiarze samego trybu. Obok
+  wyświetlaczu DisplayPort, na pierwszym złączu DisplayPort karty, z konsolą OpenCore w rozmiarze samego trybu. Mniejsza konsola wystarczy, gdy jest to jedyny podłączony wyświetlacz. Obok
   drugiego wyświetlacza może brakować trybu 4K przy 240 Hz. DSC nie działa na drugim wyświetlaczu.
 - Tryby większe niż konsola OpenCore działają na rozruchowym wyświetlaczu DisplayPort tylko wtedy, gdy jest to jedyny
   podłączony wyświetlacz. Rozruchowy wyświetlacz HDMI pozostaje w rozmiarze konsoli, z wyjątkiem monitora 4K za pasywnym

@@ -638,7 +638,7 @@ Die Programme sind `test/metal-bench.m`, `test/ray-bench.m` und `test/mlx-matmul
   Kexts das Timing nicht enthält. Ein Issue mit dem Namen des Monitors und den `modes:`-Zeilen des Logs genügt, damit es
   aufgenommen wird.
 - Display Stream Compression (DSC, für Modi wie 3840x2160 mit 120, 144 und 240 Hz) funktioniert nur auf dem DisplayPort-Boot-Display,
-  am ersten DisplayPort-Anschluss der Karte, mit der OpenCore-Konsole in der Größe des Modus selbst. 4K mit 240 Hz kann neben einem zweiten
+  am ersten DisplayPort-Anschluss der Karte, mit der OpenCore-Konsole in der Größe des Modus selbst. Eine kleinere Konsole genügt, wenn kein anderes Display angeschlossen ist. 4K mit 240 Hz kann neben einem zweiten
   Display fehlen. DSC funktioniert nicht auf einem zweiten Display.
 - Modi, die größer als die OpenCore-Konsole sind, funktionieren auf einem DisplayPort-Boot-Display nur, wenn es das einzige angeschlossene
   Display ist. Ein HDMI-Boot-Display bleibt bei der Größe der Konsole, außer bei einem 4K-Monitor hinter einem passiven DP++-Adapter. Steht

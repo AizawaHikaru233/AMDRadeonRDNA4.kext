@@ -36,6 +36,20 @@ otherwise). The newest version is on top. How versions and branches work is in `
   lines after a wake), and the pointer's image is put back (a square of noise beside it). LuisFellp: two sleeps in a row at 2560x1440,
   144 Hz, macOS 26.7.5. Here, macOS Tahoe 26.6.2 with a 4K DisplayPort monitor beside a 1080p one: a sleep, and one more with
   the table made wrong on purpose, which the VBIOS's wiring put right.
+- **A DisplayPort display's link is looked at after display sleep** (found by LuisFellp in issue #216). Turning the boot display on again
+  only woke the monitor and started the stream: a link that had dropped meanwhile left it without a signal. The checks that follow an
+  unplugged cable, 3, 7, 15 and 30 s after, now follow display sleep too, and light the display again where the link is gone. Tested with a
+  kext that turns the transmitter off with the display, on an RX 9070 XT, macOS Tahoe 26.6.2: the link was back at 3840x2160, 60 Hz
+  uncompressed and 144 Hz over DSC. Whether this was the reported case is not known.
+- **Fragment functions that write memory run for hidden pixels too** (#232, shaderforge), as Metal asks, also where hierarchical depth rejects
+  them, unless they say `[[early_fragment_tests]]`. `test/early-fragment-probe.m`: 12 of 144 cases wrong before, 0 now.
+- **Hierarchical depth in passes with a stencil** (#233, shaderforge), for draws that do not test it: hidden pixels at about 2590 Gpixel/s
+  instead of 625. `test/hiz-probe.m`: 0 of 1470 cases wrong, with and without it.
+- **Integer textures at an explicit LOD in vertex and fragment functions** (#234, shaderforge): negative texels came from the next level.
+  `test/argument-lod-probe.m`: 16 of 40 cases wrong before, 0 of 160 now.
+- **Dynamic libraries in render and mesh pipelines** (#235, shaderforge); `supportsRenderDynamicLibraries` says YES. Such a pipeline's draws
+  were left out before. Two libraries may have helpers of one name now, for kernels too. `test/render-dynamic-library-probe.m`: 39 cases, 0
+  wrong.
 - **Model files in the card's memory** (#219, shaderforge). A file mapped only for reading, from 64 MiB (llama.cpp's models), is copied into
   VRAM when an app wraps it in a buffer, as long as 1 GiB stays free: read at 13.5 GB/s instead of 1.2 GB/s in
   `test/weights-overflow-probe.m`. `RDNA4_FILE_VRAM=0`: over PCIe as before.

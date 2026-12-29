@@ -641,7 +641,7 @@ Programmen är `test/metal-bench.m`, `test/ray-bench.m` och `test/mlx-matmul.cpp
   andra kontakter, och i bredare lägen, stannar skärmen i ett långsammare läge om kextens egen tabell saknar timingen. Ett issue
   med skärmens namn och loggens `modes:`-rader räcker för att få den tillagd.
 - Display Stream Compression (DSC, för lägen som 3840x2160 i 120, 144 och 240 Hz) fungerar bara på DisplayPort-boot-skärmen,
-  på kortets första DisplayPort-kontakt, med OpenCore-konsolen i lägets egen storlek. 4K i 240 Hz kan saknas bredvid en
+  på kortets första DisplayPort-kontakt, med OpenCore-konsolen i lägets egen storlek. En mindre konsol räcker när skärmen är den enda anslutna. 4K i 240 Hz kan saknas bredvid en
   andra skärm. DSC fungerar inte på en andra skärm.
 - Lägen större än OpenCore-konsolen fungerar på en DisplayPort-boot-skärm bara när den är den enda anslutna skärmen. En
   HDMI-boot-skärm stannar i konsolens storlek, utom en 4K-bildskärm bakom en passiv DP++-adapter. Med OpenCores `Resolution`

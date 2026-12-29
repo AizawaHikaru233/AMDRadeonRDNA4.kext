@@ -635,7 +635,7 @@ Forritin eru `test/metal-bench.m`, `test/ray-bench.m` og `test/mlx-matmul.cpp`.
   öðrum tengjum, og í breiðari skjáhömum, helst skjárinn í hægari ham nema tímasetningin sé í töflu kext-ins. Issue með nafni
   skjásins og `modes:`-línum annálsins nægir til að fá henni bætt við.
 - Display Stream Compression (DSC, fyrir skjáhami eins og 3840x2160 á 120, 144 og 240 Hz) virkar aðeins á DisplayPort-ræsiskjánum,
-  á fyrsta DisplayPort-tengi kortsins, með OpenCore-stjórnborðið (console) í sömu stærð og skjáhamurinn. 4K á 240 Hz getur vantað
+  á fyrsta DisplayPort-tengi kortsins, með OpenCore-stjórnborðið (console) í sömu stærð og skjáhamurinn. Minna stjórnborð nægir þegar enginn annar skjár er tengdur. 4K á 240 Hz getur vantað
   þegar annar skjár er tengdur. DSC virkar ekki á öðrum skjánum.
 - Skjáhamir stærri en OpenCore-stjórnborðið virka á DisplayPort-ræsiskjá aðeins þegar hann er eini tengdi skjárinn. HDMI-ræsiskjár
   helst í stærð stjórnborðsins, nema 4K-skjár á bak við óvirkt DP++-millistykki. Sé `Resolution` í OpenCore stillt á `Max` er

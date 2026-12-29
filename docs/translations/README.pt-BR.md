@@ -636,7 +636,7 @@ Os programas são `test/metal-bench.m`, `test/ray-bench.m` e `test/mlx-matmul.cp
   3840x2160. Em outros conectores, e em modos mais largos, a tela fica em um modo mais lento se a tabela do kext não tiver o
   timing. Uma issue com o nome do monitor e as linhas `modes:` do log basta para que ele seja adicionado.
 - O Display Stream Compression (DSC, para modos como 3840x2160 a 120, 144 e 240 Hz) só funciona na tela de inicialização DisplayPort,
-  no primeiro conector DisplayPort da placa, com o console do OpenCore no tamanho do próprio modo. O 4K a 240 Hz pode
+  no primeiro conector DisplayPort da placa, com o console do OpenCore no tamanho do próprio modo. Um console menor basta quando a tela é a única conectada. O 4K a 240 Hz pode
   faltar ao lado de uma segunda tela. O DSC não funciona numa segunda tela.
 - Modos maiores que o console do OpenCore só funcionam numa tela de inicialização DisplayPort quando ela é a única tela conectada.
   Uma tela de inicialização HDMI fica no tamanho do console, exceto um monitor 4K atrás de um adaptador DP++ passivo. Definir
