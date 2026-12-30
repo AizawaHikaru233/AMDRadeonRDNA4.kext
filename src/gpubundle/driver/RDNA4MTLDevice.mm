@@ -2839,6 +2839,10 @@ struct RDNA4DirtyRect { uint32_t x0, y0, x1, y1; };
 @end
 
 static NSHashTable<RDNA4ReadCopy *> *gActiveReadCopies;
+// The same read copies by identity, for wroteRect and readCopyInvalidate (under @synchronized([RDNA4MTLTexture class]), as the table): every
+// draw asks for its target, and walking the whole weak table for it was 14 % of the driver's time on WindowServer's main thread in a
+// Finder window's drag (2026-12-30). A copy leaves it in its dealloc, which waits for the lock: one found here is still alive.
+static std::unordered_multimap<uint64_t, __unsafe_unretained RDNA4ReadCopy *> gReadCopyById;
 static std::atomic<BOOL> gHasReadCopies;
 static NSMutableDictionary<NSNumber *, NSArray *> *gReadCopyKept;   // identity -> { RDNA4ReadCopy, last use (s), bytes }
 static uint64_t gReadCopyKeptBytes;
@@ -2858,9 +2862,9 @@ static void wroteRect(uint64_t identity, uint32_t x0, uint32_t y0, uint32_t x1, 
 	if (x0 >= x1 || y0 >= y1 || !gHasReadCopies.load(std::memory_order_relaxed))
 		return;
 	@synchronized([RDNA4MTLTexture class]) {
-		for (RDNA4ReadCopy *rc in gActiveReadCopies)
-			if (rc->_identity == identity)
-				[rc markRectX0:x0 y0:y0 x1:x1 y1:y1];
+		const auto found = gReadCopyById.equal_range(identity);
+		for (auto it = found.first; it != found.second; ++it)
+			[it->second markRectX0:x0 y0:y0 x1:x1 y1:y1];
 	}
 }
 
@@ -2869,9 +2873,9 @@ static void readCopyInvalidate(uint64_t identity)
 	if (!gHasReadCopies.load(std::memory_order_relaxed))
 		return;
 	@synchronized([RDNA4MTLTexture class]) {
-		for (RDNA4ReadCopy *rc in gActiveReadCopies)
-			if (rc->_identity == identity)
-				[rc markAll];
+		const auto found = gReadCopyById.equal_range(identity);
+		for (auto it = found.first; it != found.second; ++it)
+			[it->second markAll];
 	}
 }
 
@@ -3345,6 +3349,17 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	_seed = seed;
 	_fullDirty = YES;
 	return self;
+}
+- (void)dealloc
+{
+	@synchronized([RDNA4MTLTexture class]) {
+		const auto found = gReadCopyById.equal_range(_identity);
+		for (auto it = found.first; it != found.second; ++it)
+			if (it->second == self) {
+				gReadCopyById.erase(it);
+				break;
+			}
+	}
 }
 - (void)markAll
 {
@@ -3839,12 +3854,14 @@ static char gCopyKey;
 				evicted = evicted ?: [NSMutableArray array];
 				readCopyTrimLocked(now, key, evicted);
 				[gActiveReadCopies addObject:made];
+				gReadCopyById.emplace(made->_identity, made);
 				gHasReadCopies.store(YES, std::memory_order_relaxed);
 				found = made;
 			}
 		} else {
 			objc_setAssociatedObject(self, &gCopyKey, made, OBJC_ASSOCIATION_RETAIN);
 			[gActiveReadCopies addObject:made];
+			gReadCopyById.emplace(made->_identity, made);
 			gHasReadCopies.store(YES, std::memory_order_relaxed);
 			found = made;
 		}
