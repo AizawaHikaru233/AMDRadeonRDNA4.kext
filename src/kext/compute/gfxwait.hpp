@@ -10,6 +10,7 @@
 struct GfxWaves {
 	uint32_t pasid, vmid;          // the waiting client's (pasid 0: it has none, its address space tells)
 	bool mine { false };
+	uint32_t mineVmid { 0 };       // the address space its waves run in: MES gives a queue one of its own choice
 	uint32_t otherVmid { 0 }, otherPasid { 0 };   // the first wave's that is another client's (otherVmid 0: there is none)
 
 	// A valid wave: its HW_ID2 (gc_12_0_0: ME [9:8], VM_ID [27:24]) and the PASID its address space is bound to. A compute queue's (ME not 0)
@@ -19,7 +20,7 @@ struct GfxWaves {
 		if ((hw2 >> 8 & 3) || !v)
 			return;
 		if (pasid && wavePasid ? wavePasid == pasid : v == vmid)
-			mine = true;
+			mine = true, mineVmid = v;
 		else if (!otherVmid)
 			otherVmid = v, otherPasid = wavePasid;
 	}
@@ -40,6 +41,8 @@ struct GfxStall {
 		Look,   // nothing moved for `still`: look whose waves run, and ask hung()
 		End,    // `most` is over
 	};
+	// Another client's hung work, ended at `at`, is what this wait stood behind: it has its whole time again
+	void again(uint64_t at) { start = at > start ? at : start; }
 	// at: where the CP is; fence: the client's last one reached; busy: work is known that moves neither
 	Next step(uint64_t now, uint64_t at, uint32_t fence, bool busy) {
 		if (now - start > most)

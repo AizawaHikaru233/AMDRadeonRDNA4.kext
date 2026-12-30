@@ -239,6 +239,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **Two 16-bit halves put together kept their bits.** `(y << 16) | 1` of a 16-bit `y`, and a small `uchar` array read with a computed index,
   could come out with a bit too many: LLVM 23's own fault, in a register mode it turned on for this card, which is off again. No speed lost.
   4,600 random programs (loops, switches, arrays, calls, every integer width) now give an M5's results or, where an M5 is wrong, a CPU's.
+- **A compute program that crashes on the GPU no longer takes the desktop's graphics with it.** One that wrote far outside its memory left
+  the card's graphics standing for every program until a restart, when its work ran on a queue of its own (the default since 0.5.0).
+  Now only its own work is ended, after two seconds, and it gets an error; WindowServer and the next programs go on. RX 9070 XT, three
+  such crashes in two boots. A draw that hangs still needs a restart.
 
 ## 0.6.0 (2026-12-27)
 

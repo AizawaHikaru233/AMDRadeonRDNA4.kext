@@ -4445,9 +4445,17 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 	if (faultVmid == vmid || !faultVmid)
 		gcFaultClear();
 
-	if (back)
+	if (back) {
+		gfxBackAt = mach_absolute_time();
 		RLOG("gfx: %s: the client's work is ended; the graphics ring is back and stays in service", why);
+	}
 	return back;
+}
+
+// Whether what hangs is a compute shader: no draw in the pipe (GRBM_STATUS GE_BUSY_NO_DMA 16, GE_BUSY 21, PA_BUSY 25). A hung draw's waves
+// are not ended by gfxRingRelease (the card, 2026-10-07: 0xaa61382c, against 0xa840382c with a hung compute shader).
+bool RDNA4Compute::gfxOnlyComputeHangs() const {
+	return !(rdGc(GrbmStatus) & (1u << 16 | 1u << 21 | 1u << 25));
 }
 
 void RDNA4Compute::gfxClientLose(RtClient &c, const char *why) {
@@ -4465,6 +4473,8 @@ bool RDNA4Compute::gfxEndOther(const RtClient &c, const GfxWaves &waves, uint32_
 	     waves.otherPasid, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
 	if (slot < 0 || clients[slot].mesSlot < 0)
 		return gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why);
+	if (gfxOnlyComputeHangs() && gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why))
+		return true;   // (its queue stays with MES)
 	gfxLogWaves(why);
 	gfxClientRetire(clients[slot]);
 	gfxClientLose(clients[slot], why);
@@ -4880,13 +4890,14 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	bool done = false, behind = false, late = false, own = false;
 	for (uint32_t polls = firstPoll;; polls++) {
 		gfxPump();   // (debug.rdna4_gfxq0depth: the IB waited for may still be held)
+		stall.again(gfxBackAt);
 		done = fenceReached(*fenceCpu, fence);
 		const uint64_t now = mach_absolute_time();
 
 		if (done)
 			break;
 
-		const bool past = now - t0 > span;
+		const bool past = now - stall.start > span;
 		const uint64_t at = past ? static_cast<uint64_t>(rdGc(CpIb1BaseLo)) << 32 | rdGc(CpIb1Bufsz) : 0;
 		const GfxStall::Next next = stall.step(now, at, *fenceCpu, past && n48nRingBusy());
 
@@ -4926,7 +4937,7 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 				IOSleep(1);
 				done = fenceReached(*fenceCpu, fence);
 				const uint64_t t = mach_absolute_time();
-				if (done || t - t0 > span || t - t0 > moving ||
+				if (done || t - stall.start > span || t - stall.start > moving ||
 				    __atomic_load_n(&gfxHeldCount, __ATOMIC_RELAXED) != 0 ||
 				    sleepAbortWanted() ||
 				    __atomic_load_n(&powerSleeping, __ATOMIC_ACQUIRE))
@@ -4970,7 +4981,14 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	/* The wait is over for the caller either way. Everything of this client's on the ring is ended with it: its newest fence coming
 	 * through is what says the ring runs again. */
 	if (c.mesSlot >= 0) {
-		/* M4b: its own MES queue, not the ring: MES takes the queue off (preempting what runs on it); what was on it is given up */
+		/* M4b: its own MES queue, not the ring. A hung compute shader's waves are ended as on the ring, and the queue goes on: MES cannot
+		 * take off a queue that hangs, and resetting it left the pipe standing for everybody (2026-12-30). Otherwise MES takes the queue
+		 * off (preempting what runs on it); what was on it is given up */
+		const GfxWaves waves = gfxWavesFor(c, false);
+		if (waves.mine && gfxOnlyComputeHangs() && gfxRingRelease(waves.mineVmid, c.gfxFenceCpu, newest, why)) {
+			gfxClientRetire(c);
+			return false;
+		}
 		gfxClientLose(c, why);
 		return false;
 	}

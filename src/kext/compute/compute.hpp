@@ -1585,6 +1585,8 @@ private:
 	void     gfxClientLose(RtClient &client, const char *why);   // its MES queue off, what was on it given up
 	GfxWaves gfxWavesFor(const RtClient &client, bool any);      // whose waves the graphics pipe runs, seen from `client` (any: another's is enough)
 	bool     gfxEndOther(const RtClient &client, const GfxWaves &waves, uint32_t fence, const char *why);   // end that one's work; true: `fence` came
+	bool     gfxOnlyComputeHangs() const;
+	uint64_t gfxBackAt { 0 };   // when gfxRingRelease last got the pipe back (gfxClientWait)
 	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);   // end one address space's hung work
 	void     gfxLogWaves(const char *why);   // where the shader waves are, at a gfx hang
 	void     dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t vmid);   // one stuck wave's registers and code

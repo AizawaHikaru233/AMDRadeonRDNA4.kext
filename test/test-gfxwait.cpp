@@ -80,13 +80,19 @@ int main() {
 		assert(now == 2001);
 	}
 
+	// Behind a hang that was ended at 1900: not over at 2001, but 2 s after it
+	GfxStall r { 0, 50, 2000, 30 };
+	r.again(1900);
+	r.again(100);
+	assert(r.step(2001, 1, 1, true) == GfxStall::Next::Wait && r.step(3901, 1, 1, true) == GfxStall::Next::End);
+
 	// Whose waves
 	GfxWaves a { 3, 2 };
 	a.note(hw2(0), 0);          // the kernel's
 	a.note(hw2(9, 1), 40);      // a compute queue's
 	assert(!a.mine && !a.onlyOthers());
 	a.note(hw2(11), 3);         // its own, on a scheduler queue: another address space, the same PASID
-	assert(a.mine && !a.onlyOthers());
+	assert(a.mine && a.mineVmid == 11 && !a.onlyOthers());   // (what is reset is where the waves run, not the client's own number)
 	a.note(hw2(10), 26);
 	assert(!a.onlyOthers() && a.otherVmid == 10 && a.otherPasid == 26);
 	GfxWaves b { 3, 2 };
