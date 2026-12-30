@@ -230,6 +230,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
   as 13, not 10. `test/target-formats-probe.m` checks it, `test/resolve-format-probe.m` the new formats' resolves.
 - **Stencil resolved by the depth's nearest sample** takes the last of samples equally near, as an M5 does (the first before). 4,000 random
   render passes (clears, loads, resolves into levels and slices, depth and stencil), compared with an M5, now differ in the last bits only.
+- **`[[point_size]]` from a mesh shader.** Points a mesh put out were one pixel whatever size it gave. 1,500 random mesh draws (object
+  stages, payloads, culled primitives, layers, indirect grids) and 1,500 random atomic operations on buffers, threadgroup memory and
+  textures, compared with an M5, found nothing else. `test/mesh-shader-probe.m` checks the sizes.
+- **`[[barycentric_coord]]` gives each weight to its own corner.** The rasteriser turns a triangle's corners round as it draws, and the
+  weights came out in its order: two triangles in three had them on the wrong corners (wireframes and shaders that fetch their own
+  vertices). `test/barycentric-probe.m`; 1,500 random triangles in every way to interpolate, 1 to 4 samples, now agree with an M5.
 
 ## 0.6.0 (2026-12-27)
 

@@ -6114,11 +6114,12 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	// PERSP_SAMPLE, PERSP_CENTER, PERSP_CENTROID, PERSP_PULL_MODEL, LINEAR_SAMPLE, LINEAR_CENTER, LINEAR_CENTROID, LINE_STIPPLE, POS_X, POS_Y,
 	// POS_Z, POS_W, FRONT_FACE, ANCILLARY, SAMPLE_COVERAGE); LLVM enables the ones used and reports them (SPI_PS_INPUT_ENA/ADDR).
 	Type *v2f32 = FixedVectorType::get(f32, 2), *v3f32 = FixedVectorType::get(f32, 3), *v4f32 = FixedVectorType::get(f32, 4);
-	SmallVector<Type *, 17> params = vertex ? SmallVector<Type *, 17>(17, i32)   // s0-s7, s8-s11, v0-v4
-	                                        : SmallVector<Type *, 17>{i32, i32, i32, v2f32, v2f32, v2f32, v3f32, v2f32, v2f32, v2f32, f32, f32, f32, f32, f32, f32, i32, i32};
+	// (after those another SGPR, s3: where each quad's triangle has its first corner, 2 bits a quad, loaded for barycentrics() only)
+	SmallVector<Type *, 19> params = vertex ? SmallVector<Type *, 19>(17, i32)   // s0-s7, s8-s11, v0-v4
+	                                        : SmallVector<Type *, 19>{i32, i32, i32, v2f32, v2f32, v2f32, v3f32, v2f32, v2f32, v2f32, f32, f32, f32, f32, f32, f32, i32, i32, i32};
 	// The arguments by name: vertex s3, s5, s8-s9, s10, s11, v0, v3; fragment s0-s1, s2, POS_X (the barycentrics: Var::bary).
 	const unsigned kInfo = 3, kAttrOffset = 5, kFirstVertex = 10, kBaseInstance = 11, kPrim = 12, kVertexId = 15, kInstanceId = 16, kPrimMask = 2,
-	               kPull = 6, kPosX = 11, kFrontFace = 15, kAncillary = 16, kCoverage = 17;
+	               kPull = 6, kPosX = 11, kFrontFace = 15, kAncillary = 16, kCoverage = 17, kFirstCorner = 18;
 	const unsigned kTable = vertex ? 8 : 0;
 	Function *f = Function::Create(FunctionType::get(Type::getVoidTy(ctx), params, false), GlobalValue::ExternalLinkage, vertex ? "vs" : "ps", &m);
 	f->setCallingConv(vertex ? CallingConv::AMDGPU_GS : CallingConv::AMDGPU_PS);
@@ -6126,6 +6127,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		f->addFnAttr("rdna4-waves-of-32");
 	for (unsigned k = 0; k < (vertex ? 12u : 3u); k++)
 		f->addParamAttr(k, Attribute::InReg);
+	if (!vertex)
+		f->addParamAttr(kFirstCorner, Attribute::InReg);
 	IRBuilder<> b(BasicBlock::Create(ctx, "entry", f));
 	// A value as four floats' bits (missing components 0, w 1 as Metal's vertex outputs have none) and back; for float4 the identity.
 	auto components = [](Type *t) { auto *vt = dyn_cast<FixedVectorType>(t); return vt ? vt->getNumElements() : 1u; };
@@ -6332,8 +6335,16 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	};
 	auto barycentrics = [&](unsigned argument, Type *t) {   // the weights of the primitive's first, second and third corner
 		Value *i = b.CreateExtractElement(f->getArg(argument), uint64_t(0)), *j = b.CreateExtractElement(f->getArg(argument), 1);
-		Value *r = b.CreateInsertElement(PoisonValue::get(v3f32), b.CreateFSub(b.CreateFSub(ConstantFP::get(f32, 1.0), i), j), uint64_t(0));
-		return b.CreateFPCast(b.CreateInsertElement(b.CreateInsertElement(r, i, 1), j, 2), t);
+		// The rasterizer turns a triangle's corners round as it likes: i and j are its second and third's, the first of ours is its `first`th
+		// (RADV's lower_triangle).
+		Value *w[3] = {b.CreateFSub(b.CreateFSub(ConstantFP::get(f32, 1.0), i), j), i, j};
+		Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
+		Value *first = b.CreateAnd(b.CreateLShr(f->getArg(kFirstCorner), b.CreateShl(b.CreateLShr(lane, 2), 1)), 3);
+		Value *r = PoisonValue::get(v3f32);
+		for (unsigned k = 0; k < 3; k++)
+			r = b.CreateInsertElement(r, b.CreateSelect(b.CreateICmpEQ(first, b.getInt32(2)), w[(k + 2) % 3],
+			                                            b.CreateSelect(b.CreateICmpEQ(first, b.getInt32(1)), w[(k + 1) % 3], w[k])), k);
+		return b.CreateFPCast(r, t);
 	};
 	auto callAir = [&](Value *vid) {
 		SmallVector<Value *, 4> args;
@@ -6736,6 +6747,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		}
 	if (code.empty() || !regs[0])
 		return "no code or no register values in the shader object";
+	if (!vertex && !f->getArg(kFirstCorner)->use_empty())
+		regs[0] |= 1u << 27;   // SPI_SHADER_PGM_RSRC1_PS.LOAD_PROVOKING_VTX
 	// (the native driver's draws have a scratch ring, the paravirtual host's have none)
 	if (localArrays && scratch > (getenv("RDNA4_DRAW_SCRATCH") ? RDNA4_MTLC_DRAW_SCRATCH : 0u))
 		return "the shader needs " + std::to_string(scratch) + " bytes of scratch memory (a local array not kept in registers)";
