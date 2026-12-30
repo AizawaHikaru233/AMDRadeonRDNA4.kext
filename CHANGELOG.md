@@ -236,6 +236,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **`[[barycentric_coord]]` gives each weight to its own corner.** The rasteriser turns a triangle's corners round as it draws, and the
   weights came out in its order: two triangles in three had them on the wrong corners (wireframes and shaders that fetch their own
   vertices). `test/barycentric-probe.m`; 1,500 random triangles in every way to interpolate, 1 to 4 samples, now agree with an M5.
+- **Two 16-bit halves put together kept their bits.** `(y << 16) | 1` of a 16-bit `y`, and a small `uchar` array read with a computed index,
+  could come out with a bit too many: LLVM 23's own fault, in a register mode it turned on for this card, which is off again. No speed lost.
+  4,600 random programs (loops, switches, arrays, calls, every integer width) now give an M5's results or, where an M5 is wrong, a CPU's.
 
 ## 0.6.0 (2026-12-27)
 

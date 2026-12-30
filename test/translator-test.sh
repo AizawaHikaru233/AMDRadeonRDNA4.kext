@@ -55,6 +55,25 @@ define internal float @f(float %x) {
 LL
 check plain ok
 
+# four bytes, 1 the first: LLVM 23 set the third's lowest bit too (v_or_b16 v2.h, v0.l, 1)
+kernel halves 3<<'LL'
+define internal float @f(float %x) {
+  %i = bitcast float %x to i32
+  %b = trunc i32 %i to i8
+  %v = insertelement <4 x i8> <i8 1, i8 0, i8 poison, i8 1>, i8 %b, i64 2
+  %n = lshr i32 %i, 30
+  %e = extractelement <4 x i8> %v, i32 %n
+  %o = zext i8 %e to i32
+  %y = bitcast i32 %o to float
+  ret float %y
+}
+LL
+check halves ok
+OBJDUMP=$(dirname "${LLVM_MC:-/opt/homebrew/opt/llvm/bin/llvm-mc}")/llvm-objdump
+if [ -x "$OBJDUMP" ]; then
+	"$OBJDUMP" -d --mcpu=gfx1201 "$T/halves.out" 2> /dev/null | grep -q "v_or_b16.*, 1\b" && echo "translator-test: FAIL: halves: or with 1 in the upper half" && fail=1
+fi
+
 # f(x) = -f(-x) below 0: once
 kernel odd 3<<'LL'
 define internal float @f(float %x) {

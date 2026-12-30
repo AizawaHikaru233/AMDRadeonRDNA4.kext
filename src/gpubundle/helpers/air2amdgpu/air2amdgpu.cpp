@@ -5007,8 +5007,11 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	}
 	// A kernel that uses LDS runs a workgroup's waves on one CU (WGP_MODE 0), as RADV runs it: LDS spread over a WGP's two CUs made a
 	// tiled GEMM 1.4x slower (2026-12-21). (Compiled so too: the backend then knows the waves share one L0.)
-	const std::string cuMode = !pal && accessesLds(*entry) ? "+cumode" : "";
-	std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "gfx1201", cuMode, topt, std::nullopt, std::nullopt,
+	const std::string cuMode = !pal && accessesLds(*entry) ? ",+cumode" : "";
+	// No registers' halves of their own ("real true16", LLVM 23's default here): with them it makes y << 16 | 1 of a 16-bit y into (y | 1) << 16 | 1
+	// (test/translator-test.sh, "halves")
+	const std::string features = "-real-true16" + cuMode;
+	std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "gfx1201", features, topt, std::nullopt, std::nullopt,
 	                                                              pal ? CodeGenOptLevel::Default : CodeGenOptLevel::Aggressive));
 	if (!pal && denormsDisable)
 		entry->addFnAttr("denormal-fp-math-f32", "preserve-sign,preserve-sign");
@@ -5208,7 +5211,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	static const char *const psEnv = getenv("RDNA4_AIR2AMDGPU_PSWAVE64");
 	if (entry->getCallingConv() == CallingConv::AMDGPU_PS && getenv("RDNA4_DRAW_SCRATCH") && !(psEnv && psEnv[0] == '0') && !hasRayQuery &&
 	    !waveOf32(*entry)) {
-		std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64", topt, std::nullopt, std::nullopt,
+		std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64," + features, topt, std::nullopt, std::nullopt,
 		                                                              CodeGenOptLevel::Default));
 		std::unique_ptr<Module> wide = CloneModule(m);
 		legacy::PassManager cg;
@@ -5292,7 +5295,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 		std::string desc;
 		uint32_t scratch = 0, rsrc1 = 0, props = 0;
 		if (kernelDesc(*entry, object, scratch, rsrc1, props, desc) && !scratch && (rsrc1 & 0x3fu) <= 3u) {
-			std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64" + (cuMode.empty() ? "" : "," + cuMode), topt, std::nullopt, std::nullopt,
+			std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64," + features, topt, std::nullopt, std::nullopt,
 			                                                              CodeGenOptLevel::Aggressive));
 			SmallVector<char, 0> object64;
 			bool emitted = false;
