@@ -3316,7 +3316,7 @@ bool RDNA4Device::init(IOPCIDevice *pci, IOService *ownerService) {
 	if (!extraLock)
 		extraLock = IORecursiveLockAlloc();
 	if (!memoryLock)
-		memoryLock = IOLockAlloc();
+		memoryLock = IORecursiveLockAlloc();
 	if (!auxLock)
 		auxLock = IOLockAlloc();
 	if (!hdcpLock)
@@ -3503,7 +3503,7 @@ RDNA4Device::~RDNA4Device() {
 		extraLock = nullptr;
 	}
 	if (memoryLock) {
-		IOLockFree(memoryLock);
+		IORecursiveLockFree(memoryLock);
 		memoryLock = nullptr;
 	}
 	if (onDieDisc) {
@@ -7032,6 +7032,15 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 		xp().target.rgb = c.y420 && !t.y420;
 		return c.dp || runSecondPipePart(Pipe2::Part::Avi);
 	};
+	// DISPCLK for the mode before the pipe runs it, as the boot display's switch does it
+	dispclkPendingKHz = m.t.pixelClockKHz;
+	if (!raiseDispclkFor(m.t.pixelClockKHz)) {
+		FBLOG("pipe2: switch to id %u refused: DISPCLK %u kHz for it not held (held %u)", m.id,
+		      dispclkForKHz(m.t.pixelClockKHz), dispclkHeldKHz);
+		dispclkPendingKHz = 0;
+		IOFree(work, sizeof(Work));
+		return kIOReturnUnsupported;
+	}
 	FBLOG("pipe2: switching to id %u %ux%u@%u.%03u (%u kHz), request timing %s", m.id, m.t.hActive, m.t.vActive,
 	      m.refreshMilliHz / 1000, m.refreshMilliHz % 1000, m.t.pixelClockKHz,
 	      Pipe2::modeKnown(m.t) ? "for this mode" : "of the lit mode");
@@ -7041,6 +7050,8 @@ IOReturn RDNA4Device::applySecondPipeMode(const Modes::Mode &m) {
 		if (touched && !retime(was))
 			FBLOG("pipe2: the previous mode is NOT restored: %s", why);
 	}
+	dispclkPendingKHz = 0;
+	lowerDispclk();
 	const uint64_t periodNs = measureFramePeriodNs(otgOffset);
 	const uint32_t mHz = periodNs ? static_cast<uint32_t>(1000000000000ULL / periodNs) : 0;
 	FBLOG("pipe2: now %ux%u at %u kHz, OTG%u measured %u.%03u Hz; HUBP%u_DCHUBP_CNTL=0x%08x "

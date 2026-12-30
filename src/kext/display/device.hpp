@@ -251,8 +251,17 @@ public:
 	volatile bool uhdClocks { false };   // set by smuStarted, on the compute thread
 	// memoryClockFollowDisplays runs on the compute thread (smuStarted) and the display's: two at once interleaved their
 	// SMU messages, and one's level query got the other's answer (card, 2026-12-06)
-	IOLock *memoryLock { nullptr };
+	// Recursive: everything the display asks the SMU for holds it, the DISPCLK of a mode switch as well as smuStarted
+	IORecursiveLock *memoryLock { nullptr };
+	struct SmuHold {
+		IORecursiveLock *lock;
+		explicit SmuHold(RDNA4Device &dev) : lock(dev.memoryLock) { if (lock) IORecursiveLockLock(lock); }
+		~SmuHold() { if (lock) IORecursiveLockUnlock(lock); }
+		SmuHold(const SmuHold &) = delete;
+		SmuHold &operator=(const SmuHold &) = delete;
+	};
 	bool uclkHeld { false }, uclkKnown { false };   // memoryClockFollowDisplays: what UCLK's hard minimum is now
+	bool uclkPinned { false };   // rdna4-uclk holds UCLK at its top level (raiseDisplayClocks)
 	bool pstateAllowed { false }, pstateKnown { false };   // memoryPstateFollowDisplays: what DCHUBBUB's arbiter is set to
 	bool pipe2DpAllowed { false };
 	bool readSecondEdid(uint8_t hpd);
@@ -316,6 +325,7 @@ public:
 	// DISPCLK raised for a mode (clk.cpp): what it needs, and up to what the kext raises it.
 	static constexpr uint32_t kDispclkCeilingKHz = 1400000;
 	uint32_t dispclkHeldKHz { 0 };
+	uint32_t dispclkPendingKHz { 0 };   // the pixel clock an extra pipe is being switched to: lowerDispclk keeps what it needs
 	uint32_t dispclkForKHz(uint32_t pixelKHz) const;
 	bool raiseDispclkFor(uint32_t pixelKHz, bool odm2 = false);
 	void lowerDispclk();

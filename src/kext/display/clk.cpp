@@ -384,6 +384,7 @@ uint32_t RDNA4Device::dispclkForKHz(uint32_t pixelKHz) const
 
 bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 {
+	SmuHold hold(*this);
 	const uint32_t perPipeKHz = odm2 ? (pixelKHz + 1) / 2 : pixelKHz;
 	const uint32_t target = dispclkTargetKHz(), need = dispclkForKHz(perPipeKHz);
 
@@ -399,8 +400,10 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 		logDispclkDivider();
 	}
 	// ODM 2:1 (e.g. 4K@240Hz): Linux DML 2.1 asks for 950 MHz DCFCLK (above the 600 MHz kRaised default).
+	// rdna4-dcfclk: one that covers that stays, 0 leaves the clock alone; a lower one is a minimum too, and is back after the mode.
 	uint32_t dcfAsked = 0;
-	if (odm2 && !dcfclkOdm2Held && !Trial::option("rdna4-dcfclk", dcfAsked)) {
+	const bool dcfSet = Trial::option("rdna4-dcfclk", dcfAsked);
+	if (odm2 && !dcfclkOdm2Held && !(dcfSet && (!dcfAsked || dcfAsked >= 950))) {
 		if (!smu)
 			return false;
 		const uint32_t top = topDpmLevel(kPpclkDcfclk);
@@ -415,11 +418,12 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 /*
  * After a mode switch: DISPCLK and DPPCLK down to what the lit pipes need now, the boot pipe's mode and each lit extra
  * pipe's, never under dispclkTargetKHz. Every pipe's DPP DTO is 0xff/0xff (the tables' dccg401_update_dpp_dto): it runs
- * at DPPCLK itself, so a lower one that still covers its mode is safe. The extra pipes never raise it; this keeps what
- * their modes need too. A refused lowering leaves a clock higher, so `held` is still a floor.
+ * at DPPCLK itself, so a lower one that still covers its mode is safe. What the extra pipes' modes need is kept too, also
+ * one being switched to. A refused lowering leaves a clock higher, so `held` is still a floor.
  */
 void RDNA4Device::lowerDispclk()
 {
+	SmuHold hold(*this);
 	const uint32_t target = dispclkTargetKHz();
 
 	if (!smu || !target || dispclkHeldKHz <= target || !liveTimingValid)
@@ -428,6 +432,7 @@ void RDNA4Device::lowerDispclk()
 	for (const ExtraPipe &e : extra)
 		if (e.lit)
 			need = max(need, dispclkForKHz(e.target.now.pixelClockKHz));
+	need = max(need, dispclkForKHz(dispclkPendingKHz));
 	if (need >= dispclkHeldKHz)
 		return;
 	KLOG("DISPCLK: %u kHz held, %u kHz is enough for the lit modes now", dispclkHeldKHz, need);
@@ -439,6 +444,8 @@ void RDNA4Device::lowerDispclk()
 
 void RDNA4Device::releaseOdm2Dcfclk()
 {
+	SmuHold hold(*this);
+
 	if (!dcfclkOdm2Held || !smu)
 		return;
 	uint32_t mhz = 0;
@@ -461,6 +468,7 @@ bool RDNA4Device::raiseDisplayClocks()
 	uint32_t dispclk = 0;
 	bool met = true;
 
+	uclkPinned = false;
 	if (Trial::option("rdna4-dispclk", dispclk) && !dispclk)
 		return false;
 
@@ -471,8 +479,16 @@ bool RDNA4Device::raiseDisplayClocks()
 		if (mhz == kTopLevel)
 			mhz = topDpmLevel(c.id);
 
-		if (mhz && !smuSetHardMin(c.id, c.name, mhz) && c.required)
+		const bool held = mhz && smuSetHardMin(c.id, c.name, mhz);
+
+		if (mhz && !held && c.required)
 			met = false;
+
+		if (held && c.id == kPpclkUclk) {
+			const uint32_t top = topDpmLevel(kPpclkUclk);
+
+			uclkPinned = top && mhz >= top;
+		}
 	}
 
 	logDispclkDivider();
@@ -504,13 +520,15 @@ void RDNA4Device::logDisplayClocks()
  */
 void RDNA4Device::smuStarted()
 {
+	SmuHold hold(*this);
+
 	smu = smuFind();
 	if (!smu)
 		return;
 
 	logDisplayClocks();
 	uhdClocks = raiseDisplayClocks();
-	uclkKnown = false;   // a firmware started again (after a power loss) has forgotten the hard minimum
+	uclkKnown = uclkHeld = false;   // a firmware started again (after a power loss) has forgotten the hard minimum
 	memoryClockFollowDisplays();
 	hdcpBegin();
 }
@@ -563,20 +581,16 @@ bool RDNA4Device::litBlankTooShort() const
 
 void RDNA4Device::memoryClockFollowDisplays()
 {
-	if (memoryLock)
-		IOLockLock(memoryLock);
+	SmuHold hold(*this);
 
 	memoryClockFollowDisplaysLocked();
 	memoryPstateFollowDisplays();
-
-	if (memoryLock)
-		IOLockUnlock(memoryLock);
 }
 
 /*
  * Memory clock changes allowed at any time (allowMemoryPstate) while every lit
  * mode's vertical blank hides a switch, or while UCLK is already held at its
- * top DPM level (uclkHeld: no UCLK switch can underflow a short-blank mode,
+ * top DPM level (uclkHeld, or rdna4-uclk with that level or more: no UCLK switch can underflow a short-blank mode,
  * while keeping DCHUBBUB_ARB_DRAM_STATE_CNTL open avoids 2.7 s FCLK/SMU
  * P-state stalls at 4K@240Hz). Otherwise the GOP's setting is kept so a short
  * blank with free UCLK is never forced through a switch (rdna4-pstateallow=0:
@@ -586,7 +600,7 @@ void RDNA4Device::memoryClockFollowDisplays()
 void RDNA4Device::memoryPstateFollowDisplays()
 {
 	const bool fit = !litBlankTooShort();
-	const bool allow = fit || (uclkKnown && uclkHeld);
+	const bool allow = fit || (uclkKnown && uclkHeld) || uclkPinned;
 
 	if (pstateAllowed == allow && pstateKnown)
 		return;
@@ -619,6 +633,13 @@ void RDNA4Device::memoryClockFollowDisplaysLocked()
 
 	if (uclkHeld == hold && uclkKnown)
 		return;
+
+	// Nothing held and nothing to let go: no message. A UCLK minimum from the display's mailbox caps the card even at DPM level 0
+	// (97 MHz): a memory-bound load ran at 61 % with it (1083 against 1764 passes/s, card, 2026-12-04).
+	if (!hold && !uclkHeld) {
+		uclkKnown = true;
+		return;
+	}
 
 	uint32_t lowest = 0;   // (DPM level 0's frequency)
 
