@@ -142,7 +142,7 @@ removed at the halt; drags 895-896 moves in 15 s in every phase; the desktop dra
 MES runs the queues one at a time (in mode 6 no kitty IB overlapped a WindowServer IB on the GPU; on ring 0 1354 of 4751 did, the ring's
 own pipelining), and kitty's queueing stayed at 0.52 ms a submission (base 0.54).
 
-Open: a hung client IB on an MES queue cannot be ended yet (amdgpu resets the whole gfx pipe for those: `amdgpu_gfx_reset_mes_gfx`).
+Open then (a hung compute shader is ended since 2026-12-30, see "A hung compute shader on an MES queue"): a hung client IB on an MES queue cannot be ended yet (amdgpu resets the whole gfx pipe for those: `amdgpu_gfx_reset_mes_gfx`).
 
 ## M4c: priorities and quanta (2026-12-02)
 
@@ -203,6 +203,16 @@ The hung queue holds the pipe, WindowServer's queue and the kext's own ring-0 wo
 (reboot). amdgpu's next step would be a gfx pipe reset, which upstream leaves off for GC 12.0.x ("verify CP warm-reset support before
 enabling PER_PIPE"); per the earlier notes no further register sequences for hung draws without asking. The reset path stays in (it
 fails without harm and may end hangs the CP can release).
+
+## A hung compute shader on an MES queue (2026-12-30)
+
+A kernel that writes far outside its array (small dispatches go to the client's gfx queue) leaves waves that never end. `REMOVE_QUEUE` was
+refused, the MMIO reset of the queue "worked" (HQD inactive), `REMOVE_QUEUE` was refused again: 6 s with the runtime's lock held, during
+which WindowServer's own wait ran out, and no graphics for anybody until a restart. `CP_VMID_RESET` with the address space's bit alone, as
+ring 0's clients have had since 2026-10-07, ends the waves at once and the queue goes on with its next IB. So `gfxClientWait` and
+`gfxEndOther` do that first, in the address space the waves run in (MES's choice, not the client's number), if no draw is in the pipe
+(`GRBM_STATUS` GE_BUSY, GE_BUSY_NO_DMA, PA_BUSY): a hung draw is not ended by it and takes the way above. A wait that stood behind the hung
+work has its whole time again once it is ended.
 
 ## GFXOFF with MES running (2026-12-09, devel/mes-gfxoff)
 
