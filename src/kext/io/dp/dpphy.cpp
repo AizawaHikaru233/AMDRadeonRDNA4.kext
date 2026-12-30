@@ -112,6 +112,25 @@ size_t streamSteps(uint8_t dig, uint8_t link, ModeSet::Step *out) {
 	return n;
 }
 
+// What link_set_dpms_off leaves after the transmitter is off (enc35_disable_fifo, enc401_stream_encoder_enable's counterpart,
+// dcn10_link_encoder_connect_dig_be_to_fe, dccg401_disable_symclk_se): the stream encoder's FIFO, enable and clock off, the
+// back end no longer fed by it, the symbol clock gate closed. streamSteps puts each back.
+size_t streamOffSteps(uint8_t dig, uint8_t link, ModeSet::Step *out) {
+	constexpr uint32_t kDigFifoCtrl0 = 0x209b, kDigFeClkCntl = 0x2094, kDigFeEnCntl = 0x2095, kDigBeCntl = 0x20bc;
+	constexpr uint32_t kSymclkEnable = 0x00a0;   // + dig; base_idx 1
+	const uint32_t fe = dig * kStride, be = link * kStride;
+	size_t n = 0;
+	auto update = [&](uint8_t seg, uint32_t reg, uint32_t mask, uint32_t value, const char *what) {
+		out[n++] = ModeSet::Step { ModeSet::Op::Update, seg, false, reg, mask, value, 0, what };
+	};
+	update(2, kDigFifoCtrl0 + fe, 0x1, 0, "dig fifo off");
+	update(2, kDigFeEnCntl + fe, 0x1, 0, "dig fe off");
+	update(2, kDigFeClkCntl + fe, 0x10, 0, "dig fe clock off");
+	update(2, kDigBeCntl + be, 0x100u << dig, 0, "dig be no longer fed by the stream encoder");
+	update(1, kSymclkEnable + dig, 0x710, 0, "stream encoder symbol clock off");
+	return n;
+}
+
 // dcn10_link_encoder_enable_dp_output
 void buildEnable(Dmub::Cmd cmd, uint8_t link, uint8_t hpd, const DpTrain::Link &l) {
 	Dmub::TransmitterControl tx = transmitter(link, hpd, Dmub::TransmitterActionEnable);

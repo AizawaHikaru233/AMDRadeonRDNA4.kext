@@ -473,6 +473,44 @@ bool pickLink(const Sink &sink, uint32_t pixelClockKHz, uint32_t bitsPerPixel, L
 	return false;
 }
 
+Link sinkMaxLink(const Sink &sink) {
+	return Link { sink.maxLanes, sink.maxRate, false };
+}
+
+StreamChoice chooseStream(const Sink &sink, const Link &cur, uint32_t pixelClockKHz, bool tenBpc) {
+	const uint64_t bw = usableKbps(cur), px = pixelClockKHz;
+	StreamChoice c { LinkNeed::Fits, cur, false };
+	if (!pixelClockKHz)
+		return c;
+	if (bw >= px * (tenBpc ? 30 : 24))
+		return c;
+	if (tenBpc && bw >= px * 24) {
+		c.force8bpc = true;
+		return c;
+	}
+	const Link top = sinkMaxLink(sink);
+	if (isUhbr(cur.rate) || !(top.lanes > cur.lanes || top.rate > cur.rate)) {
+		// With no larger link to go to, a mode in the last 0.5 % runs as it does without the option: the mode list offers it.
+		if (bandwidthKbps(cur) >= px * 24)
+			c.force8bpc = tenBpc && bandwidthKbps(cur) < px * 30;
+		else
+			c.need = LinkNeed::TooBig;
+		return c;
+	}
+	const uint64_t topBw = usableKbps(top);
+	if (topBw >= px * (tenBpc ? 30 : 24)) {
+		c.need = LinkNeed::Upgrade;
+	} else if (tenBpc && topBw >= px * 24) {
+		c.need = LinkNeed::Upgrade;
+		c.force8bpc = true;
+	} else {
+		c.need = LinkNeed::TooBig;
+		return c;
+	}
+	c.target = top;
+	return c;
+}
+
 // perform_link_training_with_retries
 Result bringUp(const Io &io, const Sink &sink, const Link &link, Report *report) {
 	Report dummy;

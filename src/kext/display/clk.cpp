@@ -357,11 +357,21 @@ bool RDNA4Device::smuSetHardMin(uint32_t clk, const char *name, uint32_t mhz)
 	return true;
 }
 
+/* The default of a kRaised entry. With rdna4-linkup (2560x1440 at 200 and 240 Hz) DISPCLK and DPPCLK are held at the DISPCLK ceiling
+ * from the boot on, as with rdna4-dispclk=1400: on the rig the firmware did not take a raise for those modes later on (2026-12-08).
+ * An explicit rdna4-dispclk wins. */
+static uint32_t defaultMhz(const HardMin &c)
+{
+	constexpr uint32_t kCeilingMhz = RDNA4Device::kDispclkCeilingKHz / 1000;
+
+	return RDNA4Device::linkUpLevel() && (c.id == kPpclkDispclk || c.id == kPpclkDppclk) && c.mhz < kCeilingMhz ? kCeilingMhz : c.mhz;
+}
+
 /* The DISPCLK the kext holds once the firmware runs (rdna4-dispclk, else
- * kRaised's), in kHz; 0 with rdna4-dispclk=0, which leaves the clocks alone. */
+ * kRaised's or rdna4-linkup's), in kHz; 0 with rdna4-dispclk=0, which leaves the clocks alone. */
 uint32_t RDNA4Device::dispclkTargetKHz() const
 {
-	uint32_t mhz = kRaised[0].mhz;
+	uint32_t mhz = defaultMhz(kRaised[0]);
 
 	(void)Trial::option(kRaised[0].option, mhz);
 
@@ -382,7 +392,28 @@ uint32_t RDNA4Device::dispclkForKHz(uint32_t pixelKHz) const
 	return target && need > target ? need : target;
 }
 
-bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
+constexpr uint32_t kDualDcfclkKHz = 1400000;   // pixel clocks of all pipes above this: DCFCLK as for ODM 2:1
+
+/*
+ * Whether all lit pipes together, the switched one at `pixelKHz` (the selected extra pipe, else the boot pipe), need ODM 2:1's DCFCLK:
+ * for two 2560x1440 at 200 or 240 Hz (1.6 to 2 GHz of pixels) DML asks for the same. Only with rdna4-linkup.
+ */
+bool RDNA4Device::dualNeedsDcfclk(uint32_t pixelKHz, bool extraPipe)
+{
+	uint64_t totalKHz = pixelKHz;
+
+	if (!linkUpLevel())
+		return false;
+	if (extraPipe && liveTimingValid && !bootReleased)
+		totalKHz += liveTiming.pixelClockKHz;
+	for (const ExtraPipe &p : extra)
+		if (p.lit && !(extraPipe && &p == &xp()))
+			totalKHz += p.target.now.pixelClockKHz;
+
+	return totalKHz > kDualDcfclkKHz;
+}
+
+bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2, bool extraPipe)
 {
 	SmuHold hold(*this);
 	const uint32_t perPipeKHz = odm2 ? (pixelKHz + 1) / 2 : pixelKHz;
@@ -403,12 +434,14 @@ bool RDNA4Device::raiseDispclkFor(uint32_t pixelKHz, bool odm2)
 	// rdna4-dcfclk: one that covers that stays, 0 leaves the clock alone; a lower one is a minimum too, and is back after the mode.
 	uint32_t dcfAsked = 0;
 	const bool dcfSet = Trial::option("rdna4-dcfclk", dcfAsked);
-	if (odm2 && !dcfclkOdm2Held && !(dcfSet && (!dcfAsked || dcfAsked >= 950))) {
+	// ponytail: held for two fast pipes it stays until ODM 2:1 is left or the firmware starts again, also once one of them is slower.
+	const bool dual = !odm2 && dualNeedsDcfclk(pixelKHz, extraPipe);
+	if ((odm2 || dual) && !dcfclkOdm2Held && !(dcfSet && (!dcfAsked || dcfAsked >= 950))) {
 		if (!smu)
 			return false;
 		const uint32_t top = topDpmLevel(kPpclkDcfclk);
 		const uint32_t want = top && top < 1000 ? top : 1000;
-		if (!smuSetHardMin(kPpclkDcfclk, "DCFCLK (for ODM 2:1)", want))
+		if (!smuSetHardMin(kPpclkDcfclk, odm2 ? "DCFCLK (for ODM 2:1)" : "DCFCLK (for two fast pipes)", want))
 			return false;
 		dcfclkOdm2Held = true;
 	}
@@ -473,7 +506,7 @@ bool RDNA4Device::raiseDisplayClocks()
 		return false;
 
 	for (const HardMin &c : kRaised) {
-		uint32_t mhz = c.mhz;
+		uint32_t mhz = defaultMhz(c);
 
 		(void)Trial::option(c.option, mhz);
 		if (mhz == kTopLevel)
@@ -543,6 +576,7 @@ void RDNA4Device::smuStarted()
  * ponytail: no lock against a pipe lit while smuStarted reads the flags; the
  * next lighting or take-down asks again.
  */
+constexpr uint32_t kExtraUclkHeldKHz = 500000;   // an extra pipe from this pixel clock on holds memory
 constexpr uint32_t kBootUclkFreeKHz = 600000;   // the boot pipe's fastest pixel clock with memory free
 
 /*
@@ -579,11 +613,11 @@ bool RDNA4Device::litBlankTooShort() const
 	return shortBlank;
 }
 
-void RDNA4Device::memoryClockFollowDisplays()
+void RDNA4Device::memoryClockFollowDisplays(const Edid::DetailedTiming *pending, bool extraPipe)
 {
 	SmuHold hold(*this);
 
-	memoryClockFollowDisplaysLocked();
+	memoryClockFollowDisplaysLocked(pending, extraPipe);
 	memoryPstateFollowDisplays();
 }
 
@@ -611,7 +645,7 @@ void RDNA4Device::memoryPstateFollowDisplays()
 	pstateAllowed = allow, pstateKnown = true;
 }
 
-void RDNA4Device::memoryClockFollowDisplaysLocked()
+void RDNA4Device::memoryClockFollowDisplaysLocked(const Edid::DetailedTiming *pending, bool extraPipe)
 {
 	uint32_t asked = 0;
 
@@ -621,7 +655,7 @@ void RDNA4Device::memoryClockFollowDisplaysLocked()
 	bool hold = false;
 
 	for (const ExtraPipe &p : extra)
-		hold = hold || (p.lit && p.stream && (p.uhd || p.target.now.pixelClockKHz >= 500000));
+		hold = hold || (p.lit && p.stream && (p.uhd || p.target.now.pixelClockKHz >= kExtraUclkHeldKHz));
 	// The boot display alone above 4K60's 533 MHz: at 4K144 (DSC, 1333 MHz) the plane underflowed with memory free
 	// and ran clean held, as Linux holds it (card, 2026-11-26).
 	// ponytail: a pixel clock line, not DML's p-state check; refine with that if modes between 600 and 1333 MHz underflow.
@@ -630,6 +664,10 @@ void RDNA4Device::memoryClockFollowDisplaysLocked()
 	// (refused with memory free, the video engine waits 2.7 s on each change, #61). 2560x1440 at 59.951 Hz flickered free and ran
 	// clean held (#104).
 	hold = hold || litBlankTooShort();
+	// A mode about to be lit counts as if it were: the hold is in place before its stream starts.
+	if (pending)
+		hold = hold || blankTooShort(*pending) ||
+		       (extraPipe ? pending->pixelClockKHz >= kExtraUclkHeldKHz : pending->pixelClockKHz > kBootUclkFreeKHz);
 
 	if (uclkHeld == hold && uclkKnown)
 		return;

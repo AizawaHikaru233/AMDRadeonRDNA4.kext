@@ -1803,6 +1803,193 @@ struct TrainRig {
 	DpTrain::Io io() { return { this, read, write, phyOn, phyOff, pattern, drive, delayUs }; }
 };
 
+// rdna4-linkup: which link a stream needs (DpTrain::chooseStream, pickLink), the DP_VID_M of the link it runs on, the stream
+// teardown a retrain starts with (ModeSet::dpStreamDown against build's own), and the fall back to the old link when the
+// larger one does not train (the order device.cpp upgradeBootDpLink runs them in; the registers and DMUB are the kext's).
+static int testDpLinkUp() {
+	int failures = 0;
+	using DpTrain::kHbr2;
+	using DpTrain::kHbr3;
+	using DpTrain::kRbr;
+	// The AOC Q27G4ZR: DPCD 1.4, HBR3 on four lanes, TPS3 and TPS4.
+	const uint8_t caps[16] {0x14, 0x1e, 0xc4, 0x81, 0, 0, 1, 0xc0, 2, 2, 0, 0, 0, 0, 0x81, 0};
+	DpTrain::Sink aoc {};
+	failures += check(DpTrain::parseCaps(caps, sizeof(caps), aoc), "linkup: the AOC's DPCD parses");
+	const DpTrain::Link hbr2x4 { 4, kHbr2 }, hbr3x4 { 4, kHbr3 }, rbr1 { 1, kRbr };
+	failures += check(DpTrain::sinkMaxLink(aoc).lanes == 4 && DpTrain::sinkMaxLink(aoc).rate == kHbr3 &&
+	                  !DpTrain::sinkMaxLink(aoc).fec, "linkup: the sink's largest link is HBR3 x4");
+
+	// pickLink: the smallest link that carries it (rates before lanes, as amdgpu).
+	struct { uint32_t khz, bpp; bool ok; uint8_t lanes, rate; } pick[] = {
+		{ 592370, 24, true, 4, kHbr2 },   // 144 Hz at 8 bpc
+		{ 660280, 24, true, 4, kHbr2 },   // 165 Hz
+		{ 720000, 24, true, 4, kHbr2 },   // the old limit: HBR2 x4 at 8 bpc
+		{ 816540, 24, true, 4, kHbr3 },   // 200 Hz: HBR2 x4 (17.28 Gbit/s) is too small for 19.6
+		{ 816540, 30, true, 4, kHbr3 },
+		{ 992260, 24, true, 4, kHbr3 },   // 240 Hz
+		{ 992260, 30, false, 0, 0 },      // 29.8 Gbit/s: no link of the sink's
+		{ 864000, 30, true, 4, kHbr3 },   // HBR3 x4 at 10 bpc: 864 MHz
+		{ 865000, 30, false, 0, 0 },
+		{ 1080000, 24, true, 4, kHbr3 },  // HBR3 x4 at 8 bpc: 1080 MHz
+		{ 1080001, 24, false, 0, 0 },
+	};
+	for (const auto &e : pick) {
+		DpTrain::Link l {};
+		const bool ok = DpTrain::pickLink(aoc, e.khz, e.bpp, l);
+		failures += check(ok == e.ok && (!ok || (l.lanes == e.lanes && l.rate == e.rate)),
+		                  "linkup: pickLink %u kHz at %u bpp: %s %u x 0x%02x, expected %s %u x 0x%02x", e.khz, e.bpp,
+		                  ok ? "link" : "none", ok ? l.lanes : 0, ok ? l.rate : 0, e.ok ? "link" : "none", e.lanes, e.rate);
+	}
+
+	// chooseStream: the boot link kept, trained up (to the sink's largest), the stream sent at 8 bpc, or refused.
+	struct { DpTrain::Link cur; uint32_t khz; bool ten; DpTrain::LinkNeed need; bool force8; const char *what; } choose[] = {
+		{ hbr2x4, 533250, true,  DpTrain::LinkNeed::Fits,    false, "2560x1440@60, 10 bpc, HBR2 x4: as the firmware has it" },
+		{ hbr2x4, 592370, true,  DpTrain::LinkNeed::Fits,    true,  "144 Hz, 10 bpc: 17.8 Gbit/s too much, 8 bpc fits HBR2 x4" },
+		{ hbr2x4, 592370, false, DpTrain::LinkNeed::Fits,    false, "144 Hz at 8 bpc" },
+		{ hbr2x4, 660280, true,  DpTrain::LinkNeed::Fits,    true,  "165 Hz at 10 bpc: 19.8 Gbit/s too much, 8 bpc (15.8) fits HBR2 x4" },
+		{ hbr2x4, 816540, true,  DpTrain::LinkNeed::Upgrade, false, "200 Hz, 10 bpc: HBR3 x4 carries 24.5 Gbit/s" },
+		{ hbr2x4, 816540, false, DpTrain::LinkNeed::Upgrade, false, "200 Hz, 8 bpc" },
+		{ hbr2x4, 992260, true,  DpTrain::LinkNeed::Upgrade, true,  "240 Hz, 10 bpc: only at 8 bpc, HBR3 x4" },
+		{ hbr2x4, 992260, false, DpTrain::LinkNeed::Upgrade, false, "240 Hz, 8 bpc" },
+		{ hbr2x4, 1074000, true, DpTrain::LinkNeed::Upgrade, true,  "the sink's ceiling at 8 bpc (HBR3 x4 less 0.5% downspread)" },
+		{ hbr2x4, 1080000, false, DpTrain::LinkNeed::TooBig, false, "1080 MHz: the 0.5% downspread of the link takes it" },
+		{ hbr2x4, 719000, false, DpTrain::LinkNeed::Upgrade, false, "719 MHz: HBR2 x4 at 99.5% carries 716.4" },
+		{ hbr2x4, 1100000, false, DpTrain::LinkNeed::TooBig, false, "above what HBR3 x4 carries" },
+		{ hbr3x4, 992260, true,  DpTrain::LinkNeed::Fits,    true,  "already HBR3 x4: 8 bpc only" },
+		{ hbr3x4, 1100000, false, DpTrain::LinkNeed::TooBig, false, "HBR3 x4 is the sink's largest: nothing to train up to" },
+		{ rbr1, 40000, false,    DpTrain::LinkNeed::Fits,    false, "the degraded 800x600 boot: its own mode fits" },
+		{ rbr1, 533250, false,   DpTrain::LinkNeed::Upgrade, false, "the degraded boot, 2560x1440@60 (12.8 Gbit/s)" },
+		{ rbr1, 992260, true,    DpTrain::LinkNeed::Upgrade, true,  "the degraded boot, 240 Hz" },
+		{ DpTrain::Link { 4, DpTrain::kUhbr10 }, 992260, true, DpTrain::LinkNeed::Fits, false, "an UHBR link is never changed (it carries it)" },
+	};
+	for (const auto &e : choose) {
+		const DpTrain::StreamChoice c = DpTrain::chooseStream(aoc, e.cur, e.khz, e.ten);
+		const bool target = c.need != DpTrain::LinkNeed::Upgrade || (c.target.lanes == 4 && c.target.rate == kHbr3);
+		failures += check(c.need == e.need && c.force8bpc == e.force8 && target,
+		                  "linkup: chooseStream %s: need %d force8 %d (expected %d, %d)", e.what, static_cast<int>(c.need),
+		                  c.force8bpc, static_cast<int>(e.need), e.force8);
+	}
+	// A sink that stops at HBR2 has no larger link: 200 Hz is refused instead of trained up.
+	DpTrain::Sink hbr2Sink = aoc;
+	hbr2Sink.maxRate = kHbr2;
+	{
+		// 2560x1440@180 (719720 kHz) takes 99.96 % of HBR2 x4: kept where the sink has no larger link, trained up where it has.
+		const DpTrain::StreamChoice c = DpTrain::chooseStream(hbr2Sink, hbr2x4, 719720, false);
+		const DpTrain::StreamChoice ten = DpTrain::chooseStream(hbr2Sink, hbr2x4, 719720, true);
+		failures += check(c.need == DpTrain::LinkNeed::Fits && !c.force8bpc && ten.need == DpTrain::LinkNeed::Fits && ten.force8bpc &&
+		                  DpTrain::chooseStream(aoc, hbr2x4, 719720, false).need == DpTrain::LinkNeed::Upgrade,
+		                  "linkup: a mode in the last 0.5 %% of the sink's largest link is kept");
+	}
+	failures += check(DpTrain::chooseStream(hbr2Sink, hbr2x4, 816540, false).need == DpTrain::LinkNeed::TooBig,
+	                  "linkup: an HBR2 sink is not asked for HBR3");
+	// A UHBR link of the firmware's that does not carry the stream is not retrained either.
+	failures += check(DpTrain::chooseStream(aoc, DpTrain::Link { 1, DpTrain::kUhbr10 }, 992260, false).need ==
+	                  DpTrain::LinkNeed::TooBig, "linkup: a UHBR link is not trained down or up");
+
+	// DP_VID_M from the link the stream runs on, not the value of the old link scaled (device.cpp b).
+	failures += check(ModeSet::dpVidM(992260, DpTrain::symbolClockKHz(kHbr3)) == 40141, "linkup: DP_VID_M 992260 kHz on HBR3 = %u",
+	                  ModeSet::dpVidM(992260, DpTrain::symbolClockKHz(kHbr3)));
+	failures += check(ModeSet::dpVidM(816540, DpTrain::symbolClockKHz(kHbr3)) == 33032, "linkup: DP_VID_M 816540 kHz on HBR3");
+	failures += check(ModeSet::dpVidM(592370, DpTrain::symbolClockKHz(kHbr2)) == 35945, "linkup: DP_VID_M 592370 kHz on HBR2");
+	// The old way: the M the hardware measured on HBR2 for 60 Hz, scaled to 240 Hz, is 1.5 times too large for HBR3.
+	const uint32_t measuredHbr2 = ModeSet::dpVidM(533250, DpTrain::symbolClockKHz(kHbr2));
+	const uint32_t scaled = static_cast<uint32_t>(static_cast<uint64_t>(measuredHbr2) * 992260 / 533250);
+	failures += check(scaled > ModeSet::dpVidM(992260, DpTrain::symbolClockKHz(kHbr3)) * 14 / 10,
+	                  "linkup: scaling the HBR2 value (0x%x) for HBR3 would be %u, not %u", measuredHbr2, scaled,
+	                  ModeSet::dpVidM(992260, DpTrain::symbolClockKHz(kHbr3)));
+	failures += check(DpTrain::symbolClockKHz(kHbr3) == 810000, "linkup: HBR3 symbol clock");
+
+	// The DMUB disable is only safe on link 0 (pipe2.cpp 'O').
+	failures += check(DpPhy::transmitterDisableSafe(0) && !DpPhy::transmitterDisableSafe(1) && !DpPhy::transmitterDisableSafe(2),
+	                  "linkup: the transmitter disable is only for link 0");
+
+	// dpStreamDown: the same steps, in order, as the start of build()'s DisplayPort plan.
+	Edid::DetailedTiming qhd {};
+	qhd.pixelClockKHz = 533250;
+	qhd.hActive = 2560; qhd.hBlank = 160; qhd.hSyncOffset = 48; qhd.hSyncWidth = 32;
+	qhd.vActive = 1440; qhd.vBlank = 41; qhd.vSyncOffset = 3; qhd.vSyncWidth = 5;
+	qhd.hSyncPositive = true;
+	ModeSet::Target t {};
+	t.otg = 0; t.dig = 0; t.link = 0; t.hpd = 1; t.opp = 0; t.hubp = 0;
+	t.from = t.to = qhd;
+	t.dp = true;
+	t.dpMaxKHz = 600000;
+	t.dto = { 4, 100, 1000 };
+	t.vidM = ModeSet::dpVidM(qhd.pixelClockKHz, 540000);
+	static ModeSet::Plan full, down;
+	const char *why = "";
+	const bool built = ModeSet::build(t, full, &why);
+	failures += check(built, "linkup: the DP plan for 2560x1440 builds: %s", why);
+	const bool downOk = ModeSet::dpStreamDown(t, down);
+	failures += check(downOk && down.count == 11 && built && full.count > down.count && down.ncmds == 0,
+	                  "linkup: stream down: %zu steps", down.count);
+	bool same = built && downOk;
+	for (size_t i = 0; same && i < down.count; i++)
+		same = down.steps[i].op == full.steps[i].op && down.steps[i].seg == full.steps[i].seg &&
+		       down.steps[i].dword == full.steps[i].dword && down.steps[i].mask == full.steps[i].mask &&
+		       down.steps[i].value == full.steps[i].value && down.steps[i].arg == full.steps[i].arg;
+	failures += check(same, "linkup: the stream-down steps are the first ones of the mode switch plan");
+	// ... and Linux's own sleep part (enc1_stream_encoder_dp_blank): off at the next vblank, off, wait idle, steer FIFO, 60 ms.
+	failures += check(downOk && down.steps[6].dword == 0x2122 && down.steps[6].mask == 0x300 && down.steps[6].value == 0x200 &&
+	                  down.steps[7].dword == 0x2122 && down.steps[7].mask == 1 && down.steps[7].value == 0 &&
+	                  down.steps[8].op == ModeSet::Op::WaitClear && down.steps[8].mask == (1u << 16) &&
+	                  down.steps[9].dword == 0x2123 && down.steps[9].mask == 2 && down.steps[9].value == 2 &&
+	                  down.steps[10].op == ModeSet::Op::Delay && down.steps[10].arg == 60000,
+	                  "linkup: the stream-down tail is Linux's blank, wait idle, steer FIFO reset, idle pattern");
+
+	// The fall back: a sink that carries HBR2 but not HBR3 (no clock recovery above 0x14): the larger link fails after its
+	// attempts and the old link trains again, as upgradeBootDpLink does.
+	struct LimitedRig : TrainRig {
+		uint8_t okRate;
+		LimitedRig(uint8_t ok) : TrainRig('a', 0, 0), okRate(ok) {}
+		static bool write(void *ctx, uint32_t address, const uint8_t *data, size_t len) {
+			auto *r = static_cast<LimitedRig *>(ctx);
+			const bool ok = TrainRig::write(ctx, address, data, len);
+			if (ok && address == 0x100)
+				r->swing = data[0] > r->okRate ? 9 : 0;   // a swing the lanes cannot reach: no clock recovery
+			return ok;
+		}
+		DpTrain::Io io() {
+			DpTrain::Io i = TrainRig::io();
+			i.write = write;
+			return i;
+		}
+	};
+	{
+		LimitedRig rig(kHbr2);
+		DpTrain::Sink sink {};
+		DpTrain::Report up {}, back {};
+		failures += check(DpTrain::parseCaps(rig.dpcd, 16, sink), "linkup: the rig's sink parses");
+		const DpTrain::Result r = DpTrain::bringUp(rig.io(), sink, hbr3x4, &up);
+		failures += check(r == DpTrain::Result::ClockRecovery && up.attempts == DpTrain::kAttempts,
+		                  "linkup: HBR3 on the limited sink: %s after %u attempt(s)", DpTrain::resultName(r), up.attempts);
+		const DpTrain::Result r2 = DpTrain::bringUp(rig.io(), sink, hbr2x4, &back);
+		failures += check(r2 == DpTrain::Result::Ok && back.attempts == 1, "linkup: the old link trains again: %s",
+		                  DpTrain::resultName(r2));
+		uint8_t set[2] {};
+		set[0] = rig.dpcd[0x100];
+		set[1] = rig.dpcd[0x101] & 0x1f;
+		failures += check(set[0] == kHbr2 && set[1] == 4, "linkup: the sink ends on 4 lanes at 0x%02x (LINK_BW_SET 0x%02x)", set[0],
+		                  rig.dpcd[0x100]);
+	}
+	{
+		LimitedRig rig(kHbr3);
+		DpTrain::Sink sink {};
+		DpTrain::Report up {};
+		(void)DpTrain::parseCaps(rig.dpcd, 16, sink);
+		const DpTrain::Result r = DpTrain::bringUp(rig.io(), sink, hbr3x4, &up);
+		failures += check(r == DpTrain::Result::Ok && up.attempts == 1 && rig.dpcd[0x100] == kHbr3 && (rig.dpcd[0x101] & 0x1f) == 4,
+		                  "linkup: HBR3 x4 trains on the AOC-like sink: %s", DpTrain::resultName(r));
+		// EQ failure instead: pre-emphasis the lanes cannot give (swing 2 with pre 3 is not allowed): the larger link fails
+		// with an equalisation error and the caller falls back too.
+		TrainRig eq('a', 2, 3);
+		DpTrain::Report rep {};
+		const DpTrain::Result re = DpTrain::bringUp(eq.io(), sink, hbr3x4, &rep);
+		failures += check(re == DpTrain::Result::Equalisation, "linkup: an EQ failure at HBR3 is %s", DpTrain::resultName(re));
+	}
+	return failures;
+}
+
 static int testDpTrain() {
 	int failures = 0;
 	const DpTrain::Link hbr2x4 { 4, DpTrain::kHbr2 };
@@ -2565,6 +2752,27 @@ static int testPipe2Table() {
 			}
 			failures += check(ntie == 8 && found == ntie && trained > 0, "dpphy: %zu of %zu stream steps in Linux's wake",
 			                  found, ntie);
+
+			// The opposite for a link that changes rate: each step is one of Linux's sleep part, after its transmitter off.
+			static Pipe2::Plan sleepPlan;
+			Pipe2::Target sl = power;
+			sl.part = Pipe2::Part::Sleep;
+			const bool slBuilt = Pipe2::build(sl, sleepPlan, &why);
+			ModeSet::Step untie[DpPhy::kMaxSteps];
+			const size_t nun = DpPhy::streamOffSteps(c.dig, c.link, untie);
+			size_t foundOff = 0;
+			for (size_t k = 0; slBuilt && k < nun; k++) {
+				bool there = false;
+				for (size_t i = 0; i < sleepPlan.count && !there; i++) {
+					const ModeSet::Step &x = sleepPlan.steps[i];
+					there = x.op == ModeSet::Op::Update && x.seg == untie[k].seg && x.dword == untie[k].dword &&
+					        x.mask == untie[k].mask && x.value == untie[k].value;
+				}
+				foundOff += there;
+				failures += check(there, "dpphy: stream-off step %zu (%s, %u:0x%04x mask 0x%x = 0x%x) is not in Linux's sleep", k,
+				                  untie[k].what, untie[k].seg, untie[k].dword, untie[k].mask, untie[k].value);
+			}
+			failures += check(nun == 5 && foundOff == nun, "dpphy: %zu of %zu stream-off steps in Linux's sleep", foundOff, nun);
 		}
 
 		// The first Mvid follows the rate the link is trained at: what Linux
@@ -7888,6 +8096,7 @@ int main(int argc, char **argv) {
 	failures += testDpRetimeHi();
 	failures += testPipe2();
 	failures += testDpTrain();
+	failures += testDpLinkUp();
 	failures += testDcnInit();
 	failures += testDpDual();
 	failures += testN48N();

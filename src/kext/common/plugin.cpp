@@ -1227,10 +1227,30 @@ struct BootDp {
 	uint32_t            polls { 0 };
 } bootDp;
 
+// rdna4-linkup: a boot display left with no link is lit again, the present path's flips held meanwhile as deviceSwitchTo does (the
+// caller has the display lock, so not for a paravirtual host).
+void bootLinkRecover(RDNA4Device &dev) {
+#ifdef AMDRadeonRDNA4_PVGPU
+	if (!pvHeads)
+		pvHoldFlips(0, true);
+#endif
+	dev.recoverDeadBootLink();
+#ifdef AMDRadeonRDNA4_PVGPU
+	if (!pvHeads)
+		pvHoldFlips(0, false);
+#endif
+	if (gAudioOn)
+		(void)dev.enableBootAudio();
+}
+
 // The display's pin is back: does it have the link the stream is made for? A pulled cable leaves the firmware's own training to put it
 // back; a monitor that lost its power came back with one lane and no DSC, a black screen (card, 2026-12-22). Then the link is trained
 // by the kext and macOS's mode set again, with its refresh, HDR and sound.
 void bootLinkCheck(RDNA4Device &dev) {
+	if (dev.bootLinkDead) {   // (rdna4-linkup: the training right after the return failed as well: tried again)
+		bootLinkRecover(dev);
+		return;
+	}
 	if (!bootState || pvHeads || (dev.bootLinkFits() && !bootDp.lost))   // (paravirtual displays: their mode is not this framebuffer's)
 		return;
 	dev.bootLinkLost = true;
@@ -1268,6 +1288,9 @@ void bootDpPoll(OSObject *, IOTimerEventSource *timer) {
 		timer->setTimeoutMS(kHpdPollMs);
 		return;
 	}
+	// auxLock covers one AUX transfer; a link training is many, and nothing of this may come between them: a mode switch that
+	// trains the link holds ExtraHold meanwhile (rdna4-linkup).
+	RDNA4Device::ExtraHold hold(dev);
 	const bool present = dev.bootSinkPresent();
 	if (present != bootDp.seen) {
 		FBLOG("dptrain: the boot display's HPD pin went %s", present ? "high" : "low");
@@ -1290,6 +1313,8 @@ void bootDpPoll(OSObject *, IOTimerEventSource *timer) {
 	if (present && bootDp.gone && bootDp.same == 2) {
 		bootDp.gone = false;
 		dev.logBootLink("the display is back");
+		if (dev.bootLinkDead)
+			bootLinkRecover(dev);
 	}
 	// Variable refresh: the firmware trains the link again after the pin returns, which rewrites DPCD 0x107 (within 2 s
 	// on the card); its ignore-MSA bit is looked at 1, 3 and 7 s after any return, however short the drop.
@@ -3743,6 +3768,9 @@ bool PvScanout::setMode(uint32_t port, uint32_t width, uint32_t height)
 		const IOReturn r = m ? bootState->dev.applyMode(*m) : kIOReturnUnsupported;
 		if (m)
 			pvHoldFlips(0, false);
+
+		if (r == kIOReturnSuccess && gAudioOn)
+			(void)bootState->dev.enableBootAudio();   // as deviceSwitchTo (a link trained up took the stream encoder down)
 
 		FBLOG("pvgpu: port 0: the boot display switched to %ux%u for macOS's mode: %s", width, height,
 		      !m ? "no such mode" : r == kIOReturnSuccess ? "done" : "FAILED");

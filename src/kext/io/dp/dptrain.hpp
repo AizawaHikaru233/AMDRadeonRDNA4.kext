@@ -67,6 +67,11 @@ constexpr uint32_t bandwidthKbps(const Link &l) {
 		? static_cast<uint32_t>(static_cast<uint64_t>(linkRateMbps(l.rate)) * 1000ULL * l.lanes / 10000ULL * 9641ULL)
 		: l.rate * 270000u / 10 * 8 * l.lanes;
 }
+// What a stream may take of it: the training sets 0.5% downspread (DPCD 0x107 = 0x10), so an 8b/10b link's symbol clock is
+// down to 99.5% of its rate at times. (The UHBR figure above already counts its 99.7% downspread.)
+constexpr uint32_t usableKbps(const Link &l) {
+	return isUhbr(l.rate) ? bandwidthKbps(l) : static_cast<uint32_t>(static_cast<uint64_t>(bandwidthKbps(l)) * 995ULL / 1000ULL);
+}
 static_assert(symbolClockKHz(kHbr2) == 540000 && bandwidthKbps(Link { 4, kHbr2 }) == 17280000, "HBR2");
 static_assert(bandwidthKbps(Link { 4, kUhbr10 }) == 38564000, "UHBR10");
 static_assert(bandwidthKbps(Link { 4, kUhbr13_5 }) == 52061400, "UHBR13.5");
@@ -133,6 +138,25 @@ bool linkUp(const uint8_t status[3], uint8_t lanes);
 // (decide_dp_link_settings), more lanes before a higher rate. False if even
 // the sink's largest is too small.
 bool pickLink(const Sink &sink, uint32_t pixelClockKHz, uint32_t bitsPerPixel, Link &out);
+
+// The largest 8b/10b link the sink says it has (its maximum rate on its maximum lane count).
+Link sinkMaxLink(const Sink &sink);
+
+// What a stream asks of a link that is up (the boot link upgrade, device.cpp upgradeBootDpLink).
+enum class LinkNeed : uint8_t {
+	Fits,      // the link carries it as it is
+	Upgrade,   // only a larger link of the sink's does: `target`, the sink's largest
+	TooBig,    // not even the sink's largest does
+};
+struct StreamChoice {
+	LinkNeed need;
+	Link     target;      // the link to train when need is Upgrade
+	bool     force8bpc;   // the stream has to be sent with 8 bits per component (a 10 bpc one does not fit)
+};
+// A stream of `pixelClockKHz` on the link `cur`, which carries `tenBpc ? 30 : 24` bits per pixel now. A 10 bpc stream
+// that does not fit is sent with 8 bpc where that fits (the link left alone if it does, else the sink's largest), and
+// only a stream that fits at no depth is TooBig. UHBR links are never changed.
+StreamChoice chooseStream(const Sink &sink, const Link &cur, uint32_t pixelClockKHz, bool tenBpc);
 
 // The hardware and the sink. Each returns false if it could not be done,
 // which ends the training.
