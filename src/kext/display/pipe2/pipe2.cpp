@@ -620,6 +620,9 @@ size_t encodingSteps(bool y420, ModeSet::Step *out, size_t cap) {
 // (enc401_set_dig_input_mode).
 constexpr uint32_t kDigFifoCtrl0 = 0x209b, kDigPixelsPerCycle = 0x300;
 
+// DPn_DP_VID_TIMING: PIXEL_PER_CYCLE [15:14], two above 720 MHz (enc401_stream_encoder_dp_unblank).
+constexpr uint32_t kDpVidTiming = 0x2126, kDpPixelsPerCycle = 0xc000;
+
 // What a plan step writes, but with the DIG's pixels a cycle of the encoding
 // the pipe runs: a 4:2:0 table's pipe runs RGB too. An RGB table's own value
 // stands: two pixels a cycle there are Linux's for a stream above 720 MHz
@@ -713,8 +716,18 @@ bool build(const Target &t, Plan &out, const char **why) {
 				hpoMsa[attrSteps[i].dword - 0x3662] = attrSteps[i].value;
 	}
 	auto dscValue = [&](const Gen &g, uint32_t v) -> uint32_t {
-		if (!dynStream)
+		if (!dynStream) {
+			// A DisplayPort plan that runs a timing other than its table's (sleep and wake after a mode switch): the
+			// pixels a cycle follow the clock running, not the one the table was made at (Linux has two above 720 MHz,
+			// four above 1440 MHz). Only the wake part sets them: the sleep part keeps Linux' reset to 0 of the fields.
+			if (c.dp && moved && g.seg == 2 && t.part == Part::Wake) {
+				if (g.dword == kDigFifoCtrl0 + c.dig * kDigStride && g.mask == kDigPixelsPerCycle)
+					return khz > 2880000u ? 0x300u : khz > 1440000u ? 0x200u : khz > 720000u ? 0x100u : 0u;
+				if (g.dword == kDpVidTiming + c.dig * kDigStride && g.mask == kDpPixelsPerCycle)
+					return khz > 1440000u ? 0x8000u : khz > 720000u ? 0x4000u : 0u;
+			}
 			return v;
+		}
 		constexpr uint64_t kDpRefClkHz = 720000000ULL;
 		const uint64_t pixHz = static_cast<uint64_t>(khz) * 1000ULL;
 		const uint32_t pipeW = t.dsc.odm2 ? timing.hActive / 2u : timing.hActive;

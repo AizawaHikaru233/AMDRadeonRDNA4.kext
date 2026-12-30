@@ -1240,6 +1240,38 @@ static int testLargerDpSurface() {
 	return failures;
 }
 
+// The boot display's request timing by the rule (Pipe2::modeSteps), for the 2560x1440 modes of a 240 Hz monitor (AOC Q27G4ZR),
+// held against what Linux writes for each: these timings are not in the table, and the last two are above 720 MHz.
+static int testBootRuleAboveDpRefClk() {
+	int failures = 0;
+	struct Reg { uint32_t dword, mask, value; };
+	static const struct { Edid::DetailedTiming t; Reg regs[24]; } linux[] = {
+#include "ref/boot_q27g4zr_linux.inc"
+	};
+	if (!Pipe2::use(1, false, 0, true))
+		return check(false, "boot rule: no table for the boot display's DisplayPort connector");
+	static ModeSet::Step steps[Pipe2::kMaxModeSteps];
+	size_t held = 0;
+	for (const auto &l : linux) {
+		failures += check(Pipe2::modeKnown(l.t), "boot rule: %u kHz is not a mode it has values for", l.t.pixelClockKHz);
+		const size_t n = Pipe2::modeSteps(l.t, steps, Pipe2::kMaxModeSteps);
+		for (const Reg &r : l.regs) {
+			if (!r.mask)
+				break;
+			const ModeSet::Step *s = nullptr;
+			for (size_t i = 0; i < n; i++)
+				if (steps[i].seg == 2 && steps[i].dword == r.dword)
+					s = &steps[i];
+			failures += check(s && ((s->value ^ r.value) & s->mask & r.mask) == 0, "boot rule: %u kHz: 2:0x%04x = 0x%08x, Linux 0x%08x",
+			                  l.t.pixelClockKHz, r.dword, s ? s->value : 0, r.value);
+			held += s != nullptr;
+		}
+	}
+	printf("boot rule: %zu request-timing values of %zu 2560x1440 modes up to 992260 kHz as Linux has them %s\n", held,
+	       sizeof(linux) / sizeof(linux[0]), failures ? "MISMATCH" : "ok");
+	return failures;
+}
+
 static int testModeSet() {
 	int failures = 0;
 	Edid::DetailedTiming t1080 {}, t720 {};
@@ -1556,6 +1588,123 @@ static int testDpRetime() {
 
 	printf("\ndp: 3840x2160@60 -> 2560x1440@60 on OTG0/DIG0: %zu registers written, %zu also by Linux and "
 	       "equal %s\n", ours.size(), compared, failures ? "MISMATCH" : "ok");
+	return failures;
+}
+
+// The same retime above 720 MHz: the AOC Q27G4ZR's 2560x1440@240 (992260 kHz) on four HBR3 lanes, held against the Linux run
+// in test/ref/dp_retime_hi_linux.inc. The two-pixels-a-cycle bits (DIG_FIFO_CTRL0 [9:8], DP_VID_TIMING [15:14]) and the DTO's
+// integer part are where it differs from the 60 Hz reference; a mode at or below 720 MHz must write them as 0.
+static int testDpRetimeHi() {
+	int failures = 0;
+	static const struct { uint8_t seg; uint32_t dw, mask, value; } linux[] = {
+#include "ref/dp_retime_hi_linux.inc"
+	};
+	Edid::DetailedTiming t4k {}, t240 {};
+	t4k.pixelClockKHz = 533250;
+	t4k.hActive = 3840; t4k.hBlank = 160; t4k.hSyncOffset = 48; t4k.hSyncWidth = 32;
+	t4k.vActive = 2160; t4k.vBlank = 62; t4k.vSyncOffset = 3; t4k.vSyncWidth = 5;
+	t4k.hSyncPositive = true;
+	t240.pixelClockKHz = 992260;
+	t240.hActive = 2560; t240.hBlank = 160; t240.hSyncOffset = 48; t240.hSyncWidth = 32;
+	t240.vActive = 1440; t240.vBlank = 80; t240.vSyncOffset = 3; t240.vSyncWidth = 5;
+	t240.hSyncPositive = true;
+
+	ModeSet::DpDto now { 0, 533250000, 720000000 }, dto {};
+	failures += check(ModeSet::scaleDpDto(now, 533250, 992260, dto) && dto.integer == 1 && dto.phase == 272260000 &&
+	                  dto.modulo == 720000000, "dp hi: DTO in Hz: %u + %u / %u", dto.integer, dto.phase, dto.modulo);
+
+	ModeSet::Target t {};
+	t.otg = 0; t.dig = 0; t.link = 0; t.hpd = 1; t.opp = 0; t.hubp = 0;
+	t.from = t4k; t.to = t240;
+	t.dp = true;
+	t.dpMaxKHz = DpTrain::bandwidthKbps(DpTrain::Link { 4, DpTrain::kHbr3 }) / 24;
+	t.dto = dto;
+	t.vidM = ModeSet::dpVidM(992260, DpTrain::symbolClockKHz(DpTrain::kHbr3));
+	static ModeSet::Plan plan;
+	const char *why = "";
+	if (!ModeSet::build(t, plan, &why))
+		return failures + check(false, "dp hi: 4K -> 1440p240 plan refused: %s", why);
+	failures += check(t.dpMaxKHz == 1080000, "dp hi: HBR3 x4 carries %u kHz at 8 bpc, expected 1080000", t.dpMaxKHz);
+
+	// What each side wrote, and with which bits (the last write of a register wins).
+	struct Written { uint8_t seg; uint32_t dw, mask, value; };
+	auto apply = [](std::vector<Written> &regs, uint8_t seg, uint32_t dw, uint32_t mask, uint32_t value) {
+		for (Written &r : regs)
+			if (r.seg == seg && r.dw == dw) {
+				r.value = (r.value & ~mask) | (value & mask);
+				r.mask |= mask;
+				return;
+			}
+		regs.push_back({ seg, dw, mask, value & mask });
+	};
+	std::vector<Written> ours, theirs;
+	for (size_t i = 0; i < plan.count; i++) {
+		const ModeSet::Step &s = plan.steps[i];
+		if (s.op == ModeSet::Op::Write)
+			apply(ours, s.seg, s.dword, 0xffffffffu, s.value);
+		else if (s.op == ModeSet::Op::Update)
+			apply(ours, s.seg, s.dword, s.mask, s.value);
+	}
+	for (const auto &l : linux)
+		apply(theirs, l.seg, l.dw, l.mask, l.value);
+
+	// The registers this reference is about, and the other pieces of the retime that must agree with it.
+	static const struct { uint8_t seg; uint32_t dw, mask; const char *name; } must[] = {
+		{ 2, 0x209b, 0x00000300, "DIG_FIFO_CTRL0 pixels per cycle" }, { 2, 0x2126, 0x0000c000, "DP_VID_TIMING pixels per cycle" },
+		{ 1, 0x006f, 0x0000001e, "DPDTO0_INT" },
+		{ 2, 0x1b2a, 0xffffffff, "OTG0 h total" }, { 2, 0x1b2f, 0xffffffff, "OTG0 v total" },
+		{ 2, 0x1b2b, 0x7fff7fff, "OTG0 h blank" }, { 2, 0x1b38, 0x7fff7fff, "OTG0 v blank" },
+		{ 2, 0x2162, 0xffffffff, "MSA 1" }, { 2, 0x2163, 0xffffffff, "MSA 2" }, { 2, 0x2164, 0xffffffff, "MSA 3" },
+		{ 2, 0x2165, 0xffffffff, "MSA 4" }, { 2, 0x2127, 0x00ffffff, "DP_VID_N" }, { 2, 0x2128, 0x00ffffff, "DP_VID_M" },
+	};
+	for (const auto &m : must) {
+		const Written *o = nullptr, *l = nullptr;
+		for (const Written &w : ours)
+			if (w.seg == m.seg && w.dw == m.dw)
+				o = &w;
+		for (const Written &w : theirs)
+			if (w.seg == m.seg && w.dw == m.dw)
+				l = &w;
+		failures += check(o && l, "dp hi: %s is written by the plan %d, by Linux %d", m.name, o != nullptr, l != nullptr);
+		if (o && l)
+			failures += check(((o->value ^ l->value) & m.mask & o->mask & l->mask) == 0 && (o->mask & m.mask) == m.mask &&
+			                  (l->mask & m.mask) == m.mask,
+			                  "dp hi: %s: plan 0x%08x (mask 0x%08x), Linux 0x%08x (mask 0x%08x)", m.name,
+			                  o->value & m.mask, o->mask, l->value & m.mask, l->mask);
+	}
+	// Linux itself has the two-pixel values at this clock (the reference is what it is held against).
+	for (const Written &w : theirs) {
+		if (w.seg == 2 && w.dw == 0x209b && (w.mask & 0x300))
+			failures += check((w.value & 0x300) == 0x100, "dp hi: Linux's DIG_FIFO_CTRL0 [9:8] is 0x%x", w.value & 0x300);
+		if (w.seg == 2 && w.dw == 0x2126 && (w.mask & 0xc000))
+			failures += check((w.value & 0xc000) == 0x4000, "dp hi: Linux's DP_VID_TIMING [15:14] is 0x%x", w.value & 0xc000);
+	}
+
+	// A mode at or below 720 MHz on the same link writes both as one pixel a cycle; one over 720 MHz as two.
+	for (uint32_t khz : { 720000u, 720001u, 992260u, 816540u, 660280u, 592370u }) {
+		ModeSet::Target u = t;
+		u.to.pixelClockKHz = khz;
+		u.dto = ModeSet::DpDto { khz > 720000 ? 1u : 0u, static_cast<uint32_t>(khz * 1000ull - (khz > 720000 ? 720000000ull : 0)), 720000000u };
+		u.vidM = ModeSet::dpVidM(khz, DpTrain::symbolClockKHz(DpTrain::kHbr3));
+		if (!ModeSet::build(u, plan, &why)) {
+			failures += check(false, "dp hi: %u kHz refused: %s", khz, why);
+			continue;
+		}
+		uint32_t fifo = ~0u, vid = ~0u;
+		for (size_t i = 0; i < plan.count; i++) {
+			const ModeSet::Step &s = plan.steps[i];
+			if (s.op == ModeSet::Op::Update && s.seg == 2 && s.dword == 0x209b && (s.mask & 0x300) == 0x300)
+				fifo = s.value & 0x300;
+			if (s.op == ModeSet::Op::Update && s.seg == 2 && s.dword == 0x2126 && (s.mask & 0xc000) == 0xc000)
+				vid = s.value & 0xc000;
+		}
+		const bool two = khz > 720000;
+		failures += check(fifo == (two ? 0x100u : 0u) && vid == (two ? 0x4000u : 0u),
+		                  "dp hi: %u kHz: DIG_FIFO_CTRL0 [9:8] = 0x%x, DP_VID_TIMING [15:14] = 0x%x", khz, fifo, vid);
+	}
+
+	printf("dp hi: 3840x2160@60 -> 2560x1440@240 (992260 kHz, HBR3 x4) on OTG0/DIG0: two pixels a cycle, DTO %u + %u / %u %s\n",
+	       dto.integer, dto.phase, dto.modulo, failures ? "MISMATCH" : "ok");
 	return failures;
 }
 
@@ -2320,6 +2469,77 @@ static int testPipe2Table() {
 			failures += check(regs.get(r.seg, r.dw) == r.v, "pipe2: after sleep and wake %u:0x%04x = 0x%08x, lit it "
 			                  "was 0x%08x", r.seg, r.dw, regs.get(r.seg, r.dw), r.v);
 		failures += check(requires == 5, "pipe2: a sleep or wake plan has a requirement");
+
+		// The pixels a cycle of a plan that runs another timing than its table's. The sleep part keeps Linux's reset of
+		// DIG_FIFO_CTRL0[9:8] and DP_VID_TIMING[15:14] (0) at any clock; the wake part sets two pixels above 720 MHz and four
+		// above 1440 MHz, none at or below 720 MHz (and does not change what a plan at its own timing has).
+		{
+			const uint32_t fifo = 0x209b + c.dig * Pipe::Reg::kDigStride, vidTiming = 0x2126 + c.dig * Pipe::Reg::kDigStride;
+			static Pipe2::Plan ref, mv;
+			struct { uint32_t khz, fifoWake, vidWake; } rates[] = {
+				{ 600000, 0, 0 }, { 720000, 0, 0 }, { 720001, 0x100, 0x4000 }, { 992260, 0x100, 0x4000 },
+				{ 1440000, 0x100, 0x4000 }, { 1440001, 0x200, 0x8000 }, { 2880000, 0x200, 0x8000 }, { 2880001, 0x300, 0x8000 },
+			};
+			bool allSteps = true;
+			size_t stepsSeen = 0;
+			for (Pipe2::Part part : { Pipe2::Part::Sleep, Pipe2::Part::Wake }) {
+				Pipe2::Target at = power;
+				at.part = part;
+				at.now = {};
+				const bool refOk = Pipe2::build(at, ref, &why);
+				for (const auto &r : rates) {
+					at.now = c.timing;
+					at.now.pixelClockKHz = r.khz;
+					const bool mvOk = Pipe2::build(at, mv, &why);
+					allSteps = allSteps && refOk && mvOk;
+					size_t seen = 0;
+					for (size_t i = 0; mvOk && i < mv.count; i++) {
+						const ModeSet::Step &x = mv.steps[i];
+						const bool isFifo = x.op == ModeSet::Op::Update && x.seg == 2 && x.dword == fifo && x.mask == 0x300;
+						const bool isVid = x.op == ModeSet::Op::Update && x.seg == 2 && x.dword == vidTiming && x.mask == 0xc000;
+						if (!isFifo && !isVid)
+							continue;
+						seen++;
+						uint32_t expect = isFifo ? r.fifoWake : r.vidWake;
+						if (part == Pipe2::Part::Sleep) {
+							// whatever Linux's table had there (0)
+							expect = 0xffffffffu;
+							for (size_t k = 0; k < ref.count; k++)
+								if (ref.steps[k].dword == x.dword && ref.steps[k].mask == x.mask && ref.steps[k].op == x.op)
+									expect = ref.steps[k].value;
+						}
+						failures += check(x.value == expect, "pipe2: %s part at %u kHz: %s step 0x%04x = 0x%x, expected 0x%x",
+						                  part == Pipe2::Part::Sleep ? "sleep" : "wake", r.khz, isFifo ? "DIG FIFO" : "DP VID TIMING",
+						                  x.dword, x.value, expect);
+					}
+					stepsSeen += seen;
+				}
+			}
+			// The table's own clock (4K144 DSC at 1333 MHz: two pixels, as Linux has it): a plan that "moved" to it has the table's values.
+			for (Pipe2::Part part : { Pipe2::Part::Sleep, Pipe2::Part::Wake }) {
+				Pipe2::Target at = power;
+				at.part = part;
+				at.now = {};
+				const bool refOk = Pipe2::build(at, ref, &why);
+				at.now = c.timing;
+				const bool mvOk = Pipe2::build(at, mv, &why);
+				bool same = refOk && mvOk;
+				for (size_t i = 0; same && i < ref.count; i++) {
+					const ModeSet::Step &a = ref.steps[i];
+					if (a.op != ModeSet::Op::Update || a.seg != 2 || !((a.dword == fifo && a.mask == 0x300) ||
+					    (a.dword == vidTiming && a.mask == 0xc000)))
+						continue;
+					for (size_t k = 0; k < mv.count; k++)
+						if (mv.steps[k].op == a.op && mv.steps[k].dword == a.dword && mv.steps[k].mask == a.mask &&
+						    mv.steps[k].what == a.what && mv.steps[k].value != a.value)
+							same = false;
+				}
+				failures += check(same, "pipe2: %s part at the table's own %u kHz differs from the table in DIG FIFO / DP VID TIMING pixels",
+				                  part == Pipe2::Part::Sleep ? "sleep" : "wake", c.timing.pixelClockKHz);
+			}
+			failures += check(allSteps, "pipe2: sleep and wake plans at other clocks built");
+			fprintf(stderr, "pipe2: pixels-per-cycle steps checked in sleep/wake at other clocks: %zu\n", stepsSeen);
+		}
 
 		// What ties the stream encoder to the trained link (DpPhy::streamSteps,
 		// for a retrain outside these tables): each step is one Linux makes
@@ -7661,9 +7881,11 @@ int main(int argc, char **argv) {
 	failures += testNdrv();
 	failures += testScaledModes();
 	failures += testUltrawide();
+	failures += testBootRuleAboveDpRefClk();
 	failures += testModeSet();
 	failures += testLargerDpSurface();
 	failures += testDpRetime();
+	failures += testDpRetimeHi();
 	failures += testPipe2();
 	failures += testDpTrain();
 	failures += testDcnInit();
