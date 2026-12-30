@@ -44,7 +44,9 @@ ln -s A "$fw/Versions/Current"
 for l in AMDRadeonRDNA4 Headers Resources; do
 	ln -s "Versions/Current/$l" "$fw/$l"
 done
-clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O3 -flto=thin -Wall -Wno-protocol -Wno-objc-protocol-property-synthesis -Wno-objc-protocol-method-implementation -bundle \
+# (-fno-c++-static-destructors: an app that quits while it draws still has work queue threads in the driver, whose locks and tables
+# exit() would destroy under them)
+clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O3 -flto=thin -fno-c++-static-destructors -Wall -Wno-protocol -Wno-objc-protocol-property-synthesis -Wno-objc-protocol-method-implementation -bundle \
 	$inc -Ilib/Mesa/include -Ilib/Mesa/src -Ilib/Mesa/src/gallium/auxiliary lib/Mesa/src/gallium/auxiliary/tessellator/tessellator.cpp src/gpubundle/driver/RDNA4MTLDevice.mm src/gpubundle/driver/RDNA4FXTemporal.mm src/gpubundle/vcn/RDNA4VA.mm src/gpubundle/vcn/hevc/RDNA4VAHevc.mm src/gpubundle/vcn/avc/RDNA4VAH264.mm src/gpubundle/vcn/avc/RDNA4H264Decoder.mm src/gpubundle/vcn/avc/RDNA4H264.cpp src/gpubundle/vcn/vp9/RDNA4VP9.cpp src/gpubundle/vcn/vp9/RDNA4VP9Decoder.mm src/gpubundle/vcn/RDNA4Encoder.mm src/gpubundle/vcn/RDNA4VkVideo.mm src/gpubundle/vcn/jpeg/RDNA4JPEG.cpp src/gpubundle/vcn/jpeg/RDNA4JpegDecoder.mm -F"$c/Frameworks" -framework AMDRadeonRDNA4 -Wl,-rpath,@loader_path/../Frameworks \
 	-framework Foundation -framework Metal -framework IOKit -framework IOSurface -framework QuartzCore -framework CoreVideo -o "$c/MacOS/$name"
 
@@ -54,7 +56,7 @@ clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O3 -flto=t
 p=$c/PlugIns/RDNA4VideoDecoders.bundle/Contents
 mkdir -p "$p/MacOS"
 sed "s/@VERSION@/$version/" src/gpubundle/vcn/videotoolbox/VTDecoder-Info.plist > "$p/Info.plist"
-clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O2 -Wall -bundle -undefined dynamic_lookup $inc -Ilib/Mesa/include \
+clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O2 -fno-c++-static-destructors -Wall -bundle -undefined dynamic_lookup $inc -Ilib/Mesa/include \
 	src/gpubundle/vcn/videotoolbox/RDNA4VTDecoder.mm src/gpubundle/vcn/videotoolbox/RDNA4VTEncoder.mm src/gpubundle/vcn/RDNA4Encoder.mm src/gpubundle/vcn/avc/RDNA4H264.cpp src/gpubundle/vcn/avc/RDNA4H264Decoder.mm src/gpubundle/vcn/vp9/RDNA4VP9.cpp src/gpubundle/vcn/vp9/RDNA4VP9Decoder.mm src/gpubundle/vcn/av1/RDNA4AV1.cpp src/gpubundle/vcn/RDNA4VkVideo.mm \
 	src/gpubundle/vcn/jpeg/RDNA4JPEG.cpp src/gpubundle/vcn/jpeg/RDNA4JpegDecoder.mm \
 	-framework Foundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework IOSurface -framework IOKit -o "$p/MacOS/RDNA4VideoDecoders"

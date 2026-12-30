@@ -20,6 +20,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
   circles by a script, 5 samples left there, the driver's time per composited frame 3.1 -> 2.2 ms, and about 100 frames a second
   against 81-94 before. A plain window and System Settings drag as before (143 and about 100 frames a second).
   On `next`, RX 9070 XT, a 4K 144 Hz and a 1080p 144 Hz display: 80 -> 10 samples in three drags, the frame rate unchanged.
+- **An app that quits while it draws no longer crashes on its way out.** Its work queue threads were still in the driver when `exit()` ran
+  the C++ static destructors, and took a lock that was gone. The driver and its video plug-in are built without such destructors now
+  (`-fno-c++-static-destructors`). `test/exit-probe.m` forces the case: 6 of 6 runs crashed before, 0 of 8 now.
 - **`RDNA4_DRAWSTATS` works in WindowServer**, whose environment cannot be set: read from `/var/tmp/RDNA4_DRAWSTATS` too, as the other
   diagnostic switches are.
 - **DisplayPort monitors that wake slowly or arrive late** (PR 237). A monitor that takes SET_POWER D0 and then refuses the first read
