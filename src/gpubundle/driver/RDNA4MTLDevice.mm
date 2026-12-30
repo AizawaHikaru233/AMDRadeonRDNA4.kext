@@ -7548,6 +7548,7 @@ enum RDNA4IndexKind { kIndexTriSeq = 1, kIndexQuadSeq = 2, kIndexTri16 = 4, kInd
 @property (readonly) uint32_t textures;   // how many its table holds: 16, or its highest index + 1
 @property (readonly) BOOL textureHandles;   // and it reads their handles (RDNA4_MTLC_KERNEL_TEXTURE_HANDLES)
 @property BOOL supportIndirectCommandBuffers;   // as its descriptor asked (any can be replayed: RDNA4MTLIndirectCommandBuffer)
+@property MTLSize requiredThreadsPerThreadgroup;   // as its descriptor asked, 0: any
 @property (readonly) NSUInteger mostThreads;    // the largest group whose registers fit a CU at once: a larger one never starts
 - (RDNA4MTLComputePipeline *)forLargeGroups;    // the same kernel for groups past mostThreads, nil: none
 @property (readonly) const RDNA4StageInput *stageInput;   // NULL: its kernel has no [[stage_in]], [[grid_size]] or [[grid_origin]]
@@ -12530,6 +12531,11 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 	if (!_waitsForDraws)
 		[_commandBuffer waitForDrawsAt:_firstStep];
 	_waitsForDraws = YES;
+}
+// (macOS 26: the same without a fence. An encoder of another kind has nothing to wait for: missingCall answers it.)
+- (void)barrierAfterQueueStages:(MTLStages)after beforeStages:(MTLStages)before API_AVAILABLE(macos(26.0))
+{
+	[self waitForFence:nil beforeStages:(MTLRenderStages)before];
 }
 
 - (id<MTLDevice>)device { return _commandBuffer.device; }
@@ -21726,6 +21732,8 @@ static BOOL wholeMetallib(NSData *d)
 	                                                                                      stageIn:descriptor.stageInputDescriptor
 	                                                                                        error:error];
 	state.supportIndirectCommandBuffers = descriptor.supportIndirectCommandBuffers;
+	if (@available(macOS 26.0, *))
+		state.requiredThreadsPerThreadgroup = descriptor.requiredThreadsPerThreadgroup;
 	return state;
 }
 

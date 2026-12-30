@@ -54,6 +54,7 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 
 @implementation RDNA4MTLMeshPipeline {
 	NSUInteger _maxGroups, _maxObjectThreads, _maxMeshThreads;
+	MTLSize _meshSize, _objectSize;   // as its descriptor asked, 0: any
 }
 
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device meshDescriptor:(MTLMeshRenderPipelineDescriptor *)d error:(NSError **)error
@@ -61,6 +62,8 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 	NSError *why = nil;
 	auto refuse = [&](NSString *what) { why = rdna4Error([NSString stringWithFormat:@"mesh pipeline %@: %@", d.label ?: d.meshFunction.name, what], 0); };
 	id<MTLFunction> mesh = d.meshFunction, object = d.objectFunction;
+	if (@available(macOS 26.0, *))
+		_meshSize = d.requiredThreadsPerMeshThreadgroup, _objectSize = d.requiredThreadsPerObjectThreadgroup;
 	MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
 	RDNA4MTLComputePipeline *kernel = nil, *objects = nil;
 	RDNA4MeshNote note = {}, objectNote = {};
@@ -162,8 +165,8 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 - (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return _maxGroups; }
 - (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return _maxMeshThreads; }
 - (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return _object ? _maxObjectThreads : 0; }
-- (MTLSize)requiredThreadsPerMeshThreadgroup { return MTLSizeMake(0, 0, 0); }
-- (MTLSize)requiredThreadsPerObjectThreadgroup { return MTLSizeMake(0, 0, 0); }
+- (MTLSize)requiredThreadsPerMeshThreadgroup { return _meshSize; }
+- (MTLSize)requiredThreadsPerObjectThreadgroup { return _objectSize; }
 @end
 
 @implementation RDNA4MTLDevice (Mesh)

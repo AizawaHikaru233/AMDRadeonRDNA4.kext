@@ -5,11 +5,13 @@
 //   Parallel encoders: 1 to 64 encoders filled by threads in shuffled order, overlapping draws whose picture depends on their order, blending,
 //   depth, resolves, passes without draws, state that must not pass from one encoder to the next, timestamps, samples counted, indirect
 //   command buffers, what is refused.
+// BARRIER=1 in the environment (macOS 26): every wait for a fence is a barrierAfterQueueStages:beforeStages: instead, every update nothing.
 // Every shader's index is below its buffer's size whatever it reads. An argument runs only the cases with it in their name. Exit 1 when a
 // case is wrong.
 //
 //   clang -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -framework Metal -framework Foundation test/fence-parallel-probe.m -o fence-parallel-probe
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -1056,12 +1058,36 @@ static void extraCases(void)
 	}
 }
 
+static void barriersForFences(void) API_AVAILABLE(macos(26.0))
+{
+	id<MTLCommandBuffer> b = [gQueue commandBuffer];
+	id<MTLComputeCommandEncoder> c = [b computeCommandEncoder];
+	[c endEncoding];
+	id<MTLBlitCommandEncoder> t = [b blitCommandEncoder];
+	[t endEncoding];
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.renderTargetWidth = pass.renderTargetHeight = 16, pass.defaultRasterSampleCount = 1;
+	id<MTLRenderCommandEncoder> r = [b renderCommandEncoderWithDescriptor:pass];
+	[r endEncoding];
+	IMP barrier = imp_implementationWithBlock(^(id<MTLCommandEncoder> e, id<MTLFence> f, MTLRenderStages s) { [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll]; });
+	IMP nothing = imp_implementationWithBlock(^(id<MTLCommandEncoder> e, id<MTLFence> f, MTLRenderStages s) { });
+	for (id e in @[ c, t, r ]) {
+		class_replaceMethod(object_getClass(e), @selector(waitForFence:), barrier, "v@:@");
+		class_replaceMethod(object_getClass(e), @selector(updateFence:), nothing, "v@:@");
+	}
+	class_replaceMethod(object_getClass(r), @selector(waitForFence:beforeStages:), barrier, "v@:@Q");
+	class_replaceMethod(object_getClass(r), @selector(updateFence:afterStages:), nothing, "v@:@Q");
+}
+
 int main(int argc, const char **argv)
 {
 	@autoreleasepool {
 		NSError *error = nil;
 		gOnly = argc > 1 ? argv[1] : NULL;
 		gDevice = MTLCreateSystemDefaultDevice(), gQueue = [gDevice newCommandQueue];
+		if (@available(macOS 26.0, *))
+			if (getenv("BARRIER"))
+				barriersForFences();
 		gLibrary = [gDevice newLibraryWithSource:kSource options:nil error:&error];
 		if (!gLibrary) {
 			printf("FAIL no library: %s\n1 of 1 cases wrong\n", error.localizedDescription.UTF8String);

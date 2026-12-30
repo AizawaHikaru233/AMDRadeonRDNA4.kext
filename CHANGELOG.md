@@ -5,6 +5,23 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Shaders LLVM compiled wrongly, or not at all.** Random programs with floating-point maths, run on an M5 and on the card and judged by
+  the CPU where the two differed, found three faults of the shader translator, all fixed. A value that is free to compute (a widened
+  thread number) was moved out of an `else` and lost on some paths: wrong results, and in one program a store to a wild address that hung
+  the GPU. `isnan` of a half vector with a negative constant in it was true for that constant, so its conversion to an integer gave 0.
+  And kernels with a small array read at an index known at run time were refused ("it asks for dispatch/queue pointers") when they were
+  not the first the translator had been given. Two of the three are changes to the LLVM we build (`llvm-structurizecfg.patch`,
+  `llvm-fabs-known-bits.patch`), the first taken from LLVM's own later versions. `test/translator-test.sh` checks the last two.
+- **Fragment shaders that never ended and took the graphics ring with them.** Random fragment programs found two kinds of endless loop. A
+  write to a texture chosen by a branch, in a shader that also samples, sat in LLVM's loop over the textures of a wave's pixels, and the
+  mask of pixels still to do was put back in each round (`llvm-waterfall-exact.patch` has fragment shaders use LLVM's older form of the
+  loop). And a branch whose pixels were all discarded runs on without any pixel, where a loop whose end depends on a value all pixels
+  share never saw it: the loop over the levels of a sample with an explicit level, or a shader's own. Such loops now end when no pixel is
+  left. `test/translator-test.sh` checks both.
+- **`barrierAfterQueueStages:beforeStages:` makes a render pass wait** (macOS 26's barrier between passes without a fence). It did nothing,
+  so a pass could read what an earlier one had not finished writing where the driver cannot see it, such as a texture reached through an
+  argument buffer. And `requiredThreadsPerThreadgroup` of a compute or mesh pipeline is what its descriptor asked for, not 0. A count of
+  Metal's methods against the driver's classes found both. `BARRIER=1 test/fence-parallel-probe` checks the barrier.
 - **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
   DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
   goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`

@@ -41,8 +41,8 @@ LLVM_VERSION=23.1.1
 LLVM_SHA256=ebe9be46fe8756d58c5b198ffad0fa2a766257add81a4dc52179bfacc7888ee6
 llvm_x86() {
 	local d=Build/llvm tar=Build/llvm/llvm-project-$LLVM_VERSION.src.tar.xz top=llvm-project-$LLVM_VERSION.src
-	local patch=src/gpubundle/helpers/air2amdgpu/llvm-dpp-combine.patch file=llvm/lib/Target/AMDGPU/GCNDPPCombine.cpp want
-	want=$(shasum -a 256 "$patch")
+	local patches=(src/gpubundle/helpers/air2amdgpu/llvm-*.patch) patch want
+	want=$(shasum -a 256 "${patches[@]}")
 	[ -f "$d/x86_64/lib/liblldELF.a" ] && [ -f "$d/x86_64/lib/libLLVMAMDGPUTargetMCA.a" ] && [ "$(cat "$d/x86_64/patched" 2>/dev/null)" = "$want" ] && return
 	mkdir -p "$d"
 	[ -f "$tar" ] || curl -fL -o "$tar" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$top.tar.xz"
@@ -51,9 +51,11 @@ llvm_x86() {
 		tar -xf "$tar" -C "$d" "$top/llvm" "$top/lld" "$top/cmake" "$top/third-party" "$top/libc"   # libc: shared headers LLVM 23 needs
 		mv "$d/$top" "$d/src"
 	fi
-	# our change to LLVM, on the file as released (also when the patch is newer than the build)
-	tar -xf "$tar" -C "$d/src" --strip-components=1 "$top/$file"
-	patch -d "$d/src" -p1 < "$patch"
+	# our changes to LLVM, each on its file as released (also when a patch is newer than the build)
+	for patch in "${patches[@]}"; do
+		tar -xf "$tar" -C "$d/src" --strip-components=1 "$top/$(sed -n 's,^+++ b/,,p' "$patch")"
+		patch -d "$d/src" -p1 < "$patch"
+	done
 	cmake -G Ninja -S "$d/src/llvm" -B "$d/x86_64" -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_OSX_ARCHITECTURES=x86_64 \
 		-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DLLVM_TARGETS_TO_BUILD=AMDGPU -DLLVM_ENABLE_PROJECTS=lld -DLLVM_INCLUDE_TESTS=OFF \
 		-DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF \
