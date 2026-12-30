@@ -74,6 +74,54 @@ if [ -x "$OBJDUMP" ]; then
 	"$OBJDUMP" -d --mcpu=gfx1201 "$T/halves.out" 2> /dev/null | grep -q "v_or_b16.*, 1\b" && echo "translator-test: FAIL: halves: or with 1 in the upper half" && fail=1
 fi
 
+# an array read at an index known at run time, for one translator twice: lld puts LLVM's options back after the first, and the second had
+# the array in threadgroup memory, which the kext refuses (it asks for a dispatch pointer)
+kernel array 3<<'LL'
+define internal float @f(float %x) {
+  %a = alloca [5 x <4 x i16>], align 8
+  %i = bitcast float %x to i32
+  %n = urem i32 %i, 5
+  %m = lshr i32 %i, 30
+  %p = getelementptr [5 x <4 x i16>], ptr %a, i32 0, i32 %n
+  %q = getelementptr [5 x <4 x i16>], ptr %a, i32 0, i32 %m, i32 1
+  call void @llvm.memset.p0.i64(ptr %a, i8 1, i64 40, i1 false)
+  store float %x, ptr %p, align 4
+  %y = load float, ptr %q, align 2
+  ret float %y
+}
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+LL
+perl -e 'for (@ARGV[1, 2]) { my $r = join("\0", $ARGV[0], "k", $_, "RDNA4_ALLOW_SCRATCH=1", "RDNA4_AIR2AMDGPU_GROUPS=512") . "\0"; print pack("V", length $r), $r }' \
+	"$T/array.ll" "$T/array1.out" "$T/array2.out" | perl -e 'alarm 60; exec @ARGV' "$TOOL" --pipe > "$T/array.said" 2>&1
+i=0
+while [ ! -s "$T/array2.out" ] && [ $((i += 1)) -lt 100 ]; do sleep 0.1; done   # (the one that serves is a child: it is not waited for)
+sleep 0.2
+[ -s "$T/array1.out" ] && cmp -s "$T/array1.out" "$T/array2.out" || { echo "translator-test: FAIL: array: the second translation is not the first: $(tr '\0' ' ' < "$T/array.said")"; fail=1; }
+
+# (short) half4(1, x, 2, -1) as Metal converts it, the last one, -1: LLVM 23 had |-1| above infinity, a NaN, which gives 0
+kernel negative 3<<'LL'
+define internal float @f(float %x) {
+  %h = fptrunc float %x to half
+  %v = insertelement <4 x half> <half 1.0, half poison, half 2.0, half -1.0>, half %h, i64 1
+  %p = call <4 x half> @llvm.fabs.v4f16(<4 x half> %v)
+  %i = bitcast <4 x half> %p to <4 x i16>
+  %nan = icmp samesign ugt <4 x i16> %i, splat (i16 31744)
+  %a = call <4 x i32> @llvm.fptosi.sat.v4i32.v4f16(<4 x half> %v)
+  %b = trunc <4 x i32> %a to <4 x i16>
+  %s = select <4 x i1> %nan, <4 x i16> <i16 poison, i16 poison, i16 poison, i16 0>, <4 x i16> %b
+  %e = extractelement <4 x i16> %s, i64 3
+  %o = zext i16 %e to i32
+  %y = bitcast i32 %o to float
+  ret float %y
+}
+declare <4 x half> @llvm.fabs.v4f16(<4 x half>)
+declare <4 x i32> @llvm.fptosi.sat.v4i32.v4f16(<4 x half>)
+LL
+check negative ok
+if [ -x "$OBJDUMP" ]; then
+	"$OBJDUMP" -d --mcpu=gfx1201 "$T/negative.out" 2> /dev/null | grep -q "cvt.*-1\.0" || { echo "translator-test: FAIL: negative: the -1 is gone"; fail=1; }
+fi
+
 # f(x) = -f(-x) below 0: once
 kernel odd 3<<'LL'
 define internal float @f(float %x) {

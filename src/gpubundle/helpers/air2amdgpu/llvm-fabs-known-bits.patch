@@ -1,0 +1,18 @@
+fabs of a value known to be negative: its sign bit is 0, and no longer also 1.
+
+LLVM 23's known bits of ISD::FABS set the sign's "known 0" and left its "known 1" (makeNonNegative() does not clear it), so |-1.0| of a
+half vector with a constant in it compared as more than infinity: isnan(half4(a, b, c, -1.0h)).w was true, and a conversion to int gave
+0 (2026-12-30). src/gpubundle/helpers/air2amdgpu/build.sh applies it to the LLVM it builds for the helper.
+
+--- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp
+@@ -4160,7 +4160,8 @@
+   case ISD::FABS:
+     // fabs clears the sign bit
+     Known = computeKnownBits(Op.getOperand(0), DemandedElts, Depth + 1);
+-    Known.makeNonNegative();
++    Known.One.clearSignBit();
++    Known.Zero.setSignBit();
+     break;
+   case ISD::FGETSIGN:
+     // All bits are zero except the low bit.

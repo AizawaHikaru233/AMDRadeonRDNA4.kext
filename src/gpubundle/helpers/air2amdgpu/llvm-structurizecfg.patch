@@ -1,0 +1,73 @@
+Do not move an else block's free instructions out of it, and key a loop's conditions on its header.
+
+LLVM 23's StructurizeCFG hoists a zero-cost value (a zext) out of an else block and lets the merge take the other side's value for
+every thread, having filled in one poison input there. Where that value is a phi of phis, the poison further down stays: threads get a
+register's leftovers. A kernel's last store went to address (garbage << 32 | id * 16) and hung the ring (2026-12-30). LLVM took the
+hoisting out of this pass in f73ef1ba3a; here it is just not called.
+
+The loop part is LLVM's 4ccef35b54: predicates stayed keyed on the old header once the backedge had a new prefix block, and the loop
+ended early. src/gpubundle/helpers/air2amdgpu/build.sh applies both to the LLVM it builds for the helper.
+
+--- a/llvm/lib/Transforms/Scalar/StructurizeCFG.cpp
++++ b/llvm/lib/Transforms/Scalar/StructurizeCFG.cpp
+@@ -78,7 +78,8 @@
+ 
+ using RNVector = SmallVector<RegionNode *, 8>;
+ using BBVector = SmallVector<BasicBlock *, 8>;
+-using BranchVector = SmallVector<CondBrInst *, 8>;
++// Branch paired with the block whose predicates define its condition.
++using BranchVector = SmallVector<std::pair<CondBrInst *, BasicBlock *>, 8>;
+ using BBValueVector = SmallVector<BBValuePair, 2>;
+ 
+ using BBSet = SmallPtrSet<BasicBlock *, 8>;
+@@ -610,7 +611,6 @@
+           BasicBlock *Other = CondBr->getSuccessor(!Idx);
+           if (Visited.count(Other) && !Loops.count(Other) &&
+               !Pred.count(Other) && !Pred.count(P)) {
+-            hoistZeroCostElseBlockPhiValues(BB, Other);
+             Pred[Other] = {BoolFalse, std::nullopt};
+             Pred[P] = {BoolTrue, std::nullopt};
+           } else
+@@ -671,16 +671,15 @@
+   BranchVector &Conds = Loops ? LoopConds : Conditions;
+   Value *Default = Loops ? BoolTrue : BoolFalse;
+ 
+-  for (CondBrInst *Term : Conds) {
++  for (auto [Term, Target] : Conds) {
+     BasicBlock *Parent = Term->getParent();
+-    BasicBlock *SuccTrue = Term->getSuccessor(0);
+     BasicBlock *SuccFalse = Term->getSuccessor(1);
+ 
+     unsigned Variable = PhiInserter.AddVariable("", Boolean);
+     PhiInserter.AddAvailableValue(Variable, Loops ? SuccFalse : Parent,
+                                   Default);
+ 
+-    BBPredicates &Preds = Loops ? LoopPreds[SuccFalse] : Predicates[SuccTrue];
++    BBPredicates &Preds = Loops ? LoopPreds[Target] : Predicates[Target];
+ 
+     NearestCommonDominator Dominator(DT);
+     Dominator.addBlock(Parent);
+@@ -1184,7 +1183,7 @@
+     // let it point to entry and next block
+     CondBrInst *Br = CondBrInst::Create(BoolPoison, Entry, Next, Flow);
+     Br->setDebugLoc(DL);
+-    Conditions.push_back(Br);
++    Conditions.push_back({Br, Entry});
+     addPhiValues(Flow, Entry);
+     DT->changeImmediateDominator(Entry, Flow);
+ 
+@@ -1226,7 +1225,13 @@
+   BasicBlock *Next = needPostfix(LoopEnd, ExitUseAllowed);
+   CondBrInst *Br = CondBrInst::Create(BoolPoison, Next, LoopStart, LoopEnd);
+   Br->setDebugLoc(DL);
+-  LoopConds.push_back(Br);
++  BasicBlock *Header = Node->getEntry();
++  LoopConds.push_back({Br, Header});
++
++  // The backedge targets the prefix block, so it must always enter the header.
++  if (LoopStart != Header)
++    Predicates[Header][LoopEnd] = {BoolTrue, std::nullopt};
++
+   addPhiValues(LoopEnd, LoopStart);
+   setPrevNode(Next);
+ }

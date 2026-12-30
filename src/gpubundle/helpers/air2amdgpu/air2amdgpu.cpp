@@ -8503,8 +8503,9 @@ int main(int argc, char **argv) {
 	InitializeAllAsmParsers();   // the inline asm of translateShader()
 	// A local array is never moved into LDS: that slices it by the work-group size, read from the dispatch packet, which the kext's
 	// dispatches do not give (kernelFits refuses a kernel asking for it). It goes into registers, or scratch, instead (Quake II's shadows).
-	const char *llvmArgs[] = {"air2amdgpu", "-disable-promote-alloca-to-lds"};
-	cl::ParseCommandLineOptions(2, llvmArgs);
+	// As the option's own default, not from a command line: lld's driver puts every option back to its default after a link, and from its
+	// second kernel on a translator that serves several moved the arrays (the kext refused those: "dispatch pointers", 2026-12-30).
+	static_cast<cl::opt<bool> *>(cl::getRegisteredOptions().lookup("disable-promote-alloca-to-lds"))->setInitialValue(true);
 	if (argc == 2 && StringRef(argv[1]) == "--serve")
 		return serve();
 	if (piped)

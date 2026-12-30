@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Shaders LLVM compiled wrongly, or not at all.** Random programs with floating-point maths, run on an M5 and on the card and judged by
+  the CPU where the two differed, found three faults of the shader translator, all fixed. A value that is free to compute (a widened
+  thread number) was moved out of an `else` and lost on some paths: wrong results, and in one program a store to a wild address that hung
+  the GPU. `isnan` of a half vector with a negative constant in it was true for that constant, so its conversion to an integer gave 0.
+  And kernels with a small array read at an index known at run time were refused ("it asks for dispatch/queue pointers") when they were
+  not the first the translator had been given. Two of the three are changes to the LLVM we build (`llvm-structurizecfg.patch`,
+  `llvm-fabs-known-bits.patch`), the first taken from LLVM's own later versions. `test/translator-test.sh` checks the last two.
 - **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
   DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
   goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`

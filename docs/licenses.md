@@ -11,7 +11,7 @@ A checklist for each binary release, from reading the build on 2026-11-23. It is
 | kext | Tables and register sequences from Linux's amdgpu | MIT | `Contents/Resources/LICENSE.amdgpu-code` |
 | bundle, `bin/` | Mesa's RADV | MIT, one file BSL-1.0 | `Contents/Resources/Licenses/Mesa-*` |
 | bundle, `bin/` | The Mesa patches and ABI header from Navi48-MacOS and Navi48-bringup | MIT, BSD 3-Clause | `Contents/Resources/Licenses/Navi48-*` |
-| bundle | LLVM and lld, linked statically into `air2amdgpu` (LLVM with our `src/gpubundle/helpers/air2amdgpu/llvm-dpp-combine.patch`) | Apache-2.0 with LLVM exception | `Contents/Resources/Licenses/LLVM` |
+| bundle | LLVM and lld, linked statically into `air2amdgpu` (LLVM with our `src/gpubundle/helpers/air2amdgpu/llvm-*.patch`) | Apache-2.0 with LLVM exception | `Contents/Resources/Licenses/LLVM` |
 | bundle | Microsoft's reference tessellator from Mesa (`lib/Mesa/src/gallium/auxiliary/tessellator`), compiled into the driver | MIT | `Contents/Resources/Licenses/Microsoft-tessellator` |
 | bundle | AMD FidelityFX FSR 1, a port of `ffx_fsr1.h` (`src/kext/shaders/fsr1.cl`, `lib/FidelityFX-FSR`), compiled into the driver | MIT | `Contents/Resources/Licenses/FidelityFX-FSR` (since 0.6.0) |
 | bundle | AMD FidelityFX SDK's FSR 3.1 upscaler passes, compiled into `fsr3.metallib` (`lib/FidelityFX-SDK`) | MIT | `Contents/Resources/Licenses/FidelityFX-SDK` |
