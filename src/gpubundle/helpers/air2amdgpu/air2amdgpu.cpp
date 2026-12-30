@@ -4266,6 +4266,32 @@ static bool kernelDesc(const Function &entry, const SmallVectorImpl<char> &objec
 	return found;
 }
 
+// Loops of a fragment shader whose waves can run code with EXEC at 0: LLVM goes on with a branch after all its pixels were discarded, or
+// after it left out the helper pixels for a write. A condition all lanes share is a scalar there, and one worked out in vector registers
+// is read from a lane that nothing wrote: the loop did not end and the graphics ring hung (2026-12-30: a sample's level, the same for all
+// pixels, never equal to the first lane's). Compared lane by lane, a loop ends when no lane is left. Loops that count to a constant end.
+static void loopsEndWithoutLanes(Function &k, FunctionAnalysisManager &fam) {
+	fam.invalidate(k, PreservedAnalyses::none());
+	ScalarEvolution &se = fam.getResult<ScalarEvolutionAnalysis>(k);
+	const UniformityInfo &lanes = fam.getResult<UniformityInfoAnalysis>(k);
+	SmallSetVector<Instruction *, 8> exits;
+	for (Loop *l : fam.getResult<LoopAnalysis>(k).getLoopsInPreorder()) {
+		SmallVector<BasicBlock *, 4> leave;
+		l->getExitingBlocks(leave);
+		if (any_of(leave, [&](BasicBlock *bb) { return se.getSmallConstantTripCount(l, bb); }))
+			continue;
+		for (BasicBlock *bb : leave)
+			if (auto *br = dyn_cast<CondBrInst>(bb->getTerminator()); br && lanes.isUniformAtDef(br->getCondition()))
+				exits.insert(br);
+	}
+	for (Instruction *br : exits) {
+		IRBuilder<> b(br);
+		Value *c = b.CreateZExt(cast<CondBrInst>(br)->getCondition(), b.getInt32Ty());
+		InlineAsm *copy = InlineAsm::get(FunctionType::get(b.getInt32Ty(), {b.getInt32Ty()}, false), "", "=v,0", false);
+		cast<CondBrInst>(br)->setCondition(b.CreateICmpNE(b.CreateCall(copy, {c}), b.getInt32(0)));
+	}
+}
+
 // LLVM samples through a descriptor that differs between a wave's lanes in a loop (a waterfall loop), which leaves EXEC at 0. Where a scalar
 // condition is needed on both sides of the loop, the block after it restores SCC first (s_cmp_lg_u32) and EXEC second. SIWholeQuadMode,
 // which must not cut through SCC's live range, then puts what an attribute load after the loop needs (EXEC saved, whole quads) before that
@@ -5202,6 +5228,8 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 			    name.contains("buffer.store") || name.contains("buffer.atomic"))
 				entry->addFnAttr("rdna4-writes");
 		}
+	if (entry->hasFnAttribute("rdna4-kills") || entry->hasFnAttribute("rdna4-writes"))
+		loopsEndWithoutLanes(*entry, fam);
 	// (here, not at namespace scope: LLVM's list of these callbacks is a global of its own, which may be constructed later)
 	static const RegisterTargetPassConfigCallback execFirst([](TargetMachine &, PassManagerBase &, TargetPassConfig *config) {
 		config->insertPass(&FinalizeISelID, new ExecBeforeScc);

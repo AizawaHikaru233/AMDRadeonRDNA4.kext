@@ -122,6 +122,59 @@ if [ -x "$OBJDUMP" ]; then
 	"$OBJDUMP" -d --mcpu=gfx1201 "$T/negative.out" 2> /dev/null | grep -q "cvt.*-1\.0" || { echo "translator-test: FAIL: negative: the -1 is gone"; fail=1; }
 fi
 
+# a fragment shader that writes a texture in a branch, samples (whole quads) and writes again: the texture's descriptor comes out of the
+# branch in vector registers, and LLVM 23's loop over it never ended (s_and_not1_wrexec for the live pixels alone), which hung the ring
+cat > "$T/quads.ll" <<'LL'
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v28-apple-macosx26.0.0"
+%T = type opaque
+%S = type opaque
+@s = internal addrspace(2) constant [2 x i64] [i64 34901797601020489, i64 0], align 8
+define <4 x float> @k(<4 x float> %0, %T addrspace(1)* %1, %T addrspace(1)* %2) {
+  %4 = extractelement <4 x float> %0, i64 0
+  %5 = fcmp fast ogt float %4, 8.0
+  %6 = shufflevector <4 x float> %0, <4 x float> poison, <2 x i32> <i32 0, i32 1>
+  br i1 %5, label %7, label %9
+7:
+  %8 = call <2 x i32> @air.convert.u.v2i32.f.v2f32(<2 x float> %6)
+  call void @air.write_texture_2d.v4f32(%T addrspace(1)* %1, <2 x i32> %8, <4 x float> <float 1.0, float 1.0, float 1.0, float 1.0>, i32 0, i32 2)
+  br label %9
+9:
+  %10 = fmul fast <2 x float> %6, <float 0x3F847AE140000000, float 0x3F847AE140000000>
+  %11 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(%T addrspace(1)* %2, %S addrspace(2)* bitcast ([2 x i64] addrspace(2)* @s to %S addrspace(2)*), <2 x float> %10, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %12 = extractvalue { <4 x float>, i8 } %11, 0
+  %13 = shufflevector <4 x float> %0, <4 x float> poison, <2 x i32> <i32 1, i32 0>
+  %14 = call <2 x i32> @air.convert.u.v2i32.f.v2f32(<2 x float> %13)
+  call void @air.write_texture_2d.v4f32(%T addrspace(1)* %1, <2 x i32> %14, <4 x float> %12, i32 0, i32 2)
+  %15 = shufflevector <4 x float> %12, <4 x float> poison, <2 x i32> <i32 0, i32 1>
+  %16 = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(%T addrspace(1)* %2, %S addrspace(2)* bitcast ([2 x i64] addrspace(2)* @s to %S addrspace(2)*), <2 x float> %15, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)
+  %17 = extractvalue { <4 x float>, i8 } %16, 0
+  ret <4 x float> %17
+}
+declare <2 x i32> @air.convert.u.v2i32.f.v2f32(<2 x float>)
+declare void @air.write_texture_2d.v4f32(%T addrspace(1)*, <2 x i32>, <4 x float>, i32, i32)
+declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(%T addrspace(1)*, %S addrspace(2)*, <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+!air.fragment = !{!9}
+!air.sampler_states = !{!19}
+!10 = !{!11}
+!11 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!12 = !{!13, !14, !15}
+!13 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"p"}
+!14 = !{i32 1, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"w"}
+!15 = !{i32 2, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"t"}
+!19 = !{!"air.sampler_state", [2 x i64] addrspace(2)* @s}
+!9 = !{<4 x float> (<4 x float>, %T addrspace(1)*, %T addrspace(1)*)* @k, !10, !12}
+LL
+check quads ok
+perl -0777 -ne 'exit(grep({ ($_ & 0xff80fe00) == 0xbe803600 } unpack("V*", $_)) ? 1 : 0)' "$T/quads.out" || { echo "translator-test: FAIL: quads: a loop that may not end"; fail=1; }
+
+# the same shader sampling a level that all pixels share: a loop over the lanes' levels has to end for a wave with no lanes left (a branch
+# whose pixels were all discarded), so not on a scalar branch (s_cbranch_scc0/1 backwards)
+sed 's/i1 false, float 0.0, float 0.0, i32 0)$/i1 true, float %lod, float 0.0, i32 0)/; s/^define .*%2) {/define <4 x float> @k(<4 x float> %0, %T addrspace(1)* %1, %T addrspace(1)* %2, float addrspace(2)* %3) {\n  %lod = load float, float addrspace(2)* %3/
+  s/%4 = extract/%x = extract/; s/float %4,/float %x,/; s/%5/%c5/; s/%6/%c6/g; s/^!12 = .*/!12 = !{!13, !14, !15, !16}\n!16 = !{i32 3, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"l"}/' "$T/quads.ll" > "$T/level.ll"
+check level ok
+perl -0777 -ne 'exit(grep({ ($_ & 0xfffe8000) == 0xbfa18000 || ($_ & 0xffff8000) == 0xbfa28000 } unpack("V*", $_)) ? 1 : 0)' "$T/level.out" || { echo "translator-test: FAIL: level: a loop that may not end"; fail=1; }
+
 # f(x) = -f(-x) below 0: once
 kernel odd 3<<'LL'
 define internal float @f(float %x) {

@@ -1,0 +1,20 @@
+In a fragment shader, end a waterfall loop with an instruction that is a terminator.
+
+LLVM 23 ends such a loop (over the descriptors a wave's lanes hold) with s_andn2_wrexec, which it cannot mark as a terminator. The
+whole-quad pass puts EXEC back before a block's first terminator, so where the loop's instruction runs for the live pixels alone (a
+texture write), it put the full mask back after the loop had taken its lanes off: the loop never ended and the graphics ring hung
+(2026-12-30). The older form, and_saveexec with xor_term, has EXEC put back in time. Only fragment shaders have whole quads.
+src/gpubundle/helpers/air2amdgpu/build.sh applies it to the LLVM it builds for the helper.
+
+--- a/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
++++ b/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp
+@@ -7098,7 +7098,8 @@
+   // available. Otherwise, use the previous pattern of v_cmp_eq,
+   // s_and_saveexec, and s_xor.
+   bool UseNewExecInstructions =
+-      ST.hasNoSdstCMPX() && TII.pseudoToMCOpcode(LMC.AndN2WrExecOpc) != -1;
++      ST.hasNoSdstCMPX() && TII.pseudoToMCOpcode(LMC.AndN2WrExecOpc) != -1 &&
++      MF.getFunction().getCallingConv() != CallingConv::AMDGPU_PS;
+ 
+   MachineBasicBlock::iterator I = LoopBB.begin();
+   Register CondReg;

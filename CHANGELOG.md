@@ -12,6 +12,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
   And kernels with a small array read at an index known at run time were refused ("it asks for dispatch/queue pointers") when they were
   not the first the translator had been given. Two of the three are changes to the LLVM we build (`llvm-structurizecfg.patch`,
   `llvm-fabs-known-bits.patch`), the first taken from LLVM's own later versions. `test/translator-test.sh` checks the last two.
+- **Fragment shaders that never ended and took the graphics ring with them.** Random fragment programs found two kinds of endless loop. A
+  write to a texture chosen by a branch, in a shader that also samples, sat in LLVM's loop over the textures of a wave's pixels, and the
+  mask of pixels still to do was put back in each round (`llvm-waterfall-exact.patch` has fragment shaders use LLVM's older form of the
+  loop). And a branch whose pixels were all discarded runs on without any pixel, where a loop whose end depends on a value all pixels
+  share never saw it: the loop over the levels of a sample with an explicit level, or a shader's own. Such loops now end when no pixel is
+  left. `test/translator-test.sh` checks both.
 - **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
   DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
   goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`
