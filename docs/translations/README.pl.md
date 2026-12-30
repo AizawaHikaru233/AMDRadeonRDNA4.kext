@@ -460,6 +460,7 @@ zmieniają (`=0` wyłącza każdą domyślnie włączoną funkcję).
 | `rdna4-pvmac2=1` | Urządzenie parawirtualne zgłasza rodzinę GPU Mac 2: WebGL w Safari (w Chrome jeszcze nie działa). |
 | `rdna4-pvscaled=0` | Brak trybów skalowanych większych niż monitor. |
 | `rdna4-pvfast=0` | Każdy rozmiar z odświeżaniem najbliższym 60 Hz, a nie najszybszym. |
+| `rdna4-linkup=1` | Łącze DisplayPort ekranu startowego jest trenowane do największego łącza monitora (HBR3), gdy tryb tego wymaga, dla 2560x1440 przy 200 i 240 Hz; `2`: przy starcie także łącze, które firmware pozostawił w obniżonym stanie (domyślnie wyłączone). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Firmware wyświetlania załadowany przez firmware, a nie własny kexta; silnik wyświetlania w stanie pozostawionym przez firmware, a nie uruchamiany od zera; prawdziwy zimny start ze zresetowanej karty. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Minimalne zegary, o które prosi się firmware zarządzania energią (`rdna4-dispclk=0`: zegary pozostawione bez zmian, bez 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Gdzie działają zadania obliczeniowe (2, domyślnie: przestrzenie adresowe z puli, jedna na aplikację; 1: dwie współdzielone kolejki jądra i osiem przestrzeni adresowych); odzyskiwanie po zawieszonym zadaniu wyłączone. |

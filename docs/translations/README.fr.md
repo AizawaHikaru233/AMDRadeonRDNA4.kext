@@ -449,6 +449,7 @@ valeur par défaut).
 | `rdna4-pvmac2=1` | Le périphérique paravirtuel se déclare Mac GPU family 2 : WebGL dans Safari (celui de Chrome ne tourne pas encore). |
 | `rdna4-pvscaled=0` | Pas de modes mis à l'échelle plus grands que le moniteur. |
 | `rdna4-pvfast=0` | Chaque taille à la fréquence la plus proche de 60 Hz, et non à la plus élevée. |
+| `rdna4-linkup=1` | Le lien DisplayPort de l'écran de démarrage est entraîné jusqu'au plus grand du moniteur (HBR3) quand un mode en a besoin, pour le 2560x1440 à 200 et 240 Hz ; `2` : aussi, au démarrage, un lien que le firmware a laissé dégradé (désactivé par défaut). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Le firmware d'affichage du firmware de la carte, et non celui du kext ; le moteur d'affichage tel que le firmware l'a laissé, sans démarrage de zéro ; un vrai démarrage à froid à partir d'une carte réinitialisée. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Les minimums d'horloge demandés au firmware de gestion d'énergie (`rdna4-dispclk=0` : horloges laissées telles quelles, pas de 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Où tournent les tâches de calcul (2, par défaut : espaces d'adressage pris dans un pool, un par application ; 1 : deux files noyau partagées et huit espaces d'adressage) ; récupération d'une tâche bloquée désactivée. |

@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **`rdna4-linkup=1`: the boot display's DisplayPort link trained up when a mode needs it** (PR 239, off by default). The firmware trains an
+  AOC Q27G4ZR at HBR2, which carries 2560x1440 up to 165 Hz; with the option the modes of the monitor's largest link are offered, and a
+  switch to one trains it (HBR3), with the old link and mode back if that fails. `2`: also a link the firmware left degraded, at start-up.
+  DISPCLK is held at 1400 MHz then, and DCFCLK at 1000 MHz with two fast displays. 2560x1440 at 240 Hz on two AOC Q27G4ZR by its author.
+  On a Samsung 4K, which has no mode that asks for it, with HBR2 counted as degraded in a test build: HBR3 at the first attempt, kept over
+  display sleep, system sleep and DSC, and the old link back when the larger one was counted as failed. Without the option the boot
+  display's poll and power requests take the extra pipes' lock now; sleep, mode switches and the game suite ran as before.
 - **DisplayPort monitors that wake slowly or arrive late** (PR 237). A monitor that takes SET_POWER D0 and then refuses the first read
   (AOC Q27G4ZR after display sleep) stayed black while macOS had it online: its training is tried again now. One in standby at start-up,
   its pin high and its AUX silent, is told to power up before its EDID is read, and holds the login screen up for 7 s at most, not 20. A

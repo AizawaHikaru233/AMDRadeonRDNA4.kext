@@ -451,6 +451,7 @@ Alla utan inledande bindestreck (`name=1`). Funktionerna ovan är påslagna som 
 | `rdna4-pvmac2=1` | Den paravirtuella enheten rapporterar Mac GPU family 2: WebGL i Safari (Chromes körs inte än). |
 | `rdna4-pvscaled=0` | Inga skalade lägen större än bildskärmen. |
 | `rdna4-pvfast=0` | Varje storlek med den uppdateringsfrekvens som ligger närmast 60 Hz, inte dess snabbaste. |
+| `rdna4-linkup=1` | Startskärmens DisplayPort-länk tränas upp till skärmens största (HBR3) när ett läge behöver det, för 2560x1440 vid 200 och 240 Hz; `2`: även en länk som firmware lämnade försämrad, vid start (av som standard). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Skärmfirmwaren som firmware laddade, inte kextens egen; skärmmotorn så som firmware lämnade den, inte startad från ingenting; en riktig kallstart från ett återställt kort. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | De lägsta klockfrekvenser som begärs av strömhanteringsfirmwaren (`rdna4-dispclk=0`: klockorna lämnas orörda, ingen 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Var compute-jobb körs (2, standard: adressutrymmen från en pool, ett per app; 1: två delade kernelköer och åtta adressutrymmen); återhämtning från ett jobb som hängt sig avstängd. |

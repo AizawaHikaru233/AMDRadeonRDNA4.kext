@@ -447,6 +447,7 @@ herhangi bir varsayılanı kapatır).
 | `rdna4-pvmac2=1` | Paravirtual aygıt Mac GPU ailesi 2'yi bildirir: Safari'de WebGL (Chrome'unki henüz çalışmıyor). |
 | `rdna4-pvscaled=0` | Monitörden büyük ölçekli modlar yok. |
 | `rdna4-pvfast=0` | Her boyut en hızlı yenileme hızında değil, 60 Hz'e en yakın yenileme hızında. |
+| `rdna4-linkup=1` | Bir kip gerektirdiğinde açılış ekranının DisplayPort bağlantısı monitörün en büyüğüne (HBR3) kadar eğitilir, 200 ve 240 Hz'de 2560x1440 için; `2`: başlangıçta, bellenimin düşük durumda bıraktığı bir bağlantı da (varsayılan olarak kapalı). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Kext'in kendi ekran bellenimi yerine bellenimin getirdiği ekran bellenimi; ekran motoru sıfırdan başlatılmaz, bellenimin bıraktığı gibi kalır; sıfırlanmış bir karttan gerçek bir soğuk başlatma. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Güç yönetimi belleniminden istenen minimum saat hızları (`rdna4-dispclk=0`: saat hızlarına dokunulmaz, 4K yok). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Hesaplama işlerinin nerede çalıştığı (2, varsayılan: bir havuzdan adres alanları, uygulama başına bir; 1: iki paylaşılan çekirdek kuyruğu ve sekiz adres alanı); takılan bir işten kurtarma kapalı. |
