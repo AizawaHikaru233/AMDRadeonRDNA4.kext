@@ -18,6 +18,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   loop). And a branch whose pixels were all discarded runs on without any pixel, where a loop whose end depends on a value all pixels
   share never saw it: the loop over the levels of a sample with an explicit level, or a shader's own. Such loops now end when no pixel is
   left. `test/translator-test.sh` checks both.
+- **`barrierAfterQueueStages:beforeStages:` makes a render pass wait** (macOS 26's barrier between passes without a fence). It did nothing,
+  so a pass could read what an earlier one had not finished writing where the driver cannot see it, such as a texture reached through an
+  argument buffer. And `requiredThreadsPerThreadgroup` of a compute or mesh pipeline is what its descriptor asked for, not 0. A count of
+  Metal's methods against the driver's classes found both. `BARRIER=1 test/fence-parallel-probe` checks the barrier.
 - **Modes larger than the console on a monitor the GOP drives at 12 bits a component** (Gigabyte M28U, issue 227). The larger
   DisplayPort modes took 8 and 10 bits only, so a 2560x1440 console on a 4K monitor stayed the largest mode. A 12-bit RGB stream now
   goes to 8 (the framebuffer has 8 bits a component, so nothing is lost; HDR still sets its own depth), with the sequence `setBootHdr`
