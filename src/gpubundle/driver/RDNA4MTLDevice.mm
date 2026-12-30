@@ -2842,7 +2842,9 @@ static NSHashTable<RDNA4ReadCopy *> *gActiveReadCopies;
 // The same read copies by identity, for wroteRect and readCopyInvalidate (under @synchronized([RDNA4MTLTexture class]), as the table): every
 // draw asks for its target, and walking the whole weak table for it was 14 % of the driver's time on WindowServer's main thread in a
 // Finder window's drag (2026-12-30). A copy leaves it in its dealloc, which waits for the lock: one found here is still alive.
-static std::unordered_multimap<uint64_t, __unsafe_unretained RDNA4ReadCopy *> gReadCopyById;
+// (Never destroyed: a work queue's thread can let go of a copy after exit() has run the static destructors.)
+static std::unordered_multimap<uint64_t, __unsafe_unretained RDNA4ReadCopy *> &gReadCopyById =
+	*new std::unordered_multimap<uint64_t, __unsafe_unretained RDNA4ReadCopy *>;
 static std::atomic<BOOL> gHasReadCopies;
 static NSMutableDictionary<NSNumber *, NSArray *> *gReadCopyKept;   // identity -> { RDNA4ReadCopy, last use (s), bytes }
 static uint64_t gReadCopyKeptBytes;
