@@ -57,6 +57,7 @@ struct Trainer {
 	uint8_t  ffePreset { 0 };              // 128b/132b maximized TX FFE preset (0..15)
 	uint32_t crUs { 100 }, eqUs { 400 };   // what the sink wants between a change and a status read
 	Status   st {};
+	bool     awake { false };              // this attempt's SET_POWER D0 was acknowledged: there is a sink
 
 	bool read(uint32_t address, uint8_t *data, size_t len) { return io.read(io.ctx, address, data, len); }
 	bool write(uint32_t address, const uint8_t *data, size_t len) { return io.write(io.ctx, address, data, len); }
@@ -101,12 +102,13 @@ struct Trainer {
 
 	// dp_enable_link_phy and dp_perform_link_training: one attempt.
 	Result attempt() {
+		awake = false;
 		if (isUhbr(link.rate))
 			return attempt128b132b();
 		swing = pre = 0;
 		if (!io.phyOn(io.ctx, link))
 			return Result::Io;
-		if (!write1(kSetPower, 0x01))                       // D0
+		if (!(awake = write1(kSetPower, 0x01)))             // D0
 			return Result::Io;
 
 		// decide_8b_10b_training_settings: the reading intervals, for
@@ -229,7 +231,7 @@ struct Trainer {
 		ffePreset = 0;
 		if (!io.phyOn(io.ctx, link))
 			return Result::Io;
-		if (!write1(kSetPower, 0x01) || !exitTraining128b())
+		if (!(awake = write1(kSetPower, 0x01)) || !exitTraining128b())
 			return Result::Io;
 		// 128b/132b has mandatory built-in FEC (no 0x120 FEC_READY write); enhanced framing bit is 0.
 		if (!write1(kChannelCodingSet, 0x02) ||
@@ -492,8 +494,9 @@ Result bringUp(const Io &io, const Sink &sink, const Link &link, Report *report)
 		rep.ffePreset = t.ffePreset;
 		for (size_t i = 0; i < sizeof(rep.status); i++)
 			rep.status[i] = t.st.b[i];
-		// A sink that stopped answering will not start again by itself.
-		if (rep.result == Result::Ok || rep.result == Result::Io || rep.attempts == kAttempts)
+		// A sink that does not take D0 will not start again by itself. One that took it and then refused an access is still waking
+		// (card, 2026-12-23: an AOC Q27G4ZR after display sleep, which stayed black): tried again, as Linux does on any failure.
+		if (rep.result == Result::Ok || (rep.result == Result::Io && !t.awake) || rep.attempts == kAttempts)
 			return rep.result;
 		// dp_disable_link_phy: the sink to D3 (amdgpu does not look at whether
 		// it took that), the transmitter off.

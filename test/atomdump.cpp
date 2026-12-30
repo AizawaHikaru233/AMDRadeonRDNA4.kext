@@ -1619,7 +1619,7 @@ struct TrainRig {
 			e.data[i] = data[i];
 		ev.push_back(e);
 	}
-	bool alive() { return fails < 0 || fails-- > 0; }
+	bool alive() { return fails < 0 || (fails > 0 && fails--); }   // (0: silent from here on)
 
 	static bool read(void *ctx, uint32_t address, uint8_t *data, size_t len) {
 		auto *r = static_cast<TrainRig *>(ctx);
@@ -1769,15 +1769,40 @@ static int testDpTrain() {
 		                  "dptrain: no clock recovery: %s, %u attempts, %zu status reads, %zu transmitter-offs",
 		                  DpTrain::resultName(r), rep.attempts, rounds, offs);
 	}
-	// A sink that stops answering: no second attempt.
+	// A sink that stops answering for good: the second attempt ends at its D0.
 	{
 		TrainRig rig('a', 0, 0, 9);
 		DpTrain::Sink sink {};
 		DpTrain::parseCaps(rig.dpcd, 16, sink);
 		DpTrain::Report rep {};
 		const DpTrain::Result r = DpTrain::bringUp(rig.io(), sink, hbr2x4, &rep);
-		failures += check(r == DpTrain::Result::Io && rep.attempts == 1, "dptrain: AUX failure: %s after %u attempt(s)",
+		failures += check(r == DpTrain::Result::Io && rep.attempts == 2, "dptrain: AUX failure: %s after %u attempt(s)",
 		                  DpTrain::resultName(r), rep.attempts);
+	}
+	// One that takes D0 and refuses the first status read while it wakes trains in the second attempt, the transmitter off between.
+	{
+		static bool refused;
+		refused = false;
+		TrainRig rig('a', 1, 0);
+		DpTrain::Sink sink {};
+		DpTrain::parseCaps(rig.dpcd, 16, sink);
+		DpTrain::Report rep {};
+		DpTrain::Io io = rig.io();
+		struct Waking { static bool read(void *ctx, uint32_t a, uint8_t *d, size_t n) {
+			if (a == 0x202 && !refused) {
+				refused = true;
+				return false;
+			}
+			return TrainRig::read(ctx, a, d, n);
+		} };
+		io.read = Waking::read;
+		const DpTrain::Result r = DpTrain::bringUp(io, sink, hbr2x4, &rep);
+		size_t offs = 0;
+		for (const TrainEvent &e : rig.ev)
+			offs += e.kind == 'O';
+		failures += check(refused && r == DpTrain::Result::Ok && rep.attempts == 2 && rep.tries[0] == DpTrain::Result::Io && offs == 1,
+		                  "dptrain: a sink still waking: %s after %u attempt(s), %zu transmitter-offs", DpTrain::resultName(r),
+		                  rep.attempts, offs);
 	}
 	// A link the sink does not have, and the capability field of something that is no sink.
 	{

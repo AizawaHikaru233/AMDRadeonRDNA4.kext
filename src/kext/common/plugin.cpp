@@ -1174,7 +1174,7 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 	}
 	// Low only counts while the link is up: a monitor that macOS has put to
 	// sleep may drop the pin, and takes a while to raise it again on waking.
-	h->hpdGone = present || !dev.xp().on ? 0 : h->hpdGone + 1;
+	h->hpdGone = present || !(dev.xp().on || dev.xp().linkLost) ? 0 : h->hpdGone + 1;
 	if (h->waitClocks && clocksSettled(h, dev)) {
 		h->waitClocks = false;
 		if (h == pvBootHead)
@@ -1184,9 +1184,11 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 	}
 	if (hotplugLevel >= 2) {
 		// A second of high, and again after 3 and 7 s if the display's EDID
-		// was not there yet; three seconds of low.
+		// was not there yet, and for a monitor in standby after 15 s, 30 s, 1
+		// and 2 min; three seconds of low.
 		if (!h->connected && !h->waitClocks && present &&
-		    (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14))
+		    (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14 || h->hpdSame == 30 || h->hpdSame == 60 ||
+		     h->hpdSame == 120 || h->hpdSame == 240))
 			head2Plugged(h, hpd);
 		// Six seconds on DisplayPort: the test monitor drops its pin for up to
 		// 3.7 s on waking from display sleep (card, 2026-10-06). A shorter
@@ -1194,7 +1196,9 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 		// is back.
 		else if (h->connected && h->hpdGone >= (Pipe2::config().dp ? 12u : 6u))
 			head2Unplugged(h);
-		else if (h->hpdBack && present && h->hpdSame == 2) {
+		// A link lost in a mode switch, as the pin dropped just then, is tried again after 3 and 7 s too.
+		else if (present && ((h->hpdBack && h->hpdSame == 2) ||
+		                     (h->connected && dev.xp().linkLost && (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14)))) {
 			h->hpdBack = false;
 			dev.secondLinkBack();
 		}
@@ -3370,7 +3374,11 @@ bool PvScanout::settled()
 	for (size_t i = 0; i < headCount; i++) {
 		const Head2 *h = heads[i];
 
-		if (h->waitClocks || (h == pvBootHead && !h->connected) || (h->hpdSeen && !h->connected))
+		if (h->waitClocks || (h == pvBootHead && !h->connected))
+			return false;
+
+		// (its EDID read three times by then, hotplugPoll: a monitor in standby that answers none of them is not waited for longer)
+		if (h->hpdSeen && !h->connected && h->hpdSame <= 14)
 			return false;
 	}
 

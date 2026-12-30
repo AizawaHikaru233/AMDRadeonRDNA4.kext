@@ -85,6 +85,7 @@ public:
 		uint16_t      connectorObjId { 0 };
 		bool          lit { false }, on { false };
 		bool          stream { false };    // its stream runs, or is about to (memoryClockFollowDisplays)
+		bool          linkLost { false };   // on for macOS, but its link failed (relinkSecondPipe): trained when the pin is back
 		bool          moveOwed { false };  // secondPipeTo: the move to the connector in use has not completed
 		bool          uhd { false };       // its table lights it at 3840x2160 (Pipe2::isUhd)
 		bool          hdmi { false };      // its table is for an HDMI stream (on a DisplayPort connector: DP++)
@@ -511,6 +512,7 @@ private:
 	// The sink's DPCD over native AUX, any length (16 bytes a transfer).
 	bool dpcdRead(uint8_t aux, uint32_t address, uint8_t *data, size_t len);
 	bool dpcdWrite(uint8_t aux, uint32_t address, const uint8_t *data, size_t len);
+	bool wakeDpSink(uint8_t aux, const char *why);   // SET_POWER D0 to a sink that may be asleep
 	bool i2cTransfer(uint8_t line, uint8_t addr, const uint8_t *wr, size_t wlen, uint8_t *rd, size_t rlen);
 	bool scdcConfigure(uint8_t line, uint8_t tmdsConfig);
 	bool scdcConfigureWait(uint8_t line, uint8_t tmdsConfig);
