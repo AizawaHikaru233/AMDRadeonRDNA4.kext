@@ -147,7 +147,7 @@ static uint64_t nowUs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1
 // times (2026-12-21); 0 in the line otherwise
 static uint64_t drawUs(void)
 {
-	static const BOOL on = getenv("RDNA4_DRAWSTATS") && atoi(getenv("RDNA4_DRAWSTATS"));
+	static const BOOL on = diagEnv("RDNA4_DRAWSTATS") && atoi(diagEnv("RDNA4_DRAWSTATS"));
 	return on ? nowUs() : 0;
 }
 // The workgroup id is 16 bits in Y and Z on this hardware (DISPATCH_DIRECT counts too: 65535 at most), Metal's threadgroup grids are not
