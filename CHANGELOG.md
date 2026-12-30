@@ -5,6 +5,21 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **DisplayPort monitors that wake slowly or arrive late** (PR 237). A monitor that takes SET_POWER D0 and then refuses the first read
+  (AOC Q27G4ZR after display sleep) stayed black while macOS had it online: its training is tried again now. One in standby at start-up,
+  its pin high and its AUX silent, is told to power up before its EDID is read, and holds the login screen up for 7 s at most, not 20. A
+  link lost because the pin dropped during a mode switch is remembered and trained when the pin is back. A head plugged in later scans its
+  own surface, also after a mode switch of the boot display. On two AOC Q27G4ZR by its author; on a Samsung 4K and a Lenovo 1080p: system
+  sleep, three display sleeps, the second monitor's pin low for 9 s and back. Neither of those two refuses the read.
+- **The display's clock requests to the SMU one at a time** (PR 236). The memory clock, DISPCLK and DCFCLK requests share one mailbox but
+  had no common lock, so an answer could go to the wrong thread. No minimum of memory level 0 is sent at start-up any more, only to let
+  go of one the kext holds; with `rdna4-uclk` at the top level the memory clock counts as held; a low `rdna4-dcfclk` no longer prevents
+  the raise that ODM 2:1 needs; and an extra display's fast mode raises DISPCLK first and is refused without it. On the card every minimum
+  was met at start-up, over sleep and with each mode. `rdna4-uclk` and ODM 2:1 were not run on this version.
+- **Uncompressed DisplayPort modes above 720 MHz on the boot display** (PR 238), such as 2560x1440 at 240 Hz: the DIG and the stream encoder
+  run at two pixels a clock there, as Linux has them; the mode set left them at one. `make test` compares the mode with a Linux reference
+  and the request timing of eight 2560x1440 modes. At 240 Hz on two AOC Q27G4ZR by its author, with the link trained up by a change that
+  is not in yet; here only the modes below 720 MHz and over DSC ran, as before.
 - **Shaders LLVM compiled wrongly, or not at all.** Random programs with floating-point maths, run on an M5 and on the card and judged by
   the CPU where the two differed, found three faults of the shader translator, all fixed. A value that is free to compute (a widened
   thread number) was moved out of an `else` and lost on some paths: wrong results, and in one program a store to a wild address that hung
