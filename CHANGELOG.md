@@ -20,6 +20,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
   circles by a script, 5 samples left there, the driver's time per composited frame 3.1 -> 2.2 ms, and about 100 frames a second
   against 81-94 before. A plain window and System Settings drag as before (143 and about 100 frames a second).
   On `next`, RX 9070 XT, a 4K 144 Hz and a 1080p 144 Hz display: 80 -> 10 samples in three drags, the frame rate unchanged.
+- **WindowServer runs its compute kernels on the graphics ring** (issue 242), as every other process does already. Off the ring each one
+  waited for the draws in flight and had the surfaces held in VRAM written back first, about 120 MB for each of some 8 kernels a second
+  while a window is dragged. On the RX 9070 XT, a 4K and a 1080p display at 144 Hz, a Finder window dragged for 14 s: 1858-1892 -> 1981-2012
+  frames, the wait for draws 267 -> 10 ms in 5 s, and nothing written back. Also run over system sleep, display sleep, mode switches, a
+  second monitor lost and found, the probes and the game suite. `RDNA4_RINGDISPATCH=0`, in the environment or in
+  `/var/tmp/RDNA4_RINGDISPATCH`, turns it off.
 - **An app that quits while it draws no longer crashes on its way out.** Its work queue threads were still in the driver when `exit()` ran
   the C++ static destructors, and took a lock that was gone. The driver and its video plug-in are built without such destructors now
   (`-fno-c++-static-destructors`). `test/exit-probe.m` forces the case: 6 of 6 runs crashed before, 0 of 8 now.

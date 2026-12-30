@@ -1139,7 +1139,7 @@ static BOOL resourceIdle(RDNA4MTLDevice *device, id<MTLCommandBuffer> last, BOOL
 // held nothing. Tried once where memory ran out: WindowServer's address space did with three 4K video players, and the texture it then
 // lacked aborted it (2026-12-02).
 static BOOL dropKept(rdna4_t *gpu, BOOL syncEvict);
-static std::atomic<bool> gClPrograms;    // this process runs OpenCL compute kernels via compiler plugin (canDispatchOnRing)
+static std::atomic<bool> gClPrograms;    // this process runs OpenCL compute kernels via compiler plugin
 
 static BOOL isOpenCLProcess(void)
 {
@@ -6468,7 +6468,7 @@ static NSError *translateByKext(rdna4_t *gpu, NSData *air, NSString *name, NSDat
 // is a metallib, an NSString error) in the struct the completion handler gets: its layout is Tahoe 26.6.2's MTLCompiler private.
 static __weak id<MTLDevice> gGlDevice;   // the process's device (initNativeWithAcceleratorPort:): a GL function's own -device is nil
 static char kGlAir;                      // associated-object key: a GL function's {stage data: @[metallib, reflection or null]}
-static std::atomic<bool> gGlPrograms;    // this process draws through Apple's GL renderer (canDispatchOnRing)
+static std::atomic<bool> gGlPrograms;    // this process draws through Apple's GL renderer
 // (gClPrograms declared above RDNA4MTLBuffer)
 
 // A GL program's state (its pluginData); nil for any other function
@@ -8272,7 +8272,7 @@ static uint32_t readCopyMargin(void)
 // The same, every copy's source in memory of the CPU's (an upload): its DMA reads the source past the L2, so no L2 line of what the CPU
 // wrote can be stale and the L2 is not invalidated before the copies.
 - (NSError *)gpuBarrier:(const RDNA4Copy *)copies count:(uint32_t)count fresh:(BOOL)fresh flushAfter:(BOOL)flushAfter uploads:(BOOL)uploads;
-// A kernel on the gfx ring behind the draws before it, not waited for (GL apps, or RDNA4_RINGDISPATCH=1)
+// A kernel on the gfx ring behind the draws before it, not waited for (unless RDNA4_RINGDISPATCH=0)
 - (BOOL)canDispatchOnRing:(const rdna4_program_t *)k;
 // (work queue) A pass's counts added up by the card (rdna4_visibility), behind its draws: `sums` VisibleSums at `at`, after them the records'
 // addresses. NO: not possible here
@@ -19869,10 +19869,10 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 
 - (BOOL)canDispatchOnRing:(const rdna4_program_t *)k privateBytes:(uint32_t)privateBytes
 {
-	// On for GL apps (Apple's renderer runs a kernel per draw: OpenMW spent over half its time in those round trips, and drew twice as
-	// much on the ring, 2026-11-23) and OpenCL compute; elsewhere opt-in, not yet run under WindowServer. RDNA4_RINGDISPATCH=0 or 1 decides for a process.
+	// On, WindowServer included: off the ring each kernel first waits for the draws in flight and has the surfaces held in VRAM written back
+	// (OpenMW drew twice as much on the ring, 2026-11-23; a window's drag, issue 242). RDNA4_RINGDISPATCH=0 turns it off for a process.
 	static const char *const env = diagEnv("RDNA4_RINGDISPATCH");
-	const BOOL on = env ? atoi(env) == 1 : (gGlPrograms.load() || gClPrograms.load() || !isWindowServer());
+	const BOOL on = !env || atoi(env) == 1;
 	const uint32_t user = (k->rsrc2 >> 1) & 0x1f;
 	if (!on || !self.gfx || user != ((k->properties >> 3 & 1) ? 2u : 0u) || (k->properties & 1u << 1))
 		return NO;
