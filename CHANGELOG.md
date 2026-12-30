@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Less of WindowServer's time on each draw while a window is dragged.** A draw marks what it wrote in the copies kept of its
+  target for shaders that read it (read copies). It found them by walking every one, under the global lock, and in WindowServer there
+  are always some: in a Finder window's drag that walk was 14 % of the driver's time on WindowServer's main thread (47 of 339 samples).
+  The copies are now also kept in a table by target, filled and emptied by the copies themselves under the same lock, so a draw looks
+  up its own. On 0.6.0 with this change, not on `next`: in Tahoe 26.7 at 144 Hz, "looks like" 2560x1440, a Finder window dragged in
+  circles by a script, 5 samples left there, the driver's time per composited frame 3.1 -> 2.2 ms, and about 100 frames a second
+  against 81-94 before. A plain window and System Settings drag as before (143 and about 100 frames a second).
 - **DisplayPort monitors that wake slowly or arrive late** (PR 237). A monitor that takes SET_POWER D0 and then refuses the first read
   (AOC Q27G4ZR after display sleep) stayed black while macOS had it online: its training is tried again now. One in standby at start-up,
   its pin high and its AUX silent, is told to power up before its EDID is read, and holds the login screen up for 7 s at most, not 20. A
