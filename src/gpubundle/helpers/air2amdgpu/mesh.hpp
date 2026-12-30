@@ -23,6 +23,7 @@ struct MeshLayout {
 	std::map<int64_t, MeshMember> vertexData, primitiveData;   // by the member number the function's calls give
 	int layer = -1, viewport = -1, id = -1, culled = -1;   // in a primitive's values
 	int clip = -1;                // in a vertex's: its clip distances
+	int pointSize = -1;           // and its size, of a mesh of points
 	unsigned clips = 0;
 };
 
@@ -86,7 +87,10 @@ static std::string meshLayout(const MDNode *inputs, MeshLayout &l) {
 				l.clip = static_cast<int>(bytes), bytes += 4 * l.clips;
 			} else if (part && kind == "air.primitive_culled") {
 				l.culled = static_cast<int>(bytes), bytes += 4;
-			} else if (kind != "air.position" && kind != "air.point_size") {   // (points are a pixel, as an ordinary draw's here)
+			} else if (kind == "air.point_size") {
+				if (l.corners == 1)
+					l.pointSize = static_cast<int>(bytes), bytes += 4;
+			} else if (kind != "air.position") {
 				return "mesh output " + kind + " is not supported yet";
 			}
 		}
@@ -126,6 +130,8 @@ static Function *meshVertex(Module &m, StringRef name, const MeshLayout &l, cons
 		types.push_back(ArrayType::get(f32, l.clips));
 		outputs.push_back(MDNode::get(ctx, {str("air.clip_distance")}));
 	}
+	if (l.pointSize >= 0)
+		types.push_back(f32), outputs.push_back(MDNode::get(ctx, {str("air.point_size")}));
 	PointerType *constant = PointerType::get(ctx, 2);
 	StructType *result = StructType::get(ctx, types);
 	Function *f = Function::Create(FunctionType::get(result, {i32, constant}, false), GlobalValue::ExternalLinkage, name, &m);
@@ -152,7 +158,9 @@ static Function *meshVertex(Module &m, StringRef name, const MeshLayout &l, cons
 	for (int at : words)
 		r = b.CreateInsertValue(r, load(i32, b.CreateAdd(prim, b.getInt32(static_cast<uint32_t>(at))), 4), n), n++;
 	if (l.clip >= 0)
-		r = b.CreateInsertValue(r, load(types[n], b.CreateAdd(v, b.getInt32(static_cast<uint32_t>(l.clip))), 4), n);
+		r = b.CreateInsertValue(r, load(types[n], b.CreateAdd(v, b.getInt32(static_cast<uint32_t>(l.clip))), 4), n), n++;
+	if (l.pointSize >= 0)
+		r = b.CreateInsertValue(r, load(f32, b.CreateAdd(v, b.getInt32(static_cast<uint32_t>(l.pointSize))), 4), n);
 	b.CreateRet(r);
 	MDNode *inputs = MDNode::get(ctx, {MDNode::get(ctx, {num(0), str("air.vertex_id")}),
 	                                   MDNode::get(ctx, {num(1), str("air.buffer"), str("air.location_index"), num(0), num(1), str("air.read")})});
@@ -448,6 +456,8 @@ static std::string meshKernel(Module &m, Function *&air, const MDNode *md, bool 
 			Value *which = b.CreateBinaryIntrinsic(Intrinsic::umin, argument(1), b.getInt32(l.clips - 1));
 			Value *of = place(l.vertices + static_cast<uint32_t>(l.clip), l.vertexBytes, held(2, l.nv));
 			b.CreateAlignedStore(b.CreateFPCast(c->getArgOperand(3), b.getFloatTy()), b.CreateGEP(b.getFloatTy(), of, which), Align(4));
+		} else if (callee.starts_with("set_point_size_mesh") && l.pointSize >= 0) {   // the vertex, the size
+			b.CreateAlignedStore(b.CreateFPCast(c->getArgOperand(2), b.getFloatTy()), place(l.vertices + static_cast<uint32_t>(l.pointSize), l.vertexBytes, held(1, l.nv)), Align(4));
 		} else if (!callee.starts_with("set_point_size_mesh")) {
 			return c->getCalledFunction()->getName().str() + " is not supported yet";
 		}

@@ -1,4 +1,4 @@
-// target-formats-probe: integer, 16-bit unorm and alpha-only colour attachments, cleared and drawn into, and the clears of a layered pass that
+// target-formats-probe: integer, 16-bit unorm, sRGB and alpha-only colour attachments, cleared and drawn into, and the clears of a layered pass that
 // starts at a slice other than 0; every pixel, read back through a blit, against the CPU's. Exit 1 when a case is wrong.
 //
 //   clang -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -framework Metal -framework Foundation test/target-formats-probe.m -o target-formats-probe
@@ -22,8 +22,9 @@ static id<MTLCommandQueue> gQueue;
 static id<MTLLibrary> gLibrary;
 static int gWrong, gCases;
 
-// A pixel of n channels of `bits`: 'u' and 's' integers as they are, 'n' unorm of value / 255, 'a' its alpha only, 'p' 10_10_10_2 integers
-static uint32_t pixelOf(char kind, int n, int bits, const int v[4], uint8_t out[16])
+// A pixel of n channels of `bits`: 'u' and 's' integers as they are, 'n' unorm of value / 255, 'a' its alpha only, 'p' 10_10_10_2 integers,
+// 'g' sRGB of value / unit, the alpha linear
+static uint32_t pixelOf(char kind, int n, int bits, const int v[4], uint8_t out[16], double unit)
 {
 	uint64_t acc[2] = { 0, 0 };
 	if (kind == 'p') {
@@ -33,7 +34,8 @@ static uint32_t pixelOf(char kind, int n, int bits, const int v[4], uint8_t out[
 	}
 	for (int k = 0; k < n; k++) {
 		const int c = kind == 'a' ? v[3] : v[k];
-		const uint32_t x = kind == 'n' || kind == 'a' ? (uint32_t)lrint(c / 255.0 * ((1u << bits) - 1)) : (uint32_t)c;
+		const double l = c / unit;
+		const uint32_t x = kind == 'g' ? (uint32_t)lrint(255 * (k == 3 ? l : l < 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055)) : kind == 'n' || kind == 'a' ? (uint32_t)lrint(c / 255.0 * ((1u << bits) - 1)) : (uint32_t)c;
 		acc[k * bits / 64] |= (uint64_t)(bits == 32 ? x : x & ((1u << bits) - 1)) << k * bits % 64;
 	}
 	memcpy(out, acc, 16);
@@ -45,8 +47,9 @@ static void check(const char *name, MTLPixelFormat format, char kind, int n, int
 	const BOOL sgn = kind == 's';
 	const int clear[4] = { sgn ? -100 : 200, 3, sgn ? 127 : 255, kind == 'p' ? 2 : sgn ? -128 : 77 }, draw[4] = { 17, sgn ? -5 : 250, 0, kind == 'p' ? 1 : sgn ? -1 : 99 };
 	uint8_t want[2][16];
-	const uint32_t bpp = pixelOf(kind, n, bits, clear, want[0]);
-	pixelOf(kind, n, bits, draw, want[1]);
+	const double unit = kind == 'g' ? 255 * 16 : kind == 'n' || kind == 'a' ? 255 : 1;   // (sRGB: dark clears, between the 8-bit steps)
+	const uint32_t bpp = pixelOf(kind, n, bits, clear, want[0], unit);
+	pixelOf(kind, n, bits, draw, want[1], 255);
 	gCases++;
 	NSError *error = nil;
 	MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
@@ -70,7 +73,6 @@ static void check(const char *name, MTLPixelFormat format, char kind, int n, int
 			fill.colorAttachments[0].clearColor = MTLClearColorMake(before, before, before, before);
 			[[b renderCommandEncoderWithDescriptor:fill] endEncoding];
 		}
-	const double unit = kind == 'n' || kind == 'a' ? 255 : 1;
 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
 	pass.colorAttachments[0].texture = t, pass.colorAttachments[0].slice = (NSUInteger)first;
 	pass.colorAttachments[0].loadAction = MTLLoadActionClear, pass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -95,7 +97,7 @@ static void check(const char *name, MTLPixelFormat format, char kind, int n, int
 	}
 	const int ones[4] = { 1, 1, 1, 1 }, full[4] = { 255, 255, 255, 255 };
 	uint8_t untouched[16];
-	pixelOf(kind, n, bits, unit > 1 ? full : ones, untouched);
+	pixelOf(kind, n, bits, unit > 1 ? full : ones, untouched, 255);
 	int bad = 0;
 	char what[160] = "";
 	for (int s = 0; s < slices; s++)
@@ -104,6 +106,8 @@ static void check(const char *name, MTLPixelFormat format, char kind, int n, int
 			const uint8_t *w = s < first || s >= first + layers ? untouched : s == first && i % kSize < kSize / 2 ? want[1] : want[0];
 			int off = 0;   // (a unorm may be one step off)
 			for (uint32_t k = 0; k < bpp; k++) off |= px[k] != w[k];
+			if (off && kind == 'g')
+				for (uint32_t k = off = 0; k < bpp; k++) off |= abs(px[k] - w[k]) > 1;
 			if (off && kind == 'n' && bits == 16)
 				for (uint32_t k = off = 0; k < bpp / 2; k++) off |= abs(((const uint16_t *)px)[k] - ((const uint16_t *)w)[k]) > 1;
 			if (off && !bad++)
@@ -129,7 +133,8 @@ int main(void)
 		{ "RGBA16Uint", 113, 'u', 4, 16, "as_uint" }, { "RGBA16Uint, ushort4", 113, 'u', 4, 16, "as_ushort" }, { "RGBA16Sint, short4", 114, 's', 4, 16, "as_short" },
 		{ "R32Uint", 53, 'u', 1, 32, "as_uint" }, { "R32Sint", 54, 's', 1, 32, "as_int" }, { "RG32Uint", 103, 'u', 2, 32, "as_uint" }, { "RG32Sint", 104, 's', 2, 32, "as_int" },
 		{ "RGBA32Uint", 123, 'u', 4, 32, "as_uint" }, { "RGBA32Sint", 124, 's', 4, 32, "as_int" }, { "RGB10A2Uint", 91, 'p', 4, 10, "as_uint" },
-		{ "R16Unorm", 20, 'n', 1, 16, "as_float" }, { "RG16Unorm", 60, 'n', 2, 16, "as_float" }, { "RGBA16Unorm", 110, 'n', 4, 16, "as_float" }, { "A8Unorm", 1, 'a', 1, 8, "as_float" } };
+		{ "R16Unorm", 20, 'n', 1, 16, "as_float" }, { "RG16Unorm", 60, 'n', 2, 16, "as_float" }, { "RGBA16Unorm", 110, 'n', 4, 16, "as_float" }, { "A8Unorm", 1, 'a', 1, 8, "as_float" },
+		{ "R8 sRGB", 11, 'g', 1, 8, "as_float" }, { "RG8 sRGB", 31, 'g', 2, 8, "as_float" }, { "RGBA8 sRGB", 71, 'g', 4, 8, "as_float" } };
 	for (size_t i = 0; i < sizeof kFormats / sizeof kFormats[0]; i++)
 		for (int shared = 0; shared < 2; shared++) @autoreleasepool {
 			char name[64];

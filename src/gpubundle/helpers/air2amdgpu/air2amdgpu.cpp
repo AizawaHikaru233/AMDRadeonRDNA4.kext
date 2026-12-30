@@ -3515,6 +3515,8 @@ static std::string legalize(Function &k) {
 			// (texture): the T#'s layers - 1 in word4 [13:0] (pvdraw.hpp linearArray1d / linearArray2d), plus one (Quake II's water); six a cube
 			Value *t = descriptor(c->getArgOperand(0), 8);
 			r = b.CreateAdd(b.CreateAnd(b.CreateExtractElement(t, 4), 0x3fff), b.getInt32(1));
+			// (a 2D texture seen as an array of one: its T# is SQ_RSRC_IMG_2D, whose word4 holds the row pitch)
+			r = b.CreateSelect(b.CreateICmpEQ(b.CreateLShr(b.CreateExtractElement(t, 3), 28), b.getInt32(9)), b.getInt32(1), r);
 			if (name.contains("_cube_"))
 				r = b.CreateUDiv(r, b.getInt32(6));
 		} else if (name.starts_with("get_num_samples_texture_2d_ms") || name.starts_with("get_num_samples_depth_2d_ms")) {
@@ -4892,6 +4894,36 @@ struct LlvmErrors : DiagnosticHandler {
 	}
 };
 
+// A texel written to an sRGB texture as sRGB, as Apple's GPUs do: the card's image stores leave the encoding out. The descriptor says which
+// it is (SQ_IMG_RSRC_WORD1 FORMAT: 64 8_SRGB, 65 8_8_SRGB, 66 8_8_8_8_SRGB); the alpha stays linear.
+static void encodeSrgbWrites(Function &f) {
+	SmallVector<IntrinsicInst *, 8> stores;
+	for (Instruction &i : instructions(f))
+		if (auto *c = dyn_cast<IntrinsicInst>(&i); c && c->getCalledFunction()->getName().starts_with("llvm.amdgcn.image.store."))
+			if (c->getArgOperand(0)->getType() == FixedVectorType::get(Type::getFloatTy(f.getContext()), 4))
+				stores.push_back(c);
+	for (IntrinsicInst *c : stores) {
+		IRBuilder<> b(c);
+		Value *texel = c->getArgOperand(0), *t = c->getArgOperand(c->arg_size() - 3);
+		Value *format = b.CreateAnd(b.CreateLShr(b.CreateExtractElement(t, 1), 17), 255);
+		BasicBlock *before = c->getParent();
+		Instruction *then = SplitBlockAndInsertIfThen(b.CreateICmpULT(b.CreateSub(format, b.getInt32(64)), b.getInt32(3)), c, false);
+		b.SetInsertPoint(then);
+		Type *v3 = FixedVectorType::get(b.getFloatTy(), 3), *v4 = texel->getType();
+		auto k = [&](double x) { return ConstantFP::get(v3, x); };
+		Value *v = b.CreateShuffleVector(texel, ArrayRef<int>{0, 1, 2});
+		v = b.CreateMinNum(b.CreateMaxNum(v, k(0)), k(1));   // (0 for a NaN)
+		Value *curve = b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(b.CreateUnaryIntrinsic(Intrinsic::log2, v), k(1 / 2.4)));
+		v = b.CreateSelect(b.CreateFCmpOLT(v, k(0.0031308)), b.CreateFMul(v, k(12.92)), b.CreateFSub(b.CreateFMul(curve, k(1.055)), k(0.055)));
+		Value *encoded = b.CreateShuffleVector(b.CreateShuffleVector(v, ArrayRef<int>{0, 1, 2, -1}), texel, ArrayRef<int>{0, 1, 2, 7});
+		b.SetInsertPoint(c);
+		PHINode *stored = b.CreatePHI(v4, 2);
+		stored->addIncoming(texel, before);
+		stored->addIncoming(encoded, then->getParent());
+		c->setArgOperand(0, stored);
+	}
+}
+
 static std::string compile(Module &m, Function *entry, Function *air, bool pal, SmallVectorImpl<char> &object, bool *localArrays = nullptr,
                            unsigned guardTable = ~0u, unsigned guardMaxInstrs = ~0u, bool *guarded = nullptr, bool allowWave64 = false) {
 	auto *errors = new LlvmErrors;   // (the context's; a copy of the module compiled later brings its own)
@@ -4939,6 +4971,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	}
 	if (std::string why = legalize(*entry); !why.empty())
 		return why;
+	encodeSrgbWrites(*entry);
 
 	// Retarget: AMDGPU's triple (HSA for kernels, PAL for shaders: its metadata carries their register values) and data layout, no AIR
 	// metadata.
@@ -4974,8 +5007,11 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	}
 	// A kernel that uses LDS runs a workgroup's waves on one CU (WGP_MODE 0), as RADV runs it: LDS spread over a WGP's two CUs made a
 	// tiled GEMM 1.4x slower (2026-12-21). (Compiled so too: the backend then knows the waves share one L0.)
-	const std::string cuMode = !pal && accessesLds(*entry) ? "+cumode" : "";
-	std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "gfx1201", cuMode, topt, std::nullopt, std::nullopt,
+	const std::string cuMode = !pal && accessesLds(*entry) ? ",+cumode" : "";
+	// No registers' halves of their own ("real true16", LLVM 23's default here): with them it makes y << 16 | 1 of a 16-bit y into (y | 1) << 16 | 1
+	// (test/translator-test.sh, "halves")
+	const std::string features = "-real-true16" + cuMode;
+	std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "gfx1201", features, topt, std::nullopt, std::nullopt,
 	                                                              pal ? CodeGenOptLevel::Default : CodeGenOptLevel::Aggressive));
 	if (!pal && denormsDisable)
 		entry->addFnAttr("denormal-fp-math-f32", "preserve-sign,preserve-sign");
@@ -5175,7 +5211,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	static const char *const psEnv = getenv("RDNA4_AIR2AMDGPU_PSWAVE64");
 	if (entry->getCallingConv() == CallingConv::AMDGPU_PS && getenv("RDNA4_DRAW_SCRATCH") && !(psEnv && psEnv[0] == '0') && !hasRayQuery &&
 	    !waveOf32(*entry)) {
-		std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64", topt, std::nullopt, std::nullopt,
+		std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64," + features, topt, std::nullopt, std::nullopt,
 		                                                              CodeGenOptLevel::Default));
 		std::unique_ptr<Module> wide = CloneModule(m);
 		legacy::PassManager cg;
@@ -5259,7 +5295,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 		std::string desc;
 		uint32_t scratch = 0, rsrc1 = 0, props = 0;
 		if (kernelDesc(*entry, object, scratch, rsrc1, props, desc) && !scratch && (rsrc1 & 0x3fu) <= 3u) {
-			std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64" + (cuMode.empty() ? "" : "," + cuMode), topt, std::nullopt, std::nullopt,
+			std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64," + features, topt, std::nullopt, std::nullopt,
 			                                                              CodeGenOptLevel::Aggressive));
 			SmallVector<char, 0> object64;
 			bool emitted = false;
@@ -5647,9 +5683,11 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	bool highAttributes = false;   // it reads one of 16-30 (RDNA4_MTLC_TABLE_ATTRIBUTES_HIGH)
 	const MDNode *controlPoints = nullptr;   // its patch_control_point input: the function that reads one, and what of it
 	// fragment, what the native driver says of the pipeline ($RDNA4_AIR2AMDGPU_ALPHA): 'o' alpha to one; 'z' alpha to coverage takes the alpha
-	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none)
+	// from MRTZ, as MRT0's is not the first colour's own (alpha to one, a draw into another attachment, none); '2' its blending takes the
+	// second source (its [[color(0), index(1)]] is ignored without)
 	const char *const alphaEnv = vertex ? nullptr : getenv("RDNA4_AIR2AMDGPU_ALPHA");
 	const bool alphaToOne = alphaEnv && strchr(alphaEnv, 'o'), alphaInZ = alphaEnv && strchr(alphaEnv, 'z');
+	const bool secondSource = !getenv("RDNA4_DRAW_SCRATCH") || (alphaEnv && strchr(alphaEnv, '2'));   // (the PV host never says)
 	bool perSample = false;      // fragment: [[sample_id]], used or not, or a value at the sample: run once a sample (record "PSFL")
 	uint32_t texturesRead = 0;   // bit n: texture n is an argument the shader uses (the blob's "TXRD" record)
 	bool ordered = false;   // it has raster order groups: overlapping fragments take turns (the wait before callAir below)
@@ -5906,7 +5944,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		else if (!vertex && kind == "air.sample_mask")
 			maskMember = static_cast<int>(k);
 		else if (!vertex && kind == "air.render_target" && mdInt(o, 1) == 0 && o->getNumOperands() > 2 && mdInt(o, 2) == 1)
-			dualMember = static_cast<int>(k);
+			dualMember = secondSource ? static_cast<int>(k) : -1;
 		else if (!vertex && kind == "air.render_target" && mdInt(o, 1) == 0) {
 			memberOf[0] = static_cast<int>(k);
 			colourMember = k;
@@ -6079,11 +6117,12 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	// PERSP_SAMPLE, PERSP_CENTER, PERSP_CENTROID, PERSP_PULL_MODEL, LINEAR_SAMPLE, LINEAR_CENTER, LINEAR_CENTROID, LINE_STIPPLE, POS_X, POS_Y,
 	// POS_Z, POS_W, FRONT_FACE, ANCILLARY, SAMPLE_COVERAGE); LLVM enables the ones used and reports them (SPI_PS_INPUT_ENA/ADDR).
 	Type *v2f32 = FixedVectorType::get(f32, 2), *v3f32 = FixedVectorType::get(f32, 3), *v4f32 = FixedVectorType::get(f32, 4);
-	SmallVector<Type *, 17> params = vertex ? SmallVector<Type *, 17>(17, i32)   // s0-s7, s8-s11, v0-v4
-	                                        : SmallVector<Type *, 17>{i32, i32, i32, v2f32, v2f32, v2f32, v3f32, v2f32, v2f32, v2f32, f32, f32, f32, f32, f32, f32, i32, i32};
+	// (after those another SGPR, s3: where each quad's triangle has its first corner, 2 bits a quad, loaded for barycentrics() only)
+	SmallVector<Type *, 19> params = vertex ? SmallVector<Type *, 19>(17, i32)   // s0-s7, s8-s11, v0-v4
+	                                        : SmallVector<Type *, 19>{i32, i32, i32, v2f32, v2f32, v2f32, v3f32, v2f32, v2f32, v2f32, f32, f32, f32, f32, f32, f32, i32, i32, i32};
 	// The arguments by name: vertex s3, s5, s8-s9, s10, s11, v0, v3; fragment s0-s1, s2, POS_X (the barycentrics: Var::bary).
 	const unsigned kInfo = 3, kAttrOffset = 5, kFirstVertex = 10, kBaseInstance = 11, kPrim = 12, kVertexId = 15, kInstanceId = 16, kPrimMask = 2,
-	               kPull = 6, kPosX = 11, kFrontFace = 15, kAncillary = 16, kCoverage = 17;
+	               kPull = 6, kPosX = 11, kFrontFace = 15, kAncillary = 16, kCoverage = 17, kFirstCorner = 18;
 	const unsigned kTable = vertex ? 8 : 0;
 	Function *f = Function::Create(FunctionType::get(Type::getVoidTy(ctx), params, false), GlobalValue::ExternalLinkage, vertex ? "vs" : "ps", &m);
 	f->setCallingConv(vertex ? CallingConv::AMDGPU_GS : CallingConv::AMDGPU_PS);
@@ -6091,6 +6130,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		f->addFnAttr("rdna4-waves-of-32");
 	for (unsigned k = 0; k < (vertex ? 12u : 3u); k++)
 		f->addParamAttr(k, Attribute::InReg);
+	if (!vertex)
+		f->addParamAttr(kFirstCorner, Attribute::InReg);
 	IRBuilder<> b(BasicBlock::Create(ctx, "entry", f));
 	// A value as four floats' bits (missing components 0, w 1 as Metal's vertex outputs have none) and back; for float4 the identity.
 	auto components = [](Type *t) { auto *vt = dyn_cast<FixedVectorType>(t); return vt ? vt->getNumElements() : 1u; };
@@ -6297,8 +6338,16 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	};
 	auto barycentrics = [&](unsigned argument, Type *t) {   // the weights of the primitive's first, second and third corner
 		Value *i = b.CreateExtractElement(f->getArg(argument), uint64_t(0)), *j = b.CreateExtractElement(f->getArg(argument), 1);
-		Value *r = b.CreateInsertElement(PoisonValue::get(v3f32), b.CreateFSub(b.CreateFSub(ConstantFP::get(f32, 1.0), i), j), uint64_t(0));
-		return b.CreateFPCast(b.CreateInsertElement(b.CreateInsertElement(r, i, 1), j, 2), t);
+		// The rasterizer turns a triangle's corners round as it likes: i and j are its second and third's, the first of ours is its `first`th
+		// (RADV's lower_triangle).
+		Value *w[3] = {b.CreateFSub(b.CreateFSub(ConstantFP::get(f32, 1.0), i), j), i, j};
+		Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
+		Value *first = b.CreateAnd(b.CreateLShr(f->getArg(kFirstCorner), b.CreateShl(b.CreateLShr(lane, 2), 1)), 3);
+		Value *r = PoisonValue::get(v3f32);
+		for (unsigned k = 0; k < 3; k++)
+			r = b.CreateInsertElement(r, b.CreateSelect(b.CreateICmpEQ(first, b.getInt32(2)), w[(k + 2) % 3],
+			                                            b.CreateSelect(b.CreateICmpEQ(first, b.getInt32(1)), w[(k + 1) % 3], w[k])), k);
+		return b.CreateFPCast(r, t);
 	};
 	auto callAir = [&](Value *vid) {
 		SmallVector<Value *, 4> args;
@@ -6343,16 +6392,21 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		return b.CreateCall(mov);
 	};
 	// A colour: as halves, packed two to a word (cut short, as Mesa's), when the host's literal says so for this target, else as floats. The
-	// card blends 8 and 8_8 targets right only from halves (issue 136), and takes a target of 32 bits a pixel or less faster from them.
+	// card blends 8 and 8_8 targets right only from halves (issue 136), and takes a target of 32 bits a pixel or less faster from them. Both
+	// sources of dual-source blending (targets 21 and 22) as the first target; from floats the alpha's equation went to the green or nowhere.
+	// Those in whole-quad mode, as ACO: a pixel whose neighbour is not covered has half of its values in that one's lane.
 	Value *halves = nullptr;
 	auto exportColour = [&](unsigned target, Value *v4, bool last) {
 		BasicBlock *asHalves = BasicBlock::Create(ctx, "halves", f), *asFloats = BasicBlock::Create(ctx, "floats", f), *after = BasicBlock::Create(ctx, "exported", f);
 		halves = halves ?: literal(RDNA4_MTLC_HALF_EXPORTS);
-		b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(halves, 1u << target), b.getInt32(0)), asHalves, asFloats);
+		auto everyLane = [&](Value *x) -> Value * { return target < 21 ? x : b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {f32}, {x}); };
+		for (unsigned k = 0; k < 4 && target >= 21; k++)
+			v4 = b.CreateInsertElement(v4, everyLane(b.CreateExtractElement(v4, k)), k);
+		b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(halves, target < 21 ? 1u << target : 1u), b.getInt32(0)), asHalves, asFloats);
 		b.SetInsertPoint(asHalves);
 		Value *two[2], *undef = PoisonValue::get(f32);
 		for (unsigned k = 0; k < 2; k++)
-			two[k] = b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v4, 2 * k), b.CreateExtractElement(v4, 2 * k + 1)}), f32);
+			two[k] = everyLane(b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v4, 2 * k), b.CreateExtractElement(v4, 2 * k + 1)}), f32));
 		b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(target), b.getInt32(3), two[0], two[1], undef, undef, b.getInt1(last), b.getInt1(last)});
 		b.CreateBr(after);
 		b.SetInsertPoint(asFloats);
@@ -6557,24 +6611,23 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			if (!colour->getType()->isStructTy() || static_cast<unsigned>(depthMember) == colourMember)
 				depthMember = -1;
 			Value *alpha = b.CreateExtractElement(out, 3);   // the first colour's, for alpha to coverage, whichever attachment is drawn
-			// alpha to one: after alpha to coverage took the shader's. An integer's fourth component is no alpha
-			auto withOne = [&](Value *v4, int member) -> Value * {
-				Type *t = colour->getType()->isStructTy() ? cast<StructType>(colour->getType())->getElementType(static_cast<unsigned>(member)) : colour->getType();
-				return alphaToOne && !t->isIntOrIntVectorTy() ? b.CreateInsertElement(v4, ConstantFP::get(f32, 1.0), uint64_t(3)) : v4;
-			};
-			out = withOne(out, static_cast<int>(colourMember));
+			// alpha to one, after alpha to coverage took the shader's: attachment 0's only, and not its second source's (the M5's). An
+			// integer's fourth component is no alpha
+			Type *t = colour->getType()->isStructTy() ? cast<StructType>(colour->getType())->getElementType(colourMember) : colour->getType();
+			if (alphaToOne && attachment == 0 && !t->isIntOrIntVectorTy())
+				out = b.CreateInsertElement(out, ConstantFP::get(f32, 1.0), uint64_t(3));
 			if (writes) {   // the attachment the host draws into, from the table
 				Value *at = b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(RDNA4_MTLC_TABLE_ATTACHMENT)), PointerType::get(ctx, 4));
 				Value *sel = b.CreateAlignedLoad(i32, at, Align(4));
 				for (unsigned n = 0; n < 8; n++)
 					if ((writes >> n & 1) && static_cast<unsigned>(memberOf[n]) != colourMember)
 						out = b.CreateSelect(b.CreateICmpEQ(sel, b.getInt32(n)),
-						                     withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n]), out);
+						                     toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), out);
 			}
-			{   // alpha to coverage, one sample a pixel: kept when the table's flag is 0 or the alpha is at least 0.5 (bit 0)
+			{   // alpha to coverage, one sample a pixel: kept when the table's flag is 0 or the alpha is more than 0.5 (bit 0; the M5's)
 				Value *at = b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(RDNA4_MTLC_TABLE_ALPHA_TO_COVERAGE)), PointerType::get(ctx, 4));
 				Value *on = b.CreateICmpNE(b.CreateAnd(b.CreateAlignedLoad(i32, at, Align(4)), 1), b.getInt32(0));
-				b.CreateIntrinsic(Intrinsic::amdgcn_kill, {}, {b.CreateOr(b.CreateNot(on), b.CreateFCmpOGE(alpha, ConstantFP::get(f32, 0.5)))});
+				b.CreateIntrinsic(Intrinsic::amdgcn_kill, {}, {b.CreateOr(b.CreateNot(on), b.CreateFCmpOGT(alpha, ConstantFP::get(f32, 0.5)))});
 			}
 			// (behind that discard: a pixel it drops writes no depth, stencil or sample mask either)
 			if (depthMember >= 0 || stencil || mask || alphaInZ)
@@ -6582,25 +6635,25 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			if (dualMember >= 0 && colour->getType()->isStructTy()) {
 				// Both sources to the dual-source targets (21, 22), swizzled as gfx11+ wants them: Mesa's ac_build_dual_src_blend_swizzle (the
 				// first source's odd and even lanes swapped, the even lanes swapped between the sources, the first's lanes swapped back)
-				Value *second = withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(dualMember))), dualMember);
+				Value *second = toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(dualMember)));
 				Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_hi, {}, {b.getInt32(-1), b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)})});
 				Value *even = b.CreateICmpEQ(b.CreateAnd(lane, 1), b.getInt32(0));
 				auto swapPairs = [&](Value *v) { return b.CreateIntrinsic(Intrinsic::amdgcn_mov_dpp8, {i32}, {v, b.getInt32(0xde54c1)}); };
-				Value *c0[4], *c1[4];
+				Value *first = PoisonValue::get(v4f32), *other = first;
 				for (unsigned k = 0; k < 4; k++) {
 					Value *s0 = swapPairs(b.CreateBitCast(b.CreateExtractElement(out, k), i32)), *s1 = b.CreateBitCast(b.CreateExtractElement(second, k), i32);
 					Value *t0 = s0;
 					s0 = b.CreateSelect(even, s1, s0);
 					s1 = b.CreateSelect(even, t0, s1);
-					c0[k] = b.CreateBitCast(swapPairs(s0), f32);
-					c1[k] = b.CreateBitCast(s1, f32);
+					first = b.CreateInsertElement(first, b.CreateBitCast(swapPairs(s0), f32), k);
+					other = b.CreateInsertElement(other, b.CreateBitCast(s1, f32), k);
 				}
-				b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(21), b.getInt32(15), c0[0], c0[1], c0[2], c0[3], b.getFalse(), b.getTrue()});
-				b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(22), b.getInt32(15), c1[0], c1[1], c1[2], c1[3], b.getTrue(), b.getTrue()});
+				exportColour(21, first, false);
+				exportColour(22, other, true);
 			} else if (together) {   // mrt0 .. mrtn-1; done and the valid mask on the last only
 				const unsigned targets = __builtin_popcount(together);
 				for (unsigned n = 0; n < targets; n++)
-					exportColour(n, !n ? out : several >> n & 1 ? withOne(toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n]), memberOf[n])
+					exportColour(n, !n ? out : several >> n & 1 ? toVec4(b.CreateExtractValue(colour, static_cast<unsigned>(memberOf[n])), memberOf[n])
 					                                            : Constant::getNullValue(v4f32), n + 1 == targets);
 			} else {
 				exportColour(0, out, true);   // mrt0 (missing components 0, alpha 1)
@@ -6697,6 +6750,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		}
 	if (code.empty() || !regs[0])
 		return "no code or no register values in the shader object";
+	if (!vertex && !f->getArg(kFirstCorner)->use_empty())
+		regs[0] |= 1u << 27;   // SPI_SHADER_PGM_RSRC1_PS.LOAD_PROVOKING_VTX
 	// (the native driver's draws have a scratch ring, the paravirtual host's have none)
 	if (localArrays && scratch > (getenv("RDNA4_DRAW_SCRATCH") ? RDNA4_MTLC_DRAW_SCRATCH : 0u))
 		return "the shader needs " + std::to_string(scratch) + " bytes of scratch memory (a local array not kept in registers)";

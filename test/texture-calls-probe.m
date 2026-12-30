@@ -51,12 +51,14 @@ static BOOL wanted(NSString *name) { return !only || strstr(name.UTF8String, onl
 static MTLPixelFormat format(int t) { return t == 0 ? MTLPixelFormatRGBA32Float : t == 1 ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA32Sint; }
 static NSString *typeName(int t) { return @[ @"float", @"uint", @"int" ][t]; }
 
+static MTLStorageMode storage = MTLStorageModePrivate;   // of the textures made from here on
+
 static id<MTLTexture> make(const Shape *k, MTLPixelFormat f, MTLTextureUsage usage)
 {
 	MTLTextureDescriptor *d = [MTLTextureDescriptor new];
 	d.textureType = k->kind, d.pixelFormat = f, d.width = k->dims == 1 ? 16 : kSide, d.height = k->dims == 1 ? 1 : kSide;
 	d.depth = k->dims == 3 ? k->slices : 1, d.arrayLength = k->cube ? k->slices / 6 : k->dims == 3 ? 1 : k->slices;
-	d.mipmapLevelCount = levelsOf(k), d.storageMode = MTLStorageModePrivate, d.usage = usage;
+	d.mipmapLevelCount = levelsOf(k), d.storageMode = storage, d.usage = usage;
 	return [dev newTextureWithDescriptor:d];
 }
 
@@ -456,6 +458,35 @@ int main(int argc, char **argv)
 			if (!k->cube)
 				drawn([name stringByAppendingString:@" compare, run-time offset"], k, 0, decl, tex,
 				      [NSString stringWithFormat:@"t.sample_compare(cmp, %@, (s + 1) / 16.0 - 0.01, int2(a.y)), t.sample_compare(cmp, %@, (s + 1) / 16.0 + 0.01, int2(a.y)), 0, 0", w, w], @"1, 0, 0, 0", 0);
+		}
+
+		// one texture seen as an array: one slice, whatever the texture's rows (a 2D one's answered their pitch, 2026-12-29)
+		static const struct { int from, to; NSUInteger slice; } kViews[] = { { 0, 1, 0 }, { 2, 3, 0 }, { 3, 3, 2 }, { 5, 6, 0 } };
+		for (size_t i = 0; i < sizeof kViews / sizeof *kViews; i++) {
+			const Shape *from = &kShapes[kViews[i].from], *to = &kShapes[kViews[i].to];
+			NSString *name = [NSString stringWithFormat:@"%s seen as %s of one", from->type, to->type];
+			if (!wanted(name))
+				continue;
+			Shape flat = *from;   // (in rows: shared and of one level; the kept ones are private)
+			flat.levels = false;
+			storage = MTLStorageModeShared;
+			id<MTLTexture> tex = make(&flat, format(0), MTLTextureUsageShaderRead);
+			storage = MTLStorageModePrivate;
+			id<MTLBuffer> texels = [dev newBufferWithLength:1 << 20 options:MTLResourceStorageModePrivate];
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			copy(cb, &flat, filled(from, 0), texels, NO);
+			copy(cb, &flat, tex, texels, YES);
+			[cb commit];
+			id<MTLTexture> view = [tex newTextureViewWithPixelFormat:tex.pixelFormat textureType:to->kind levels:NSMakeRange(0, 1)
+			                                                  slices:NSMakeRange(kViews[i].slice, to->cube ? 6 : 1)];
+			id<MTLBuffer> out = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+			const int params[4] = { 0, (int)kViews[i].slice };
+			NSString *body = [NSString stringWithFormat:@"kernel void f(%s<T> t [[texture(0)]], device float4 *o [[buffer(0)]], constant int4 &a [[buffer(1)]], uint g [[thread_position_in_grid]]) {"
+			                                             " uint2 p = uint2(g, 0); uint s = 0; o[4 * g] = float4(t.get_array_size(), t.get_width(), 0, 0); o[4 * g + 1] = float4(1, %d, 0, 0);"
+			                                             " s = t.get_array_size() - 1; o[4 * g + 2] = t.read(%s%s); o[4 * g + 3] = want(p, a.y, 0); }",
+			                                            to->type, to->dims == 1 ? 16 : kSide, to->at, to->layer];
+			NSString *why = view ? kernel(0, body, @[ view ], out, MTLSizeMake(8, 1, 1), params) : @"no view";
+			result(name, why ?: compare(out.contents, 16, 0));
 		}
 
 		// multisampled: a depth and a colour target cleared, each sample read

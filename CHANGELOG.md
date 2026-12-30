@@ -194,6 +194,51 @@ otherwise). The newest version is on top. How versions and branches work is in `
   byte for each text column and does not make room when a wider mode is set first at login, for example 5120x1440 after a 3840x2160 console.
   That can go unnoticed; once it was a panic in `initialize_screen`. The text console now never gets wider than it was. On the RX 9070 XT, macOS Tahoe
   26.6.2: the login that had panicked.
+- **Fixed-function state drawn as an M5 draws it.** 1,500 random states (blending, multisampling, viewports, scissors, depth, stencil,
+  bias, layers, clip distances, points, lines) drawn on both GPUs and compared pixel by pixel. Fixed:
+  - Dual-source blending: an alpha equation of its own went to the green (BGR10A2) or was replaced by the colour's (RGB10A2, RGBA8);
+    a shader with a second source drew its neighbour's colours where the blending took none; pixels at the edges of lines, points and
+    triangles got half of their values from an uncovered neighbour.
+  - A viewport that starts or ends inside a pixel lost that pixel, and a point or a wide line centred past the viewport was dropped
+    whole. Primitives are now cut by the scissor, as far as the rasterizer's fixed point reaches, and not by the clipper.
+  - Alpha to one changed every attachment's alpha and the second source's: attachment 0's only. Alpha to coverage of one sample kept a
+    pixel at exactly 0.5: more than half.
+  - A shader's own depth and a depth bias were kept within the viewport's depth range without depth clamping: within 0..1 only.
+  `test/fixed-state-probe.m` checks each on both.
+- **Copies write their own bytes and none beside them.** 4,000 random sequences of copies, fills, uploads, clears and read-backs among
+  textures of every type, 30 formats and every storage mode, compared byte for byte with an M5; 86 of the first 1,000 differed. Fixed:
+  - A texture copied to a buffer with its rows or images apart zeroed the bytes between them.
+  - A managed texture or buffer that the GPU had written and the CPU then wrote in part lost the GPU's bytes between the CPU's rows or
+    ranges: they were sent as one piece from the CPU's older copy.
+  - Rows of one- and two-byte formats that do not start and end on four bytes were copied by the CPU, after a wait for the card; the
+    card copies them now, as all others.
+  - A private 1D texture said it was shared.
+  What is left differs in how a depth clear of 0.5 rounds to 16 bits. `test/copy-gaps-probe.m`: 45 of its 242 checks failed before,
+  none now, none on the M5.
+- **Blending beside a target the shader does not write.** With a target of 16-bit integers or a 32-bit format in the pass that the
+  fragment shader leaves alone, blending into the others gave wrong values: a neighbouring pixel's channels in R8 and RG8, the alpha of
+  the wrong equation in RGBA8 and RGB10A2, a wrong green in BGR10A2. 2,000 random draws into several targets, compared with an M5, found it.
+  `test/blend-formats-probe.m` has the case for each format: 50 of its 288 failed before, none now.
+- **The size of an array of one.** A shared or managed 2D texture seen as a 2D array said it had 16, 64 or more slices (its rows' length),
+  so a kernel that asked for the last one read past the texture. 3,000 random texture reads, compared with an M5, found it;
+  `test/texture-calls-probe.m` checks it.
+- **A kernel's or shader's writes into sRGB textures are stored as sRGB**, as Apple's GPUs store them: the card's image stores leave the encoding
+  out, so such a picture came out much too dark (a linear 0.12 was stored as 31, not 98).
+- **RGB9E5 and the one- and two-channel sRGB formats as render targets.** Pipelines that drew into them were refused. They clear, draw,
+  blend and resolve now, the sRGB ones in linear light. (Apple lists them as targets for its own GPUs only, so apps made there use them.)
+- **Dark clears of sRGB targets.** A clear colour took its place on the sRGB curve after it was rounded to 8 linear bits: 0.003 was stored
+  as 13, not 10. `test/target-formats-probe.m` checks it, `test/resolve-format-probe.m` the new formats' resolves.
+- **Stencil resolved by the depth's nearest sample** takes the last of samples equally near, as an M5 does (the first before). 4,000 random
+  render passes (clears, loads, resolves into levels and slices, depth and stencil), compared with an M5, now differ in the last bits only.
+- **`[[point_size]]` from a mesh shader.** Points a mesh put out were one pixel whatever size it gave. 1,500 random mesh draws (object
+  stages, payloads, culled primitives, layers, indirect grids) and 1,500 random atomic operations on buffers, threadgroup memory and
+  textures, compared with an M5, found nothing else. `test/mesh-shader-probe.m` checks the sizes.
+- **`[[barycentric_coord]]` gives each weight to its own corner.** The rasteriser turns a triangle's corners round as it draws, and the
+  weights came out in its order: two triangles in three had them on the wrong corners (wireframes and shaders that fetch their own
+  vertices). `test/barycentric-probe.m`; 1,500 random triangles in every way to interpolate, 1 to 4 samples, now agree with an M5.
+- **Two 16-bit halves put together kept their bits.** `(y << 16) | 1` of a 16-bit `y`, and a small `uchar` array read with a computed index,
+  could come out with a bit too many: LLVM 23's own fault, in a register mode it turned on for this card, which is off again. No speed lost.
+  4,600 random programs (loops, switches, arrays, calls, every integer width) now give an M5's results or, where an M5 is wrong, a CPU's.
 
 ## 0.6.0 (2026-12-27)
 

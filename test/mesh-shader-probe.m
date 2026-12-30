@@ -62,6 +62,10 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 "[[mesh]] void points(mesh<V, P, 64, 64, topology::point> m, uint g [[threadgroup_position_in_grid]]) {\n"
 "  for (uint i = 0; i < 64; i++) { V v; v.position = at(cell(g, 16) + float2(i % 8, i / 8) * 2 + 0.5); v.in = 0; v.id = g; m.set_vertex(i, v);\n"
 "    m.set_index(i, i); m.set_primitive(i, P{float(i)}); } m.set_primitive_count(64); }\n"
+"struct Sized { float4 position [[position]]; float size [[point_size]]; float2 in; float id [[flat]]; };\n"
+"[[mesh]] void sized(mesh<Sized, P, 4, 4, topology::point> m, uint g [[threadgroup_position_in_grid]]) {\n"
+"  for (uint i = 0; i < 4; i++) { Sized v; v.position = at(cell(g, 16) + float2(i % 2, i / 2) * 8 + 4); v.size = 2 + 2 * (i % 3); v.in = 0; v.id = g; m.set_vertex(i, v);\n"
+"    m.set_index(i, i); m.set_primitive(i, P{float(i)}); } m.set_primitive_count(4); }\n"
 "[[mesh]] void lines(mesh<V, P, 16, 8, topology::line> m, uint g [[threadgroup_position_in_grid]]) {\n"
 "  for (uint i = 0; i < 16; i++) { V v; v.position = at(cell(g, 16) + float2(i % 2 * 12, i / 2 * 2) + 0.5); v.in = 0; v.id = g; m.set_vertex(i, v); }\n"
 "  for (uint i = 0; i < 8; i++) { m.set_indices(2 * i, uchar2(2 * i, 2 * i + 1)); m.set_primitive(i, P{float(i)}); } m.set_primitive_count(8); }\n"
@@ -499,6 +503,12 @@ int main(int argc, char **argv)
 		drawn(@"points", nil, @"points", nil, nil, (U){ 0 }, ^(id<MTLRenderCommandEncoder> e) {
 			[e drawMeshThreadgroups:SIZE(64, 1, 1) threadsPerObjectThreadgroup:ONE threadsPerMeshThreadgroup:ONE];
 		}, ^(int x, int y) { return x & 1 || y & 1 ? kNone : (Pixel){ 1, cellOf(x, y, 16), x % 16 / 2 + y % 16 / 2 * 8, 0 }; });
+		drawn(@"points with a size", nil, @"sized", nil, nil, (U){ 0 }, ^(id<MTLRenderCommandEncoder> e) {
+			[e drawMeshThreadgroups:SIZE(64, 1, 1) threadsPerObjectThreadgroup:ONE threadsPerMeshThreadgroup:ONE];
+		}, ^(int x, int y) {
+			const int i = x % 16 / 8 + y % 16 / 8 * 2, half = 1 + i % 3, dx = x % 8 - 4, dy = y % 8 - 4;
+			return dx < -half || dx >= half || dy < -half || dy >= half ? kNone : (Pixel){ 1, cellOf(x, y, 16), i, 0 };
+		});
 		drawn(@"lines", nil, @"lines", nil, nil, (U){ 0 }, ^(id<MTLRenderCommandEncoder> e) {
 			[e drawMeshThreadgroups:SIZE(64, 1, 1) threadsPerObjectThreadgroup:ONE threadsPerMeshThreadgroup:ONE];
 		}, ^(int x, int y) {

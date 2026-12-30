@@ -31,6 +31,7 @@ int main(void)
 		static const struct { const char *name; MTLPixelFormat format; int channels; float lowest, step; } kFormats[] = {
 			{ "R8", MTLPixelFormatR8Unorm, 1, 0, 1 / 255.f }, { "RG8", MTLPixelFormatRG8Unorm, 2, 0, 1 / 255.f }, { "RGBA8", MTLPixelFormatRGBA8Unorm, 4, 0, 1 / 255.f },
 			{ "BGRA8", MTLPixelFormatBGRA8Unorm, 4, 0, 1 / 255.f }, { "RGBA8 sRGB", MTLPixelFormatRGBA8Unorm_sRGB, 4, 0, .012f }, { "BGRA8 sRGB", MTLPixelFormatBGRA8Unorm_sRGB, 4, 0, .012f },
+			{ "R8 sRGB", MTLPixelFormatR8Unorm_sRGB, 1, 0, .012f }, { "RG8 sRGB", MTLPixelFormatRG8Unorm_sRGB, 2, 0, .012f }, { "RGB9E5", MTLPixelFormatRGB9E5Float, 3, 0, 1 / 256.f },
 			{ "R8 snorm", MTLPixelFormatR8Snorm, 1, -1, 1 / 127.f }, { "RG8 snorm", MTLPixelFormatRG8Snorm, 2, -1, 1 / 127.f }, { "RGBA8 snorm", MTLPixelFormatRGBA8Snorm, 4, -1, 1 / 127.f },
 			{ "R16", MTLPixelFormatR16Unorm, 1, 0, 1e-4f }, { "RG16", MTLPixelFormatRG16Unorm, 2, 0, 1e-4f }, { "RGBA16", MTLPixelFormatRGBA16Unorm, 4, 0, 1e-4f },
 			{ "R16 snorm", MTLPixelFormatR16Snorm, 1, -1, 1e-4f }, { "RG16 snorm", MTLPixelFormatRG16Snorm, 2, -1, 1e-4f }, { "RGBA16 snorm", MTLPixelFormatRGBA16Snorm, 4, -1, 1e-4f },

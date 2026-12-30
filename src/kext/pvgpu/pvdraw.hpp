@@ -88,6 +88,9 @@ static inline uint32_t colourInfo(uint32_t format, bool swap) {
 	case 125: return 0x0002070eu;   // RGBA32Float: 32_32_32_32 float
 	case 92: return 0x00020706u;    // RG11B10Float: 10_11_11 float
 	case 30: return 0x00028003u;    // RG8Unorm: 8_8 unorm
+	case 11: return 0x00028601u;    // R8Unorm_sRGB
+	case 31: return 0x00028603u;    // RG8Unorm_sRGB
+	case 93: return 0x00020718u;    // RGB9E5Float: 5_9_9_9 float
 	case 12: return 0x00028101u;    // R8Snorm: 8, NUMBER_SNORM (1)
 	case 32: return 0x00028103u;    // RG8Snorm
 	case 72: return 0x0002810au;    // RGBA8Snorm
@@ -122,6 +125,7 @@ static inline ColourExport colourExport(uint32_t info) {
 	case 1: case 3: case 10: return {true, 5, type == 6 ? 0u : 6u};       // 8, 8_8, 8_8_8_8
 	case 9: return {true, 4, 2};                                         // 2_10_10_10
 	case 6: return {true, 3, 0};                                         // 10_11_11
+	case 24: return {true, 11, 0};                                       // 5_9_9_9
 	case 2: case 5: return {type == 7, type == 7 ? 9u : 0u, 0};          // 16, 16_16
 	case 12: return {type == 7, 0, 0};                                   // 16_16_16_16
 	default: return {false, 0, 0};
