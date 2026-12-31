@@ -29,6 +29,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **Attention and vector-matrix products in Metal Performance Shaders give the right numbers.** On an AMD card these kernels count on SIMD
   groups of 64 lanes and ran in groups of 32: attention came out different every time, and a vector longer than 128 lost part of its row.
   They run in waves of 64 now (`test/mpsgraph-probe.m`; 4,780 random operations of 55 kinds agree with an M5).
+- **SpriteKit's effect nodes.** An `SKEffectNode` with a Core Image filter showed a white rectangle over what lies below it. SpriteKit makes
+  its textures with no usage given, and Core Image takes no picture from a texture that says it cannot be read. Such a texture says now that
+  it can be used in every way, as an M5's does. 300 random scenes compared with an M5: the same but for single texels at edges.
+- **Colours are no longer drawn a little dark.** A fragment shader's colour goes to a target of 8 or 10 bits by way of 16-bit floats, which
+  cut it short: 0.04 of a step too dark on average in 8 bits and 0.17 in 10 bits, up to a whole step there. It is rounded to the nearest
+  now. A target of 16-bit floats still gets it cut short, as on an M5. `test/colour-rounding-probe.m` measures it.
+- **Purgeable memory remembers its state.** `setPurgeableState:` of a buffer, a texture or a heap answers with the state it had, as on an M5,
+  where it said "not volatile" always. The memory itself is never taken back. `test/purgeable-probe.m` checks it.
+- Compared with an M5 without a fault found: Core Animation (600 random layer trees, 480 with its 15 blend modes), SceneKit (240 scenes) and
+  3,100 image filters and matrix operations of Metal Performance Shaders.
 - **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,

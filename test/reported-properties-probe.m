@@ -1,5 +1,5 @@
 // reported-properties-probe: what Metal's objects say of themselves: a resource's hazard tracking, cache mode and options (asked for, by default,
-// from a heap), a pipeline's most threads a threadgroup, an argument buffer's length, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
+// from a heap), a texture's usage, a pipeline's most threads a threadgroup, an argument buffer's length, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
 // functions. Right on an M5 too. Exit 1 when something is reported wrong.
 //
 //   clang -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -framework Metal -framework Foundation test/reported-properties-probe.m -o reported-properties-probe
@@ -53,6 +53,12 @@ int main(void)
 		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 		td.storageMode = MTLStorageModePrivate;
 		resource(@"a texture", [d newTextureWithDescriptor:td], 0, MTLStorageModePrivate, Tracked);
+		// A texture of unknown usage can be used in every way, and says so (Core Image makes no picture of one that is not to be read)
+		const MTLTextureUsage asked = td.usage;
+		td.usage = MTLTextureUsageUnknown;
+		is(@"unknown usage", [d newTextureWithDescriptor:td].usage,
+		   MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
+		td.usage = asked;
 		td.hazardTrackingMode = Untracked;
 		id<MTLTexture> untracked = [d newTextureWithDescriptor:td];
 		resource(@"an untracked texture", untracked, 0, MTLStorageModePrivate, Untracked);

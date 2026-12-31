@@ -6622,24 +6622,37 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		InlineAsm *mov = InlineAsm::get(FunctionType::get(i32, false), "s_mov_b32 $0, " + std::to_string(marker), "=s", true);
 		return b.CreateCall(mov);
 	};
-	// A colour: as halves, packed two to a word (cut short, as Mesa's), when the host's literal says so for this target, else as floats. The
+	// A colour: as halves, packed two to a word, when the host's literal says so for this target, else as floats. Halves are cut short (as
+	// Mesa's, and as an M5 stores them in a target of halves), or rounded for a normalised target, which came out darker than an M5's. The
 	// card blends 8 and 8_8 targets right only from halves (issue 136), and takes a target of 32 bits a pixel or less faster from them. Both
 	// sources of dual-source blending (targets 21 and 22) as the first target; from floats the alpha's equation went to the green or nowhere.
 	// Those in whole-quad mode, as ACO: a pixel whose neighbour is not covered has half of its values in that one's lane.
-	Value *halves = nullptr;
+	Value *halves = nullptr, *even = nullptr;
 	auto exportColour = [&](unsigned target, Value *v4, bool last) {
+		BasicBlock *asEven = BasicBlock::Create(ctx, "even", f), *notEven = BasicBlock::Create(ctx, "not_even", f);
 		BasicBlock *asHalves = BasicBlock::Create(ctx, "halves", f), *asFloats = BasicBlock::Create(ctx, "floats", f), *after = BasicBlock::Create(ctx, "exported", f);
-		halves = halves ?: literal(RDNA4_MTLC_HALF_EXPORTS);
+		halves = halves ?: literal(RDNA4_MTLC_HALF_EXPORTS), even = even ?: literal(RDNA4_MTLC_EVEN_EXPORTS);
 		auto everyLane = [&](Value *x) -> Value * { return target < 21 ? x : b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {f32}, {x}); };
 		for (unsigned k = 0; k < 4 && target >= 21; k++)
 			v4 = b.CreateInsertElement(v4, everyLane(b.CreateExtractElement(v4, k)), k);
-		b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(halves, target < 21 ? 1u << target : 1u), b.getInt32(0)), asHalves, asFloats);
-		b.SetInsertPoint(asHalves);
-		Value *two[2], *undef = PoisonValue::get(f32);
-		for (unsigned k = 0; k < 2; k++)
-			two[k] = everyLane(b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v4, 2 * k), b.CreateExtractElement(v4, 2 * k + 1)}), f32));
-		b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(target), b.getInt32(3), two[0], two[1], undef, undef, b.getInt1(last), b.getInt1(last)});
-		b.CreateBr(after);
+		auto when = [&](Value *targets, BasicBlock *yes, BasicBlock *no) {
+			b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(targets, target < 21 ? 1u << target : 1u), b.getInt32(0)), yes, no);
+		};
+		auto exportHalves = [&](BasicBlock *here, function_ref<Value *(Value *)> pack) {   // two floats as two halves
+			b.SetInsertPoint(here);
+			Value *two[2], *undef = PoisonValue::get(f32);
+			for (int k = 0; k < 2; k++)
+				two[k] = everyLane(b.CreateBitCast(pack(b.CreateShuffleVector(v4, {2 * k, 2 * k + 1})), f32));
+			b.CreateIntrinsic(Intrinsic::amdgcn_exp, {f32}, {b.getInt32(target), b.getInt32(3), two[0], two[1], undef, undef, b.getInt1(last), b.getInt1(last)});
+			b.CreateBr(after);
+		};
+		when(even, asEven, notEven);
+		exportHalves(asEven, [&](Value *v) { return b.CreateFPTrunc(v, FixedVectorType::get(b.getHalfTy(), 2)); });
+		b.SetInsertPoint(notEven);
+		when(halves, asHalves, asFloats);
+		exportHalves(asHalves, [&](Value *v) {
+			return b.CreateIntrinsic(Intrinsic::amdgcn_cvt_pkrtz, {}, {b.CreateExtractElement(v, uint64_t(0)), b.CreateExtractElement(v, 1)});
+		});
 		b.SetInsertPoint(asFloats);
 		exportF32(target, v4, last, last);
 		b.CreateBr(after);

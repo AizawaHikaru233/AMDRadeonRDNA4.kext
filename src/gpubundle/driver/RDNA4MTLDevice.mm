@@ -489,6 +489,17 @@ static NSError *rdna4Error(NSString *what, kern_return_t kr)
 	return [NSError errorWithDomain:@"RDNA4MTL" code:kr userInfo:@{ NSLocalizedDescriptionKey : text }];
 }
 
+// setPurgeableState: of a buffer, a texture or a heap: the state it had, as if the memory were given back. It never is, but who emptied a
+// resource asks for that answer before using it again. `borrowed`: in another's memory, which has no state (an M5's answers).
+static MTLPurgeableState swapPurgeable(MTLPurgeableState &is, MTLPurgeableState state, BOOL borrowed)
+{
+	const MTLPurgeableState was = is ? is : MTLPurgeableStateNonVolatile;
+
+	if (state != MTLPurgeableStateKeepCurrent && !borrowed)
+		is = state;
+	return was;
+}
+
 // setOwnerWithIdentity: of every resource. The memory is this process's, or the card's own, which counts for no process: only the owner it
 // has already can be given (the kernel moves other memory only when it was made for that, and for an entitled process).
 static kern_return_t setOwner(task_id_token_t token)
@@ -1769,6 +1780,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 }
 
 @implementation RDNA4MTLBuffer {
+	MTLPurgeableState _purgeable;
 	RDNA4MTLDevice *_device;
 	rdna4_buffer_t _buf;
 	uint64_t _lead;   // the caller's memory starts this far into the first page of _buf
@@ -2564,7 +2576,7 @@ static NSUInteger cardCopiesDrop(void)
 - (BOOL)consumeGpuDirty { return _gpuDirty.exchange(false, std::memory_order_acq_rel) || _reachable.load(std::memory_order_acquire); }
 - (BOOL)gpuDirty { return _gpuDirty.load(std::memory_order_acquire) || _reachable.load(std::memory_order_acquire); }
 - (void)reachable { _reachable.store(true, std::memory_order_release); }
-- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return swapPurgeable(_purgeable, state, self.heap != nil); }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 
 RDNA4_ANSWER_MISSING
@@ -3583,6 +3595,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 @end
 
 @implementation RDNA4MTLTexture {
+	MTLPurgeableState _purgeable;
 	BOOL _row;   // a texture buffer, for the rest of this a 2D image
 	id<MTLBuffer> _overBuffer;   // made over a buffer (newTextureWithDescriptor:offset:bytesPerRow:): it, the offset and the row pitch given
 	NSUInteger _overOffset, _overRowBytes;
@@ -4582,7 +4595,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	return (_swizzle ?: packSwizzle(MTLTextureSwizzleChannelsDefault)) & ~kSwizzleSet;
 }
 - (BOOL)isWriteComplete { return resourceIdle(_device, self.root->_lastUser, self.onSurface, NO); }
-- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }   // (as buffers: never purged)
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return swapPurgeable(_purgeable, state, self.parentTexture || self.buffer || self.heap); }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (id<MTLBuffer>)buffer { return _overBuffer; }   // (MoltenVK asks)
 - (NSUInteger)bufferOffset { return _overOffset; }
@@ -4863,7 +4876,12 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (NSUInteger)sampleCount { return MAX(_samples, 1u); }
 - (uint32_t)samples { return MAX(_samples, 1u); }
 - (NSUInteger)arrayLength { return _layers ?: 1; }
-- (MTLTextureUsage)usage { return _usage; }
+// MTLTextureUsageUnknown reads back as every usage (an M5's 23): Core Image takes no picture from a texture that is not one to read, and
+// SpriteKit asks it with textures of unknown usage. Its effect nodes came out white (2026-12-31).
+- (MTLTextureUsage)usage
+{
+	return _usage ?: MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+}
 - (MTLStorageMode)storageMode
 {
 	if (_managed)
@@ -9560,16 +9578,22 @@ static BOOL integerFormat(MTLPixelFormat f)
 	// The colours as halves where the targets take them so. A function that exports one of several attachments (the draw's) does it one way
 	// for all of them: halves when each takes them. Attachments it does not write have no say (an R32 one beside a blended BGR10A2 made
 	// that floats, and its green wrong, 2026-12-29). A translation from before RDNA4_MTLC_HALF_EXPORTS has no such literal: floats.
-	uint32_t halves = 0, floats = 0;
+	// Of the halves, those of normalised targets (NUMBER_TYPE not FLOAT) rounded to the nearest, where every target so exported is one.
+	uint32_t halves = 0, floats = 0, even = 0;
 	const uint32_t writes = (ps[7] >> 20 & 0xff) ?: 1u << (ps[7] >> 28 & 7);
 	for (uint32_t k = 0; k < 8; k++)
-		if (_formats[k] != MTLPixelFormatInvalid && (writes >> k & 1))
-			(colourExport(targetInfo(_formats[k])).halves ? halves : floats) |= 1u << k;
+		if (_formats[k] != MTLPixelFormatInvalid && (writes >> k & 1)) {
+			const uint32_t info = targetInfo(_formats[k]);
+			(colourExport(info).halves ? halves : floats) |= 1u << k;
+			even |= (colourExport(info).halves && (info >> 8 & 7) != 7) << k;
+		}
 	if (!_mrtExports)
-		halves = halves && !floats;
+		even = halves && even == halves && !floats, halves = halves && !floats;
 	for (uint32_t i = _psAt / 4; i < (_psAt + ps[2]) / 4; i++)
 		if (code[i] == RDNA4_MTLC_HALF_EXPORTS)
 			code[i] |= halves, _halfExports = halves;
+		else if (code[i] == RDNA4_MTLC_EVEN_EXPORTS)
+			code[i] |= even;
 	kern_return_t kr = KERN_SUCCESS;
 	_code = [_device placeCode:code bytes:_codeBytes error:&kr];
 	return kr ? rdna4Error(@"the shaders' code buffer", kr) : nil;
@@ -22512,6 +22536,7 @@ constexpr uint64_t kHeapChunk = 64ull << 20, kHeapLargest = 256ull << 20;   // a
 struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = false; std::map<uint64_t, uint64_t> free; };
 
 @implementation RDNA4MTLHeap {
+	MTLPurgeableState _purgeable;
 	RDNA4MTLDevice *_device;
 	NSUInteger _size;
 	MTLStorageMode _storage;
@@ -22668,7 +22693,7 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 			most = MAX(most, range.second);
 	return (NSUInteger)most;
 }
-- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return swapPurgeable(_purgeable, state, NO); }
 
 - (BOOL)givesPieces
 {
