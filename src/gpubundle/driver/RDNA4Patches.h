@@ -32,9 +32,10 @@ struct Made {
 
 struct Cutter {
 	const Kind kind;
-	const float scale;
+	const float scale, most;
 	Made made;
-	Cutter(const Kind &k, float s) : kind(k), scale(k.scaled ? s : 1)
+	// (as an M5: the scale taken as a half, and fractional odd factors up to one less than the maximum, which is even)
+	Cutter(const Kind &k, float s) : kind(k), scale(k.scaled ? (float)(__fp16)s : 1), most(k.partition == 2 ? k.most - 1 : k.most)
 	{
 		static const PIPE_TESSELLATOR_PARTITIONING modes[] = { PIPE_TESSELLATOR_PARTITIONING_POW2, PIPE_TESSELLATOR_PARTITIONING_INTEGER,
 			                                                   PIPE_TESSELLATOR_PARTITIONING_FRACTIONAL_ODD, PIPE_TESSELLATOR_PARTITIONING_FRACTIONAL_EVEN };
@@ -48,7 +49,7 @@ struct Cutter {
 		std::array<float, 6> f = {};
 		for (uint32_t k = 0; k < kind.factors(); k++) {
 			f[k] = (float)halves[k] * scale;
-			f[k] = f[k] > kind.most ? kind.most : f[k];
+			f[k] = f[k] > most ? most : f[k];
 			if (!kind.partition && f[k] > 1)   // powers of two: rounded up, which the reference leaves to its caller
 				f[k] = exp2f(ceilf(log2f(f[k])));
 			if (!(f[k] > 0))   // (NaN too, which no key can be)

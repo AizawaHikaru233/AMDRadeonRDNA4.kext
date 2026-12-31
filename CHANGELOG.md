@@ -11,6 +11,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   `[[stage_in]]` buffers, and that of a mesh pipeline only its fragment function. All as on the M5 now, kernels and meshes with Metal's own
   reflection classes. A compute pipeline made asynchronously from a descriptor takes all of the descriptor, as the others do.
   `test/reported-properties-probe.m` checks them.
+- **Tessellation cuts at the M5's points for every factor.** With `fractional_odd` partitioning a factor stops at one less than the
+  pipeline's maximum, which is even; it went up to the maximum, which gave extra vertices. And the factor scale is taken as a half: 0.1 or
+  1.37 moved the points a little. 2400 random tessellated draws: no vertex and no pixel differs from the M5's (155 of 800 had other
+  vertices before, none another pixel). Two such cases are in `test/tessellation-probe.mm`.
 - **`rdna4-qhd2=<1-3>`: a second 2560x1440 DisplayPort monitor above 60 Hz** (PR 240, off by default). Such a monitor was lit from the 1080p
   table, which stops its modes at 5/4 of that table's pixel clock, and its EDID was read in two blocks, while 165 Hz and more are often in
   a DisplayID block after those. With the option it is lit from a 2560x1440 table and its EDID read in four blocks: `1` up to 144 Hz, `2`

@@ -1,7 +1,7 @@
 // tessellation-probe: drawPatches and its variants. Every vertex the post-tessellation function makes (patch, instance, place in the patch,
 // control points and per-patch data) against what Microsoft's reference tessellator (lib/Mesa/src/gallium/auxiliary/tessellator) says of the
 // factors, and the triangles by the pixels: each of a patch's covered once. Quads and triangles, the four partitionings, patch and control
-// point index buffers, factors per patch and instance, scaled and capped, indirect draws, culled patches, winding; each also from an indirect
+// point index buffers, factors per patch and instance, scaled and capped (a fractional odd one at one less than the maximum), indirect draws, culled patches, winding; each also from an indirect
 // command buffer that the CPU encoded, that the CPU encoded for shaders to see, and that a shader encoded. Exit 1 when a case is wrong; -v prints every case; a name prints only cases that contain it.
 //
 //   clang++ -std=c++17 -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -Ilib/Mesa/src -Ilib/Mesa/include -Ilib/Mesa/src/gallium/auxiliary \
@@ -234,8 +234,9 @@ static BOOL run(const Case &c, How how)
 			float f[6] = {};
 			for (NSUInteger k = 0; k < words; k++) {
 				f[k] = at < c.factors.size() ? c.factors[at][k] : NAN;
-				f[k] = f[k] * (c.scale ? c.scale : 1);
-				f[k] = f[k] > c.most ? c.most : f[k];
+				const float most = c.mode == MTLTessellationPartitionModeFractionalOdd ? c.most - 1 : c.most;   // (c.most is even)
+				f[k] = f[k] * (c.scale ? (float)(__fp16)c.scale : 1);   // (an M5 takes the scale as a half)
+				f[k] = f[k] > most ? most : f[k];
 				if (c.mode == MTLTessellationPartitionModePow2 && f[k] > 1)   // (rounded up; the reference leaves that to its caller)
 					f[k] = exp2f(ceilf(log2f(f[k])));
 			}
@@ -353,6 +354,7 @@ int main(int argc, char **argv)
 		more("all culled", false, [&](Case &c) { c.factors = { { 0, 0, 0, 0, 0, 0 } }, c.count = 1; });
 		more("capped at 8", false, [&](Case &c) { c.most = 8; });
 		more("scaled", false, [&](Case &c) { c.scale = 1.5f; });
+		more("scaled by 0.1", false, [&](Case &c) { c.scale = 0.1f; });
 		more("patch start", false, [&](Case &c) { c.start = 3; });
 		more("patch indices", false, [&](Case &c) { c.patchIndex = true, c.start = 1; });
 		more("16-bit control points", false, [&](Case &c) { c.index = 2, c.start = 2; });
