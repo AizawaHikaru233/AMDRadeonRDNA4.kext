@@ -510,9 +510,22 @@ struct HeapPiece { rdna4_buffer_t buf; void *cpu; size_t chunk; uint64_t at, off
 @class RDNA4MTLHeap, RDNA4MTLBuffer;
 // offset: into the handle's memory; room: from there to a placement heap's end, or the texture's piece of another heap, which is `piece`'s
 struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna4_buffer_t room; __unsafe_unretained RDNA4MTLBuffer *piece; };
+// A resource's hazard tracking, as Metal says it: what was asked for, else its heap's (untracked unless asked), else tracked
+static MTLHazardTrackingMode hazardMode(MTLResourceOptions asked, id<MTLHeap> heap)
+{
+	const NSUInteger mode = (asked & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift;
+	return mode ? (MTLHazardTrackingMode)mode : heap ? heap.hazardTrackingMode : MTLHazardTrackingModeTracked;
+}
+static MTLCPUCacheMode cacheMode(MTLResourceOptions asked) { return (MTLCPUCacheMode)((asked & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift); }
+static MTLResourceOptions optionsOf(id<MTLResource> r)
+{
+	return (MTLResourceOptions)r.cpuCacheMode << MTLResourceCPUCacheModeShift | (MTLResourceOptions)r.storageMode << MTLResourceStorageModeShift |
+	       (MTLResourceOptions)r.hazardTrackingMode << MTLResourceHazardTrackingModeShift;
+}
 @interface RDNA4MTLHeap : NSObject <MTLHeap>
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device descriptor:(MTLHeapDescriptor *)descriptor;
 - (void)giveBack:(const HeapPiece *)piece;
+@property (readonly) MTLResourceOptions storageOptions;   // its storage mode alone, for the memory of what lies in it
 @end
 
 @interface RDNA4MTLBuffer : NSObject <MTLBuffer>
@@ -533,6 +546,7 @@ struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna
 @property (readonly) BOOL reusedSameL2Gen;
 - (const rdna4_buffer_t *)runtimeBuffer;        // its runtime buffer (an import's handle: rdna4_share_source)
 - (kern_return_t)readVramAt:(uint64_t)offset into:(void *)dst length:(uint64_t)len;
+@property (readonly) BOOL askedUntracked;   // by the app for this buffer (its heap's untracked default is kept in order all the same)
 - (kern_return_t)writeVramAt:(uint64_t)offset from:(const void *)src length:(uint64_t)len;
 - (uint64_t)syncHostGpu;
 - (BOOL)takeDirtyVramLo:(uint64_t *)lo hi:(uint64_t *)hi;
@@ -2247,15 +2261,16 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	return _buf.gpu + _lead;
 }
 - (const rdna4_buffer_t *)runtimeBuffer { [self ensureImported]; return &_buf; }
-- (MTLResourceOptions)resourceOptions { return _options; }
+- (MTLResourceOptions)resourceOptions { return optionsOf(self); }
+- (BOOL)askedUntracked { return (_options & MTLResourceHazardTrackingModeUntracked) != 0; }
 // the mode it was made with (its memory is host memory the card reads either way): Apple's GL-on-Metal renderer returns a buffer to the
 // pool of its storageMode, and answered Shared, its Private index buffers went to the Shared pool, never taken again: Mixxx made a new
 // one every frame until the client's buffer quota ran out (2026-11-21)
 - (BOOL)vram { return _vram; }
 - (BOOL)lazyUnimported { return _lazyImport.load(std::memory_order_acquire); }
 - (MTLStorageMode)storageMode { return (MTLStorageMode)((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift); }
-- (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
-- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
+- (MTLCPUCacheMode)cpuCacheMode { return cacheMode(_options); }
+- (MTLHazardTrackingMode)hazardTrackingMode { return hazardMode(_options, _heap); }
 - (NSUInteger)allocatedSize { return (NSUInteger)_buf.bytes; }
 - (kern_return_t)readVramAt:(uint64_t)offset into:(void *)dst length:(uint64_t)len
 {
@@ -3548,6 +3563,8 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	BOOL _managed, _private;   // the descriptor's Metal storage mode, independent of its backing
 	uint64_t _largeMipBytes;
 	MTLTextureUsage _usage;
+	MTLResourceOptions _asked;   // its descriptor's (cache mode, hazard tracking)
+	BOOL _plain;                 // allowGPUOptimizedContents NO
 	IOSurfaceRef _surface;
 	id _surfaceOwner;   // it, retained (a view's: its root has it): the caches by surface ID may hold another IOSurfaceRef of the same surface
 	NSUInteger _plane, _offset;   // an IOSurface plane's, from the surface's base
@@ -3656,7 +3673,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 	_width = d.width;
 	_height = d.height;
 	_format = d.pixelFormat;
-	_usage = d.usage;
+	_usage = d.usage, _asked = d.resourceOptions, _plain = !d.allowGPUOptimizedContents;
 	_swizzle = packSwizzle(d.swizzle);
 	return self;
 }
@@ -4199,7 +4216,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_width = d.width;
 	_height = d.height;
 	_format = d.pixelFormat;
-	_usage = d.usage;
+	_usage = d.usage, _asked = d.resourceOptions, _plain = !d.allowGPUOptimizedContents;
 	_swizzle = packSwizzle(d.swizzle);
 	return self;
 }
@@ -4247,7 +4264,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		_width = MAX(t->_width >> l, (NSUInteger)1);
 		_height = MAX(t->_height >> l, (NSUInteger)1);
 		_format = format;
-		_usage = t->_usage;
+		_usage = t->_usage, _asked = t->_asked, _plain = t->_plain;
 		_type = (type == MTLTextureType2D || type == MTLTextureType2DMultisample ||
 		         type == MTLTextureType2DMultisampleArray || type == MTLTextureType2DArray ||
 		         type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray) ? type : t->_type;
@@ -4313,7 +4330,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_width = unitsOf(MAX(t->_width >> l, (NSUInteger)1), block);   // (a BC view's stay texels)
 	_height = unitsOf(MAX(t->_height >> l, (NSUInteger)1), block);
 	_format = format;
-	_usage = t->_usage;
+	_usage = t->_usage, _asked = t->_asked, _plain = t->_plain;
 	_type = threeD ? MTLTextureType3D : layered || t->_samples > 1 ? type : type == MTLTextureType1DArray || type == MTLTextureType1D ? type : MTLTextureType2D;
 	_slices = layered ? MIN(slices.length ?: (slicesOf - s), slicesOf - s) : 0;
 	_layers = layered ? (_type == MTLTextureTypeCube || _type == MTLTextureTypeCubeArray ? MAX(_slices / 6, (NSUInteger)1) : _slices)
@@ -4534,7 +4551,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (NSUInteger)bufferBytesPerRow { return _overRowBytes; }
 - (void)waitUntilComplete { resourceIdle(_device, self.root->_lastUser, self.onSurface, YES); }
 - (MTLTextureCompressionType)compressionType { return MTLTextureCompressionTypeLossless; }
-- (BOOL)allowGPUOptimizedContents { return NO; }
+- (BOOL)allowGPUOptimizedContents { return !_plain; }
 // ponytail: the T# as it is when asked (MoltenVK: when it writes the descriptor), not refreshed if the texture's memory moves later.
 - (MTLResourceID)gpuResourceID
 {
@@ -4587,7 +4604,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_width = d.width;
 	_height = d.height;
 	_format = d.pixelFormat;
-	_usage = d.usage;
+	_usage = d.usage, _asked = d.resourceOptions, _plain = !d.allowGPUOptimizedContents;
 	_swizzle = packSwizzle(d.swizzle);
 	return self;
 }
@@ -4735,7 +4752,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		_vramTarget = YES;
 	} else if (place) {   // (in the Mac's memory: a buffer there, as a texture of its own has)
 		_device = device;
-		_memory = place->piece ?: (RDNA4MTLBuffer *)[place->heap newBufferWithLength:bytes options:place->heap.resourceOptions offset:(NSUInteger)place->offset];
+		_memory = place->piece ?: (RDNA4MTLBuffer *)[place->heap newBufferWithLength:bytes options:place->heap.storageOptions offset:(NSUInteger)place->offset];
 		if (!_memory)
 			return nil;
 	} else if (vramTexArraysOn() && (twoD || (!isWindowServer() && (slices > 0 || threeD))) &&
@@ -4793,7 +4810,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_width = d.width;
 	_height = d.height;
 	_format = d.pixelFormat;
-	_usage = d.usage;
+	_usage = d.usage, _asked = d.resourceOptions, _plain = !d.allowGPUOptimizedContents;
 	_swizzle = packSwizzle(d.swizzle);
 	return self;
 }
@@ -4815,7 +4832,12 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		return MTLStorageModeManaged;
 	return (_private || _vramTarget || _isDepth || _samples > 1) ? MTLStorageModePrivate : MTLStorageModeShared;
 }
-- (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)self.storageMode << MTLResourceStorageModeShift; }
+- (MTLCPUCacheMode)cpuCacheMode { return cacheMode(_asked); }
+- (MTLHazardTrackingMode)hazardTrackingMode { return hazardMode(_asked, self.heap); }
+- (MTLResourceOptions)resourceOptions { return optionsOf(self); }
+- (BOOL)isSparse { return NO; }
+- (NSUInteger)firstMipmapInTail { return 0; }
+- (NSUInteger)tailSizeInBytes { return 0; }
 - (NSUInteger)allocatedSize
 {
 	return (_memory || _nativeMipChain) ? _memory.allocatedSize + self.root->_mipTail.bytes : (NSUInteger)(_vram.bytes & ~1ull);
@@ -7566,6 +7588,7 @@ enum RDNA4IndexKind { kIndexTriSeq = 1, kIndexQuadSeq = 2, kIndexTri16 = 4, kInd
 @property (readonly) BOOL textureHandles;   // and it reads their handles (RDNA4_MTLC_KERNEL_TEXTURE_HANDLES)
 @property BOOL supportIndirectCommandBuffers;   // as its descriptor asked (any can be replayed: RDNA4MTLIndirectCommandBuffer)
 @property MTLSize requiredThreadsPerThreadgroup;   // as its descriptor asked, 0: any
+@property (nonatomic) NSUInteger maxTotalThreadsPerThreadgroup;   // as its descriptor or function says, else 1024
 @property (readonly) NSUInteger mostThreads;    // the largest group whose registers fit a CU at once: a larger one never starts
 - (RDNA4MTLComputePipeline *)forLargeGroups;    // the same kernel for groups past mostThreads, nil: none
 @property (readonly) const RDNA4StageInput *stageInput;   // NULL: its kernel has no [[stage_in]], [[grid_size]] or [[grid_origin]]
@@ -7887,7 +7910,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 			memcpy(note, (const uint8_t *)elf.bytes + elf.length - 4 * words, sizeof note);
 		if (note[0] != RDNA4_MTLC_KERNEL_TEXTURES || note[2] != (words == 4 ? RDNA4_MTLC_WRITTEN : words == 4 + RDNA4_MTLC_MESH_WORDS ? RDNA4_MTLC_MESH : RDNA4_MTLC_STAGE_IN))
 			continue;
-		_textures = MIN(MAX(note[1] & 0xffff, 16u), RDNA4_MTLC_MAX_TEXTURES), _textureHandles = note[1] >> 31;
+		_textures = MIN(MAX(note[1] & 0xffff, 16u), RDNA4_MTLC_MAX_TEXTURES), _textureHandles = note[1] >> 31, _maxTotalThreadsPerThreadgroup = note[1] >> 16 & 0x7ff;
 		break;
 	}
 	// the kernel's symbol: its name cut at 63 bytes (air2amdgpu.cpp; RDNA4_MAX_NAME)
@@ -7987,7 +8010,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 
 - (id<MTLDevice>)device { return _device; }
 - (NSString *)label { return nil; }
-- (NSUInteger)maxTotalThreadsPerThreadgroup { return 1024; }
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxTotalThreadsPerThreadgroup ?: 1024; }
 - (MTLShaderValidation)shaderValidation API_AVAILABLE(macos(15.0)) { return MTLShaderValidationDisabled; }   // (Metal's own layer validates)
 - (NSUInteger)threadExecutionWidth { return 32; }   // a wave of 32
 - (NSUInteger)staticThreadgroupMemoryLength { return (NSUInteger)_staticLdsBytes; }
@@ -10442,10 +10465,10 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 }
 - (uint32_t *)record:(NSUInteger)i { return (uint32_t *)((uint8_t *)cpuOf(_records) + RDNA4_MTLC_ICB_HEADER + i * RDNA4_MTLC_ICB_RECORD); }
 - (BOOL)late { return _records != nil; }
-- (MTLCPUCacheMode)cpuCacheMode { return (MTLCPUCacheMode)((_options & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift); }
+- (MTLCPUCacheMode)cpuCacheMode { return cacheMode(_options); }
 - (MTLStorageMode)storageMode { return (MTLStorageMode)((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift); }
-- (MTLHazardTrackingMode)hazardTrackingMode { return (MTLHazardTrackingMode)((_options & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift); }
-- (MTLResourceOptions)resourceOptions { return _options; }
+- (MTLHazardTrackingMode)hazardTrackingMode { return hazardMode(_options, nil); }
+- (MTLResourceOptions)resourceOptions { return optionsOf(self); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
 - (id<MTLHeap>)heap { return nil; }
@@ -15277,7 +15300,7 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 		lo = t.gpuBase, bytes = t.allocatedSize;
 	} else {
 		RDNA4MTLBuffer *b = [resource isKindOfClass:[RDNA4MTLBuffer class]] ? resource : [resource respondsToSelector:@selector(memory)] ? [resource valueForKey:@"memory"] : nil;
-		if (![b isKindOfClass:[RDNA4MTLBuffer class]] || b.stageChunk || (b.resourceOptions & MTLResourceHazardTrackingModeUntracked))
+		if (![b isKindOfClass:[RDNA4MTLBuffer class]] || b.stageChunk || b.askedUntracked)
 			return;   // (untracked: the app says with fences and events what waits)
 		lo = b.gpuAddress, bytes = b.length;
 	}
@@ -18435,15 +18458,6 @@ static NSArray *reflectedArguments(NSString *text, MTLVertexDescriptor *vertices
 - (NSArray *)tileBindings { return @[]; }
 - (NSArray *)objectBindings { return @[]; }
 - (NSArray *)meshBindings { return @[]; }
-RDNA4_ANSWER_MISSING
-@end
-
-// A compute pipeline's: Metal's own argument objects of the function (computeReflection)
-@interface RDNA4ComputeReflection : NSObject
-@property (copy) NSArray *arguments, *bindings;
-@end
-@implementation RDNA4ComputeReflection
-- (id)performanceStatistics { return nil; }
 RDNA4_ANSWER_MISSING
 @end
 
@@ -21749,33 +21763,51 @@ static BOOL wholeMetallib(NSData *d)
 	                                                                                      stageIn:descriptor.stageInputDescriptor
 	                                                                                        error:error];
 	state.supportIndirectCommandBuffers = descriptor.supportIndirectCommandBuffers;
+	if (const NSUInteger most = descriptor.maxTotalThreadsPerThreadgroup)
+		state.maxTotalThreadsPerThreadgroup = MIN(most, (NSUInteger)1024);
 	if (@available(macOS 26.0, *))
 		state.requiredThreadsPerThreadgroup = descriptor.requiredThreadsPerThreadgroup;
 	return state;
 }
 
-static id computeReflection(id<MTLDevice> device, id<MTLFunction> function, MTLPipelineOption options)
+// A function's argument metadata from Metal's compiler, in a request that compiles nothing (private, checked for): a round trip to the
+// compiler service, no shader translated. nil: none, or the function is not one of Metal's (the compiler knows nothing of it).
+static NSObject<OS_dispatch_data> *argumentData(RDNA4MTLDevice *device, id<MTLFunction> function, MTLPipelineOption options)
+{
+	SEL reflect = sel_registerName("reflectionWithFunction:options:sync:completionHandler:");
+	id compiler = [device compiler];
+	if (![compiler respondsToSelector:reflect] || [(id)function isKindOfClass:[RDNA4MTLFunction class]])
+		return nil;
+	__block NSObject<OS_dispatch_data> *got = nil;
+	NSString *name = function.name;
+	void (^done)(unsigned long long, NSObject<OS_dispatch_data> *, NSString *) =
+		^(unsigned long long status, NSObject<OS_dispatch_data> *d, NSString *why) {
+			if (!status)
+				got = d;
+			else
+				RLOG(@"RDNA4MTL: no reflection of %@: %@", name, why);
+		};
+	((void (*)(id, SEL, id, unsigned long long, BOOL, id))objc_msgSend)(compiler, reflect, function, options, YES, done);
+	return got;
+}
+
+// Metal's own reflection object of a compute pipeline, as its device classes make it. descriptor: for the buffers of [[stage_in]], nil: none
+static id computeReflection(RDNA4MTLDevice *device, id<MTLFunction> function, MTLComputePipelineDescriptor *descriptor, MTLPipelineOption options)
 {
 	NSData *d = glState(function) ? glReflection(function, [NSData data]) : nil;
-	// Others: the function's own reflection, which Metal asks this device's compiler for (private, as -newArgumentEncoderWithBufferIndex: does;
-	// without it none, as before)
-	SEL reflect = sel_registerName("reflectionWithOptions:");
-	if (!d && (options & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)) && [(id)function respondsToSelector:reflect] && [(id)device compiler]) {
-		id r = ((id (*)(id, SEL, unsigned long long))objc_msgSend)(function, reflect, options);
-		if (![r respondsToSelector:@selector(bindings)] || ![r respondsToSelector:@selector(arguments)])
-			return nil;
-		RDNA4ComputeReflection *own = [RDNA4ComputeReflection new];
-		own.arguments = [r arguments];
-		own.bindings = [r bindings];
-		return own;
-	}
+	NSObject<OS_dispatch_data> *data = d ? dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT) : nil;
+	if (!data && (options & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)))
+		data = argumentData(device, function, options);
 	Class c = objc_getClass("MTLComputePipelineReflectionInternal");
-	SEL init = sel_registerName("initWithSerializedData:device:options:flags:");
-	if (!d || !c || ![c instancesRespondToSelector:init])
+	SEL init = sel_registerName("initWithSerializedData:serializedStageInputDescriptor:device:options:flags:");
+	if (!data || ![c instancesRespondToSelector:init])
 		return nil;
-	typedef id (*Init)(id __attribute__((ns_consumed)), SEL, id, id, unsigned long long, unsigned long long) __attribute__((ns_returns_retained));
-	return ((Init)objc_msgSend)([c alloc], init,
-		(id)dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT), device, options, 0ull);
+	const unsigned long long flags = 0x10;   // (as Metal's own)
+	SEL whole = sel_registerName("newSerializedComputeDataWithFlags:options:");
+	typedef id (*NewData)(id, SEL, unsigned long long, unsigned long long) __attribute__((ns_returns_retained));
+	id stageIn = descriptor.stageInputDescriptor && [descriptor respondsToSelector:whole] ? ((NewData)objc_msgSend)(descriptor, whole, flags, options) : nil;
+	typedef id (*Init)(id __attribute__((ns_consumed)), SEL, id, id, id, unsigned long long, unsigned long long) __attribute__((ns_returns_retained));
+	return ((Init)objc_msgSend)([c alloc], init, data, stageIn, device, options, flags);
 }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options
@@ -21787,7 +21819,7 @@ static id computeReflection(id<MTLDevice> device, id<MTLFunction> function, MTLP
 		*error = miss;
 	id<MTLComputePipelineState> state = miss ? nil : [self newComputePipelineStateWithDescriptor:descriptor error:error];
 	if (reflection)
-		*reflection = state ? computeReflection(self, descriptor.computeFunction, options) : nil;
+		*reflection = state ? computeReflection(self, descriptor.computeFunction, descriptor, options) : nil;
 	return state;
 }
 
@@ -21798,7 +21830,7 @@ static id computeReflection(id<MTLDevice> device, id<MTLFunction> function, MTLP
 {
 	id<MTLComputePipelineState> state = [self newComputePipelineStateWithFunction:function error:error];
 	if (reflection)
-		*reflection = state ? computeReflection(self, function, options) : nil;
+		*reflection = state ? computeReflection(self, function, nil, options) : nil;
 	return state;
 }
 
@@ -21910,17 +21942,11 @@ static dispatch_queue_t pipelineQueue(void) { return dispatch_get_global_queue(Q
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options
                             completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler
 {
-	id<MTLFunction> function = descriptor.computeFunction;   // read now: the caller may reuse its descriptor
-	NSArray<id<MTLFunction>> *linked = linkedFunctions(descriptor.linkedFunctions);
-	MTLStageInputOutputDescriptor *stageIn = [descriptor.stageInputDescriptor copy];
-	const BOOL indirect = descriptor.supportIndirectCommandBuffers;
-	NSArray<id<MTLDynamicLibrary>> *preloaded = descriptor.preloadedLibraries;
-	NSError *miss = archiveMiss(descriptor, options);
+	descriptor = [descriptor copy];   // the caller may reuse its descriptor
 	dispatch_async(pipelineQueue(), ^{
-		NSError *error = miss;
-		id<MTLComputePipelineState> state = miss ? nil : [self computePipelineWithFunction:function linked:linked preloaded:preloaded stageIn:stageIn error:&error];
-		((RDNA4MTLComputePipeline *)state).supportIndirectCommandBuffers = indirect;
-		id reflection = state ? computeReflection(self, function, options) : nil;
+		NSError *error = nil;
+		MTLAutoreleasedComputePipelineReflection reflection = nil;
+		id<MTLComputePipelineState> state = [self newComputePipelineStateWithDescriptor:descriptor options:options reflection:&reflection error:&error];
 		handler(state, reflection, error);
 	});
 }
@@ -21937,31 +21963,14 @@ static id metalRenderReflection(RDNA4MTLDevice *device, MTLRenderPipelineDescrip
 {
 	Class c = objc_getClass("MTLRenderPipelineReflectionInternal");
 	SEL init = sel_registerName("initWithVertexData:fragmentData:serializedVertexDescriptor:device:options:flags:");
-	SEL reflect = sel_registerName("reflectionWithFunction:options:sync:completionHandler:");
 	SEL vertexStage = sel_registerName("newSerializedVertexDataWithFlags:options:error:");
-	id compiler = [device compiler];
-	if (![c instancesRespondToSelector:init] || ![compiler respondsToSelector:reflect] || ![descriptor respondsToSelector:vertexStage])
+	if (![c instancesRespondToSelector:init] || ![descriptor respondsToSelector:vertexStage])
 		return nil;
 	id<MTLFunction> functions[2] = { descriptor.vertexFunction, descriptor.fragmentFunction };
 	NSObject<OS_dispatch_data> *data[2] = {};
-	for (int k = 0; k < 2; k++) {
-		if (!functions[k])
-			continue;
-		if ([(id)functions[k] isKindOfClass:[RDNA4MTLFunction class]])   // (not one of Metal's: the compiler knows nothing of it)
+	for (int k = 0; k < 2; k++)
+		if (functions[k] && !(data[k] = argumentData(device, functions[k], options)))
 			return nil;
-		__block NSObject<OS_dispatch_data> *got = nil;
-		NSString *name = functions[k].name;
-		void (^done)(unsigned long long, NSObject<OS_dispatch_data> *, NSString *) =
-			^(unsigned long long status, NSObject<OS_dispatch_data> *d, NSString *why) {
-				if (!status)
-					got = d;
-				else
-					RLOG(@"RDNA4MTL: no reflection of %@: %@", name, why);
-			};
-		((void (*)(id, SEL, id, unsigned long long, BOOL, id))objc_msgSend)(compiler, reflect, functions[k], options, YES, done);
-		if (!(data[k] = got))
-			return nil;
-	}
 	typedef id (*NewVertex)(id, SEL, unsigned long long, unsigned long long, NSError **) __attribute__((ns_returns_retained));
 	NSError *e = nil;
 	id vertex = ((NewVertex)objc_msgSend)(descriptor, vertexStage, 0x1c, options, &e);   // (0x1c: the vertex descriptor with it, as Metal's own)
@@ -22086,6 +22095,7 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 	RDNA4MTLDevice *_device;
 	NSUInteger _size;
 	MTLStorageMode _storage;
+	MTLResourceOptions _asked;     // its descriptor's
 	std::mutex _lock;
 	std::vector<HeapChunk> _chunks;
 	uint64_t _committed, _taken;   // the bytes of its chunks, and of its buffers' pieces of them (a placement heap's: up to its furthest one's end)
@@ -22099,7 +22109,7 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 	if ((self = [super init])) {
 		_device = device;
 		_size = d.size;
-		_storage = d.storageMode;
+		_storage = d.storageMode, _asked = d.resourceOptions;
 		if (d.type == MTLHeapTypePlacement) {
 			// (a managed one in the Mac's memory, as another heap's chunks)
 			_whole = [[RDNA4MTLBuffer alloc] initWithDevice:device length:_size
@@ -22210,9 +22220,13 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 
 - (id<MTLDevice>)device { return _device; }
 - (MTLStorageMode)storageMode { return _storage; }
-- (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
-- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
-- (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)_storage << MTLResourceStorageModeShift; }
+- (MTLCPUCacheMode)cpuCacheMode { return cacheMode(_asked); }
+- (MTLHazardTrackingMode)hazardTrackingMode   // (untracked unless asked, unlike a resource)
+{
+	return _asked & MTLResourceHazardTrackingModeTracked ? MTLHazardTrackingModeTracked : MTLHazardTrackingModeUntracked;
+}
+- (MTLResourceOptions)resourceOptions { return optionsOf((id<MTLResource>)self); }
+- (MTLResourceOptions)storageOptions { return (MTLResourceOptions)_storage << MTLResourceStorageModeShift; }
 - (MTLHeapType)type { return _whole ? MTLHeapTypePlacement : MTLHeapTypeAutomatic; }
 - (NSUInteger)size { return _size; }
 - (NSUInteger)usedSize
@@ -22253,12 +22267,12 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 // (nil where the heap has no room for it, or is a placement heap, which wants an offset; a buffer gets memory of its own then)
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
 {
-	RDNA4MTLBuffer *memory = _whole ? nil : (RDNA4MTLBuffer *)[self newBufferWithLength:MAX(size, (NSUInteger)kRtHeader) options:self.resourceOptions];
+	RDNA4MTLBuffer *memory = _whole ? nil : (RDNA4MTLBuffer *)[self newBufferWithLength:MAX(size, (NSUInteger)kRtHeader) options:self.storageOptions];
 	return memory.heap || !self.givesPieces ? [[RDNA4MTLAccelerationStructure alloc] initWithDevice:_device memory:memory] : nil;
 }
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset
 {
-	return [[RDNA4MTLAccelerationStructure alloc] initWithDevice:_device memory:(RDNA4MTLBuffer *)[self newBufferWithLength:MAX(size, (NSUInteger)kRtHeader) options:self.resourceOptions offset:offset]];
+	return [[RDNA4MTLAccelerationStructure alloc] initWithDevice:_device memory:(RDNA4MTLBuffer *)[self newBufferWithLength:MAX(size, (NSUInteger)kRtHeader) options:self.storageOptions offset:offset]];
 }
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)d
 {
@@ -22301,7 +22315,7 @@ struct HeapChunk { rdna4_buffer_t buf; void *cpu; uint64_t base; bool vram = fal
 		const MTLSizeAndAlign needs = [_device heapTextureSizeAndAlignWithDescriptor:descriptor];
 		HeapPiece piece;
 		if (needs.size && needs.size <= kHeapLargest && [self take:needs.size align:needs.align piece:&piece]) {
-			__attribute__((objc_precise_lifetime)) RDNA4MTLBuffer *const holds = [[RDNA4MTLBuffer alloc] initWithDevice:_device heap:self piece:&piece length:needs.size options:self.resourceOptions];
+			__attribute__((objc_precise_lifetime)) RDNA4MTLBuffer *const holds = [[RDNA4MTLBuffer alloc] initWithDevice:_device heap:self piece:&piece length:needs.size options:self.storageOptions];
 			const HeapPlace place = { self, piece.at, piece.buf, holds };
 			if (RDNA4MTLTexture *t = [_device newTextureWithDescriptor:descriptor place:&place])
 				return t;

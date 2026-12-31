@@ -79,7 +79,8 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
 /* A kernel's table (its threadgroup buffers' offsets at +0, textures 0-15 and the samplers as above, 0x400 bytes) goes on for the native device
  * where the kernel takes a texture past 15: textures 16-127's T#s, then, where an array of them goes past 15, textures 0-127's handles
  * (the addresses of their T#s), which an array is a pointer into. After such a kernel's code object, before the words below it:
- * {RDNA4_MTLC_KERNEL_TEXTURES, the textures (its highest index + 1) | bit 31: it reads the handles}. */
+ * {RDNA4_MTLC_KERNEL_TEXTURES, the textures (its highest index + 1) | its max_total_threads_per_threadgroup << 16 | bit 31: it reads the
+ * handles}, after a kernel that says that maximum too. */
 #define RDNA4_MTLC_KERNEL_TEXTURES 0x5845544bu   /* 'KTEX' */
 #define RDNA4_MTLC_KERNEL_TEXTURE_AT(n) ((n) < 16 ? RDNA4_MTLC_TABLE_TEXTURES + 32u * (n) : 0x400u + 32u * ((n) - 16))
 #define RDNA4_MTLC_KERNEL_TEXTURE_HANDLES 0x1200u

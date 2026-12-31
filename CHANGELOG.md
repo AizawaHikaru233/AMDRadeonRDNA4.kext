@@ -5,6 +5,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Metal's objects say what they are.** Every property of every Metal object, read on an M5 and on the card: buffers, textures, heaps and
+  indirect command buffers gave their storage mode alone as their options, and nothing of the hazard tracking or cache mode asked for;
+  `maxTotalThreadsPerThreadgroup` was 1024 whatever the descriptor or the function's attribute said; the reflection of a kernel had no
+  `[[stage_in]]` buffers, and that of a mesh pipeline only its fragment function. All as on the M5 now, kernels and meshes with Metal's own
+  reflection classes. A compute pipeline made asynchronously from a descriptor takes all of the descriptor, as the others do.
+  `test/reported-properties-probe.m` checks them.
 - **`rdna4-qhd2=<1-3>`: a second 2560x1440 DisplayPort monitor above 60 Hz** (PR 240, off by default). Such a monitor was lit from the 1080p
   table, which stops its modes at 5/4 of that table's pixel clock, and its EDID was read in two blocks, while 165 Hz and more are often in
   a DisplayID block after those. With the option it is lit from a 2560x1440 table and its EDID read in four blocks: `1` up to 144 Hz, `2`

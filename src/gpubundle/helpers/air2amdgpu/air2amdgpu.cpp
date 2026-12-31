@@ -8040,9 +8040,11 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	kernel->setCallingConv(CallingConv::AMDGPU_KERNEL);
 	// The largest group: Metal's 1024, or what the kernel says of itself (max_total_threads_per_threadgroup), which gives each wave of a small
 	// one all 256 registers (MLX's convolution spilled with 192). Only for a driver that keeps larger groups from it (RDNA4_AIR2AMDGPU_GROUPS)
-	unsigned largest = 1024;
-	if (getenv("RDNA4_AIR2AMDGPU_GROUPS"))
-		air->getFnAttribute("max-work-group-size").getValueAsString().getAsInteger(10, largest);
+	unsigned largest = 1024, said = 0;   // (said: for the pipeline's maxTotalThreadsPerThreadgroup, 0: nothing)
+	air->getFnAttribute("max-work-group-size").getValueAsString().getAsInteger(10, said);
+	said = said <= 1024 ? said : 0;
+	if (said && getenv("RDNA4_AIR2AMDGPU_GROUPS"))
+		largest = said;
 	kernel->addFnAttr("amdgpu-flat-work-group-size", known ? "128,128" : (Twine("1,") + Twine(largest >= 1 && largest <= 1024 ? largest : 1024)).str());
 	kernel->addFnAttr("rdna4-size-x-arg", std::to_string(nBuffers));   // threads_per_threadgroup.x (ldsRowShare)
 	const char *wavesEnv = getenv("RDNA4_AIR2AMDGPU_WAVES");
@@ -8262,8 +8264,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		return "ld.lld failed: " + linkErrors;
 	gLldSpent |= !linked.canRunAgain;
 	out.hsaco = (*elf)->getBuffer().str();
-	if (textures > 16) {
-		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | (textureHandles ? 1u << 31 : 0)};
+	if (textures > 16 || said) {
+		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | said << 16 | (textureHandles ? 1u << 31 : 0)};
 		out.hsaco.append(reinterpret_cast<const char *>(note), sizeof(note));
 	}
 	if (stageIn) {

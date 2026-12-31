@@ -169,6 +169,22 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 - (MTLSize)requiredThreadsPerObjectThreadgroup { return _objectSize; }
 @end
 
+// Metal's own reflection object, as metalRenderReflection's
+static id meshReflection(RDNA4MTLDevice *device, MTLMeshRenderPipelineDescriptor *d, MTLPipelineOption options)
+{
+	Class c = objc_getClass("MTLRenderPipelineReflectionInternal");
+	SEL init = sel_registerName("initWithObjectData:meshData:fragmentData:device:options:flags:");
+	if (![c instancesRespondToSelector:init] || !(options & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)))
+		return nil;
+	id<MTLFunction> functions[3] = { d.objectFunction, d.meshFunction, d.fragmentFunction };
+	NSObject<OS_dispatch_data> *data[3] = {};
+	for (int k = 0; k < 3; k++)
+		if (functions[k] && !(data[k] = argumentData(device, functions[k], options)))
+			return nil;
+	typedef id (*Init)(id __attribute__((ns_consumed)), SEL, id, id, id, id, unsigned long long, unsigned long long) __attribute__((ns_returns_retained));
+	return ((Init)objc_msgSend)([c alloc], init, data[0], data[1], data[2], device, options, 0ull);
+}
+
 @implementation RDNA4MTLDevice (Mesh)
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error
@@ -176,11 +192,8 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 	if (error)
 		*error = nil;
 	RDNA4MTLMeshPipeline *state = [[RDNA4MTLMeshPipeline alloc] initWithDevice:self meshDescriptor:descriptor error:error];
-	if (reflection) {   // ponytail: the fragment function's arguments only (the kernels' translations do not list theirs)
-		RDNA4RenderReflection *own = state ? [RDNA4RenderReflection new] : nil;
-		own.fragmentArguments = reflectedArguments([state argumentsOf:1], nil);
-		*reflection = (id)own;
-	}
+	if (reflection)
+		*reflection = state ? meshReflection(self, descriptor, options) : nil;
 	return state;
 }
 
