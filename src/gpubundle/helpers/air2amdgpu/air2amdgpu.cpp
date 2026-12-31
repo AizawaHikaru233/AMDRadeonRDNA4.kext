@@ -4530,6 +4530,13 @@ static bool waveOf32(const Function &k) {
 	return false;
 }
 
+// Metal Performance Shaders takes an AMD card's SIMD groups for 64 lanes whatever the pipeline's threadExecutionWidth says, and these kernels
+// count on it: one SIMD group's sum is a vector product's whole row, and attention has threadgroup memory for its threads / 64 partial sums.
+// In waves of 32 half the row was missing, and the other sums were written over each other (2026-12-31).
+static bool wavesOf64(StringRef kernel) {
+	return is_contained({"sdpa_fwdNew", "sdpa_scaled_reductionNew", "NDArrayVectorMatrixMultiply_1_4", "LORADOWN_gemv_kernel"}, kernel);
+}
+
 // Whether `f` can come to call itself.
 static bool recursive(Function *f) {
 	SmallPtrSet<Function *, 16> seen;
@@ -5405,7 +5412,8 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	// to strips of 64 than the occupancy gains, 2026-12-12.)
 	// (a ray query's traversal is waves of 32 too: hasRayQuery, captured before linkRayQueries inlines and erases it.)
 	static const char *const w64Env = getenv("RDNA4_AIR2AMDGPU_WAVE64");
-	const bool wave32 = pal || !allowWave64 || hasRayQuery || waveOf32(*entry) || (w64Env && w64Env[0] && !atoi(w64Env));
+	const bool only64 = !pal && wavesOf64(entry->getName());
+	const bool wave32 = !only64 && (pal || !allowWave64 || hasRayQuery || waveOf32(*entry) || (w64Env && w64Env[0] && !atoi(w64Env)));
 	std::unique_ptr<Module> m64 = wave32 ? nullptr : CloneModule(m);
 	if (entry->getCallingConv() == CallingConv::AMDGPU_PS)
 		for (const Instruction &i : instructions(*entry)) {
@@ -5512,7 +5520,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	if (m64) {
 		std::string desc;
 		uint32_t scratch = 0, rsrc1 = 0, props = 0;
-		if (kernelDesc(*entry, object, scratch, rsrc1, props, desc) && !scratch && (rsrc1 & 0x3fu) <= 3u) {
+		if (only64 || (kernelDesc(*entry, object, scratch, rsrc1, props, desc) && !scratch && (rsrc1 & 0x3fu) <= 3u)) {
 			std::unique_ptr<TargetMachine> tm64(target->createTargetMachine(triple, "gfx1201", "+wavefrontsize64," + features, topt, std::nullopt, std::nullopt,
 			                                                              CodeGenOptLevel::Aggressive));
 			SmallVector<char, 0> object64;
@@ -5527,8 +5535,10 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 			}
 			uint32_t scratch64 = 0, rsrc1_64 = 0, props64 = 0;
 			if (emitted && kernelDesc(*entry, object64, scratch64, rsrc1_64, props64, desc) && !scratch64 && !(props64 & 1u << 10) &&
-			    (rsrc1_64 & 0x3fu) <= 11u)
+			    (only64 || (rsrc1_64 & 0x3fu) <= 11u))
 				object = std::move(object64);
+			else if (only64)
+				return "it counts on SIMD groups of 64, and does not fit waves of 64";
 		}
 	}
 	return "";
@@ -7487,7 +7497,7 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 		other->setDataLayout(m.getDataLayout());
 		if (Linker::linkModules(m, std::move(other)))
 			return "the linked function " + fn + " does not link";
-		Function *ref = m.getFunction(fn + ".MTL_VISIBLE_FN_REF"), *def = m.getFunction(fn);
+		Function *def = m.getFunction(fn);
 		if (!def || def->isDeclaration()) {
 			if (m.getFunction("air.get_function_pointer_visible_function_table"))   // (a call through its handle would do nothing)
 				return "no linked function " + fn + " in its AIR";
@@ -7495,6 +7505,12 @@ static std::string linkFunctions(Module &m, const std::vector<LinkEntry> &linked
 		}
 		defs.push_back(def);
 		targets.push_back({i, def});
+	}
+	// Once all are in: one linked before another may be called by it (MPS's scan_add takes a postfixPrimary_f that calls postfixPrimary_u8,
+	// and its sorts ran without their prefix sums and hung the gfx ring, 2026-12-31).
+	for (Function *def : defs) {
+		const std::string fn = def->getName().str();
+		Function *ref = m.getFunction(fn + ".MTL_VISIBLE_FN_REF");
 		if (!ref)
 			continue;
 		for (User *u : make_early_inc_range(ref->users()))
@@ -8575,6 +8591,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		for (unsigned k = 0; k < records; k++, at += 5)
 			in.attributes.push_back({at, at + 1, at + 2, at + 3, at + 4});
 	}
+	const unsigned simd = wavesOf64(kernel->getName()) ? 64 : 32;
 	auto sameSimd = [&] {   // the SIMD group's number as one value of the wave: below 32 (1024 threads a group at most, the driver's
 		                    // maxTotalThreadsPerThreadgroup), which tells that offsets made of it in 16 bits do not wrap
 		return b.CreateAnd(b.CreateIntrinsic(Intrinsic::amdgcn_readfirstlane, {b.getInt32Ty()}, {b.CreateLShr(linear, 5)}), 31);
@@ -8641,15 +8658,15 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		         : a.role == StageSize    ? asType(b, air->getArg(i)->getType(), in.size)
 		         : a.role == StageOrigin  ? asType(b, air->getArg(i)->getType(), in.origin)
 		         : a.role == IndexInGroup ? linear
-		         : a.role == Lane         ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)}) : b.CreateAnd(linear, 31))
-		         : a.role == SimdInGroup  ? (matrices ? sameSimd() : b.CreateLShr(linear, 5))
-		         : a.role == SimdWidth    ? b.getInt32(32)
+		         : a.role == Lane         ? (matrices ? b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)}) : b.CreateAnd(linear, simd - 1))
+		         : a.role == SimdInGroup  ? (matrices ? sameSimd() : b.CreateUDiv(linear, b.getInt32(simd)))
+		         : a.role == SimdWidth    ? b.getInt32(simd)
 		         : a.role == QuadInGroup  ? b.CreateLShr(linear, 2)
 		         : a.role == QuadLane     ? b.CreateAnd(linear, 3)
 		         : a.role == QuadsInGroup ? b.CreateLShr(b.CreateAdd(groupThreads, b.getInt32(3)), 2)
 		         : a.role == QuadsInFullGroup ? b.CreateLShr(b.CreateAdd(fullGroup, b.getInt32(3)), 2)
-		         : a.role == SimdsInFullGroup ? b.CreateLShr(b.CreateAdd(fullGroup, b.getInt32(31)), 5)
-		                                  : b.CreateLShr(b.CreateAdd(groupThreads, b.getInt32(31)), 5);
+		         : a.role == SimdsInFullGroup ? b.CreateUDiv(b.CreateAdd(fullGroup, b.getInt32(simd - 1)), b.getInt32(simd))
+		                                  : b.CreateUDiv(b.CreateAdd(groupThreads, b.getInt32(simd - 1)), b.getInt32(simd));
 		if (v && v->getType() != air->getArg(i)->getType() && v->getType()->isIntegerTy() && air->getArg(i)->getType()->isIntegerTy(16))
 			v = b.CreateTrunc(v, air->getArg(i)->getType());   // a ushort index
 		if (v && v->getType() != air->getArg(i)->getType())

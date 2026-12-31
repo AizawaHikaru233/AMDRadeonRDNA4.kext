@@ -24,6 +24,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
   - Gradients of depthwise convolutions came out as zeros. LLVM warns as it compiles that kernel, and the driver took the warning for the
     translator's answer and ran the kernel without its buffers. Any shader with such a warning was affected.
   - 3x3 depthwise convolutions of pictures 33 to 64 wide had two wrong columns: Apple's framework counts on SIMD groups of 64 there.
+- **MPSGraph's sorts no longer hang the card.** A sort's prefix sum is built from linked functions of which a later one calls an earlier
+  one; that call stayed unresolved, the pipeline was refused, and the sort ran without it until the graphics ring stopped.
+- **Attention and vector-matrix products in Metal Performance Shaders give the right numbers.** On an AMD card these kernels count on SIMD
+  groups of 64 lanes and ran in groups of 32: attention came out different every time, and a vector longer than 128 lost part of its row.
+  They run in waves of 64 now (`test/mpsgraph-probe.m`; 4,780 random operations of 55 kinds agree with an M5).
 - **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,
