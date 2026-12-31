@@ -1107,6 +1107,8 @@ void head2Plugged(Head2 *h, uint8_t hpd) {
 	}
 	if (!dev.xp().lit || !dev.xp().on) {
 		HLOG(h, "hotplug: the pipe did not come up: the display stays offline");
+		// Not served: the next plug is not "the same display" for it.
+		h->edidLen = 0;
 		return;
 	}
 	head2MapSurface(h);
