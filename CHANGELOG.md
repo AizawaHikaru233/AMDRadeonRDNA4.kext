@@ -15,6 +15,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,
   but for the card's own rounding of sRGB (under a tenth of an 8-bit step). `test/swizzle-probe.m` checks it.
+- **Generated mipmaps of 3D textures, views and RGB9E5.** `generateMipmapsForTexture:` made the levels of 3D textures, of texture views and
+  of `RGB9E5Float` on the CPU, from the nearest two texels each way: off where a side is odd, sRGB averaged as stored, and of RGB9E5 only
+  the first texel taken. Each is a linear sample of the level above it now, sRGB in linear light, as on an M5 and as the card makes the other
+  textures' levels; a view's levels are made by the card too (1024x1024: 4.5 ms before, 0.04 ms now). 800 random textures compared with an
+  M5: all within the formats' rounding, where 411 were not equal before. `test/generate-mipmaps-probe.m` checks them.
 - **`bfloat` to `long` and `ulong`.** A `bfloat` above 2^31 turned into a 64-bit integer stopped at the 32-bit limit. Every value of
   `bfloat` through 74 expressions, precise and fast, compared with an M5: this was the one difference that is not an allowed one.
 - **Shader validation.** With `MTL_SHADER_VALIDATION=1` in an app's environment, a shader's read, write or atomic outside its buffer is

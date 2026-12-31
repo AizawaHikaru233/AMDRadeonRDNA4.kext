@@ -309,7 +309,7 @@ What it took to get WindowServer composing on `RDNA4MTLDevice` (each found on th
   table, air2amdgpu.cpp's ABI).
 - The paravirtual host keeps presented display frames on the card (`keepOnCard`) and scans that copy out, which only Apple's driver's
   draws update: with WindowServer native, `debug.rdna4_pvinplace` needs bit 32 (35) for the scanout to read the frames' memory.
-- Textures: mipmapped 2D (levels as images of their own, real level T#s, `generateMipmaps` by the CPU), 3D (the hardware's pitches),
+- Textures: mipmapped 2D (levels as images of their own, real level T#s, `generateMipmaps` by the card, those of 3D textures by the CPU), 3D (the hardware's pitches),
   IOSurfaces whose rows are not 128-byte multiples (a CPU-refreshed copy), the PV host's spare texel in unbound slots (an all-zero T# can
   stall the texture unit), a barrier before reading what a draw in flight draws, a copy of the target when a draw samples it.
 - A safety net: the router counts WindowServer's starts on the native device (a file in its temporary directory); the third start within
