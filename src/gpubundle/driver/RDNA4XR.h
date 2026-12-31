@@ -12,7 +12,9 @@
 namespace xr {
 
 // MTLPixelFormatBGRA10_XR 552, BGRA10_XR_sRGB 553: 64 bits, blue first, each code in the top 10 bits of its 16.
-// MTLPixelFormatBGR10_XR 554, BGR10_XR_sRGB 555: 32 bits, blue in the lowest 10, green, red, 2 bits unused; alpha reads 1.
+// MTLPixelFormatBGR10_XR 554, BGR10_XR_sRGB 555: 32 bits, blue in the lowest 10, green, red, 2 bits unused; alpha reads 1. What is drawn or
+// written has the unused bits set (opaque to BGR10A2), a copy keeps them, as on an M5: other than set, the halves' alpha says so (kSpare + bits).
+constexpr uint32_t kSpare = 0xfe01;   // a NaN of ours; the T# reads alpha as 1
 static inline bool is(uint32_t format) { return format >= 552 && format <= 555; }
 static inline bool hasAlpha(uint32_t format) { return format == 552 || format == 553; }
 static inline uint32_t pixelBytes(uint32_t format) { return hasAlpha(format) ? 8 : 4; }
@@ -71,7 +73,8 @@ static inline void toHalves(uint32_t format, const void *from, uint16_t *to, siz
 		for (size_t x = 0; x < pixels; x++, to += 4) {
 			uint32_t v;
 			memcpy(&v, p + 4 * x, 4);
-			to[0] = colour[v >> 20 & 1023], to[1] = colour[v >> 10 & 1023], to[2] = colour[v & 1023], to[3] = 0x3c00;
+			to[0] = colour[v >> 20 & 1023], to[1] = colour[v >> 10 & 1023], to[2] = colour[v & 1023];
+			to[3] = static_cast<uint16_t>(v >> 30 == 3 ? 0x3c00 : kSpare + (v >> 30));
 		}
 		return;
 	}
@@ -86,7 +89,8 @@ static inline void fromHalves(uint32_t format, const uint16_t *from, void *to, s
 	uint8_t *p = static_cast<uint8_t *>(to);
 	if (!hasAlpha(format)) {
 		for (size_t x = 0; x < pixels; x++, from += 4) {
-			const uint32_t v = static_cast<uint32_t>(colour[from[0]]) << 20 | static_cast<uint32_t>(colour[from[1]]) << 10 | colour[from[2]];
+			const uint32_t spare = from[3] - kSpare;
+			const uint32_t v = (spare < 3 ? spare : 3u) << 30 | static_cast<uint32_t>(colour[from[0]]) << 20 | static_cast<uint32_t>(colour[from[1]]) << 10 | colour[from[2]];
 			memcpy(p + 4 * x, &v, 4);
 		}
 		return;

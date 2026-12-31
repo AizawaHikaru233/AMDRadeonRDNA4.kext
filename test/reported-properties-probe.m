@@ -78,6 +78,9 @@ int main(void)
 			resource(of, (id<MTLResource>)heap, 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 			resource([of stringByAppendingString:@"'s buffer"], [heap newBufferWithLength:4096 options:MTLResourceStorageModePrivate], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 			resource([of stringByAppendingString:@"'s texture"], [heap newTextureWithDescriptor:td], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
+			// (its mode, whatever is asked for)
+			const MTLResourceOptions other = MTLResourceStorageModePrivate | (tracked ? MTLResourceHazardTrackingModeUntracked : MTLResourceHazardTrackingModeTracked);
+			resource([of stringByAppendingString:@"'s buffer asked otherwise"], [heap newBufferWithLength:4096 options:other], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 		}
 
 		MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
@@ -121,6 +124,25 @@ int main(void)
 		names(@"an object function", mr.objectBindings, @"pay n");
 		names(@"a mesh function", mr.meshBindings, @"pay corners");
 		names(@"a mesh pipeline's fragment function", mr.fragmentBindings, @"colour");
+
+		// Views: made of their texture, over its buffer; a swizzled one is to read only
+		MTLTextureDescriptor *bt = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:32 height:8 mipmapped:NO];
+		bt.usage = MTLTextureUsageShaderRead;
+		id<MTLBuffer> under = [d newBufferWithLength:65536 options:MTLResourceStorageModePrivate];
+		bt.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> over = [under newTextureWithDescriptor:bt offset:512 bytesPerRow:256];
+		id<MTLTexture> view = [over newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm], view2 = [view newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+		is(@"a buffer's texture is made of the buffer", over.rootResource == under, 1);
+		is(@"its view is made of it", view.rootResource == over && view.parentTexture == over, 1);
+		is(@"a view of the view of the view", view2.rootResource == view && view2.parentTexture == view, 1);
+		is(@"a view is over the buffer", view2.buffer == under, 1);
+		is(@"at its offset", view2.bufferOffset, 512);
+		is(@"with its rows", view2.bufferBytesPerRow, 256);
+		bt.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+		id<MTLTexture> all4 = [d newTextureWithDescriptor:bt];
+		is(@"a texture's usage", all4.usage, 23);
+		is(@"a swizzled view's usage", [all4 newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)
+		                                                           swizzle:MTLTextureSwizzleChannelsMake(5, 4, 3, 2)].usage, 17);
 	}
 	printf("%d of %d wrong\n", bad, all);
 	return bad != 0;

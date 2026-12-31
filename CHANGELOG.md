@@ -33,6 +33,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
   array of one, and refused ours, which was right but called itself 2D. A view has the type it was asked for now, as on an M5. 300 random
   scenes (materials, lights, shadows, environments, text; with and without multisampling) compared with an M5: the same but for single pixels
   at edges. `test/texture-view-type-probe.m` checks views, and texture buffers made without a buffer.
+- **SwiftUI's gradients in text and shapes.** Text or a shape filled with a mesh gradient, or blended with one, came out as a solid block. SwiftUI's
+  renderer reads its coverage target in the draw that clears it, and zeroes the stencil that draw tests; we drew once for each target, and
+  the second draw found the stencil already zero. A draw reads a copy of every target it writes now and goes into all of them at once. 600
+  random views compared with an M5: the same but for texels at edges. `test/own-targets-probe.m`: 1 of 2 wrong before, 0 now.
+- **What textures say of themselves.** A view of a buffer's texture names the buffer, its offset and row length; a view's `rootResource` is the
+  texture it was made from; a texture with swizzled channels no longer claims it can be written or drawn into; and whatever comes from a heap
+  is tracked as the heap is. 4,000 random textures, views, buffers and heaps compared with an M5: the same but for lossy compression and the
+  CPU's view of private buffers, which are an Apple GPU's.
+- **BGR10_XR's two spare bits** are ones in what is drawn or written, and stay what they were in a copy, as on an M5. They were zeros: read as
+  BGR10A2 the picture was transparent.
 - **The first of two surfaces at one depth stays.** Where draws at the same depth went into several colour targets at once, as in a game's
   deferred lighting, a few pixels of a later draw could replace the first one's, in about 5 passes of 10,000. The card's order of exports is
   now the one Mesa's Vulkan driver uses, at the same speed. `test/depth-tie-probe.m`: 3 to 7 of 10,000 passes wrong before, 0 of 70,000 now.
@@ -46,7 +56,8 @@ otherwise). The newest version is on top. How versions and branches work is in `
   where it said "not volatile" always. The memory itself is never taken back. `test/purgeable-probe.m` checks it.
 - Compared with an M5 without a fault found: Core Animation (600 random layer trees, 480 with its 15 blend modes), SceneKit (240 scenes),
   3,100 image filters and matrix operations of Metal Performance Shaders, 2,400 of its neural network layers, histograms and ray
-  intersectors, 1,200 textures loaded by MetalKit and Model I/O, and Core Image's 247 filters.
+  intersectors, 1,200 textures loaded by MetalKit and Model I/O, 1,200 video pictures through
+  CoreVideo's texture cache, and Core Image's 247 filters.
 - **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,

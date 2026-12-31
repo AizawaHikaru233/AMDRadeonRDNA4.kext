@@ -63,6 +63,7 @@
 @interface NSObject (RDNA4MetalPrivate)
 - (id)newSerializedDescriptor;   // MTLVertexDescriptorInternal's (Metal.framework)
 @end
+#include <bitset>
 #include <memory>
 #include <os/lock.h>
 #include <malloc/malloc.h>
@@ -525,11 +526,11 @@ struct HeapPiece { rdna4_buffer_t buf; void *cpu; size_t chunk; uint64_t at, off
 @class RDNA4MTLHeap, RDNA4MTLBuffer;
 // offset: into the handle's memory; room: from there to a placement heap's end, or the texture's piece of another heap, which is `piece`'s
 struct HeapPlace { __unsafe_unretained RDNA4MTLHeap *heap; uint64_t offset; rdna4_buffer_t room; __unsafe_unretained RDNA4MTLBuffer *piece; };
-// A resource's hazard tracking, as Metal says it: what was asked for, else its heap's (untracked unless asked), else tracked
+// A resource's hazard tracking, as Metal says it: its heap's (untracked unless asked), whatever was asked for itself, else that, else tracked
 static MTLHazardTrackingMode hazardMode(MTLResourceOptions asked, id<MTLHeap> heap)
 {
 	const NSUInteger mode = (asked & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift;
-	return mode ? (MTLHazardTrackingMode)mode : heap ? heap.hazardTrackingMode : MTLHazardTrackingModeTracked;
+	return heap ? heap.hazardTrackingMode : mode ? (MTLHazardTrackingMode)mode : MTLHazardTrackingModeTracked;
 }
 static MTLCPUCacheMode cacheMode(MTLResourceOptions asked) { return (MTLCPUCacheMode)((asked & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift); }
 static MTLResourceOptions optionsOf(id<MTLResource> r)
@@ -4488,13 +4489,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 
 - (id<MTLTexture>)parentTexture { return _parent; }
-- (id<MTLResource>)rootResource   // (deprecated) what a view or a buffer's texture is made of
-{
-	RDNA4MTLTexture *root = self.root;
-	if (root->_overBuffer)
-		return root->_overBuffer;
-	return root == self ? nil : root;
-}
+- (id<MTLResource>)rootResource { return _parent ?: (id)self.buffer; }   // (deprecated) what a view or a buffer's texture is made of
 // One of newSharedTextureWithDescriptor: or newSharedTextureWithHandle: (Metal's, over an IOSurface that says what the texture is), not a view
 - (BOOL)isShareable
 {
@@ -4601,9 +4596,9 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (BOOL)isWriteComplete { return resourceIdle(_device, self.root->_lastUser, self.onSurface, NO); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return swapPurgeable(_purgeable, state, self.parentTexture || self.buffer || self.heap); }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
-- (id<MTLBuffer>)buffer { return self.ownRow ? nil : _overBuffer; }   // (MoltenVK asks)
-- (NSUInteger)bufferOffset { return _overOffset; }
-- (NSUInteger)bufferBytesPerRow { return _overRowBytes; }
+- (id<MTLBuffer>)buffer { RDNA4MTLTexture *of = self.root; return of.ownRow ? nil : of->_overBuffer; }   // (MoltenVK asks; a view has its texture's)
+- (NSUInteger)bufferOffset { return self.root->_overOffset; }
+- (NSUInteger)bufferBytesPerRow { return self.root->_overRowBytes; }
 - (void)waitUntilComplete { resourceIdle(_device, self.root->_lastUser, self.onSurface, YES); }
 - (MTLTextureCompressionType)compressionType { return MTLTextureCompressionTypeLossless; }
 - (BOOL)allowGPUOptimizedContents { return !_plain; }
@@ -4885,7 +4880,8 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 // SpriteKit asks it with textures of unknown usage. Its effect nodes came out white (2026-12-31).
 - (MTLTextureUsage)usage
 {
-	return _usage ?: MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+	const MTLTextureUsage u = _usage ?: MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+	return self.hasCustomSwizzle ? u & ~(MTLTextureUsage)(MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget) : u;   // (read only)
 }
 - (MTLStorageMode)storageMode
 {
@@ -13341,82 +13337,100 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			if (why)
 				return why;
 			BOOL barrier = refreshedShadow;
-			RDNA4MTLTexture *fresh = nil;   // the target, copied before this draw
-			RDNA4ReadCopy *freshCopy = nil;
+			// The attachments it writes that it reads, copied before it. Any but the first was read in place, by a draw for each target: SwiftUI's
+			// renderer clears its coverage target in the draw that reads it and zeroes the stencil it tests, so that the second draw's test
+			// failed everywhere and glyphs filled with a gradient came out as blocks (2026-12-31).
+			RDNA4MTLTexture *freshTargets[8] = {};
+			RDNA4ReadCopy *freshCopies[8] = {};
+			uint32_t freshCount = 0;
+			std::bitset<2 * kTextures> copied;   // the bindings that read a copy
 			for (size_t i = 0; i < step->reads.size(); i++) {
 				const DrawRead &r = step->reads[i];
 				RDNA4MTLTexture *t = r.texture;
 				// A writable fragment binding must keep its real descriptor, even when it aliases the colour target.
 				const bool writesBinding = r.stage == 1 && fragmentWrites && (fragmentWrites[r.slot / 32] & (1u << (r.slot % 32)));
-				if ((t != target || writesBinding) && [device drawnInFlight:t])
+				const bool own = !writesBinding && (t == target || (moreTargets && !layers && t.samples <= 1 && t.flat && t.mipmapLevelCount == 1 &&
+				                                                   [moreTargets indexOfObjectIdenticalTo:t] != NSNotFound));
+				if (!own && [device drawnInFlight:t])
 					barrier = YES;
-				if (t == target && !writesBinding) {
+				if (own) {
 					// Brought up to date before each such draw: Core Animation's draws read what the draws just before them drew, with or
 					// without a barrier (copied once a pass, its glass and Safari's toolbar showed the desktop under the windows, 2026-11-20).
 					// What was written since the last copy only, on the card: copied whole by the CPU (4K, 2000 in 5 s), it took WindowServer's
 					// work queue 3.8 s of each 5 while windows moved.
-					RDNA4ReadCopy *copy = target.readCopy;
-					if (!copy)
-						return rdna4Error(@"a draw reading its own target: no copy of it", 0);
-					fresh = target;
-					freshCopy = copy;
-					[copy->_texture descriptor:dd.textures[r.stage][r.slot]];
+					uint32_t at = 0;
+					while (at < freshCount && freshTargets[at] != t)
+						at++;
+					if (at == freshCount) {
+						if (!(freshCopies[at] = t.readCopy))
+							return rdna4Error(@"a draw reading its own target: no copy of it", 0);
+						freshTargets[freshCount++] = t;
+					}
+					[freshCopies[at]->_texture descriptor:dd.textures[r.stage][r.slot]];
+					copied.set(r.stage * kTextures + r.slot);
 				}
 			}
 			const uint32_t margin = readCopyMargin();
 			static const BOOL nearOnly = !strcmp(getprogname(), "WindowServer");
-			const uint32_t x0 = nearOnly && dd.covered[0] > margin ? dd.covered[0] - margin : 0;
-			const uint32_t x1 = nearOnly ? (uint32_t)MIN((uint64_t)dd.covered[0] + dd.covered[2] + margin, (uint64_t)fresh.width) : (uint32_t)fresh.width;
-			const uint32_t y0 = nearOnly && dd.covered[1] > margin ? dd.covered[1] - margin : 0;
-			const uint32_t y1 = nearOnly ? (uint32_t)MIN((uint64_t)dd.covered[1] + dd.covered[3] + margin, (uint64_t)fresh.height) : (uint32_t)fresh.height;
-			RDNA4MTLRenderPipeline *copyPipe = (readCopyDrawOn() && freshCopy && fresh.samples <= 1 && !fresh.isDepth &&
-			                                    fresh.textureType == MTLTextureType2D && !fresh.hasCustomSwizzle &&
-			                                    fresh.pixelFormat == freshCopy->_texture.pixelFormat)
-			                                 ? (RDNA4MTLRenderPipeline *)[device copyPipelineForFormat:fresh.pixelFormat]
-			                                 : nil;
-			if (copyPipe) {
-				RDNA4DirtyRect rects[kWrittenRanges];
-				const uint32_t rn = (!nearOnly || (dd.covered[2] && dd.covered[3]))
-				                  ? [freshCopy takeWrittenRects:rects x0:x0 y0:y0 x1:x1 y1:y1]
-				                  : 0;
-				if (rn > 0) {
-					RDNA4Draw cd = {};
-					cd.type = MTLPrimitiveTypeTriangle;
-					cd.count = 3;
-					cd.instances = 1;
-					cd.viewport[2] = (float)fresh.width;
-					cd.viewport[3] = (float)fresh.height;
-					cd.depthRange[1] = 1.0f;
-					[fresh descriptor:cd.textures[1][0]];
-					cd.textureMask[1] = 1;
-					uint64_t copiedBytes = 0;
-					for (uint32_t i = 0; i < rn; i++) {
-						const uint32_t rw = rects[i].x1 - rects[i].x0, rh = rects[i].y1 - rects[i].y0;
-						cd.scissor[0] = cd.covered[0] = rects[i].x0;
-						cd.scissor[1] = cd.covered[1] = rects[i].y0;
-						cd.scissor[2] = cd.covered[2] = rw;
-						cd.scissor[3] = cd.covered[3] = rh;
-						if ((why = [device draw:&cd pipeline:copyPipe target:freshCopy->_texture beside:NULL leadingBarrier:(i == 0) finishBarrier:(i + 1 == rn)]))
-							return why;
-						copiedBytes += (uint64_t)rw * rh * fresh.bpp;
+			for (uint32_t f = 0; f < freshCount; f++) {
+				RDNA4MTLTexture *fresh = freshTargets[f];
+				RDNA4ReadCopy *freshCopy = freshCopies[f];
+				const uint32_t x0 = nearOnly && dd.covered[0] > margin ? dd.covered[0] - margin : 0;
+				const uint32_t x1 = nearOnly ? (uint32_t)MIN((uint64_t)dd.covered[0] + dd.covered[2] + margin, (uint64_t)fresh.width) : (uint32_t)fresh.width;
+				const uint32_t y0 = nearOnly && dd.covered[1] > margin ? dd.covered[1] - margin : 0;
+				const uint32_t y1 = nearOnly ? (uint32_t)MIN((uint64_t)dd.covered[1] + dd.covered[3] + margin, (uint64_t)fresh.height) : (uint32_t)fresh.height;
+				RDNA4MTLRenderPipeline *copyPipe = (readCopyDrawOn() && fresh.samples <= 1 && !fresh.isDepth &&
+				                                    fresh.textureType == MTLTextureType2D && !fresh.hasCustomSwizzle &&
+				                                    fresh.pixelFormat == freshCopy->_texture.pixelFormat)
+				                                 ? (RDNA4MTLRenderPipeline *)[device copyPipelineForFormat:fresh.pixelFormat]
+				                                 : nil;
+				if (copyPipe) {
+					RDNA4DirtyRect rects[kWrittenRanges];
+					const uint32_t rn = (!nearOnly || (dd.covered[2] && dd.covered[3]))
+					                  ? [freshCopy takeWrittenRects:rects x0:x0 y0:y0 x1:x1 y1:y1]
+					                  : 0;
+					if (rn > 0) {
+						RDNA4Draw cd = {};
+						cd.type = MTLPrimitiveTypeTriangle;
+						cd.count = 3;
+						cd.instances = 1;
+						cd.viewport[2] = (float)fresh.width;
+						cd.viewport[3] = (float)fresh.height;
+						cd.depthRange[1] = 1.0f;
+						[fresh descriptor:cd.textures[1][0]];
+						cd.textureMask[1] = 1;
+						uint64_t copiedBytes = 0;
+						for (uint32_t i = 0; i < rn; i++) {
+							const uint32_t rw = rects[i].x1 - rects[i].x0, rh = rects[i].y1 - rects[i].y0;
+							cd.scissor[0] = cd.covered[0] = rects[i].x0;
+							cd.scissor[1] = cd.covered[1] = rects[i].y0;
+							cd.scissor[2] = cd.covered[2] = rw;
+							cd.scissor[3] = cd.covered[3] = rh;
+							if ((why = [device draw:&cd pipeline:copyPipe target:freshCopy->_texture beside:NULL leadingBarrier:(i == 0) finishBarrier:(i + 1 == rn)]))
+								return why;
+							copiedBytes += (uint64_t)rw * rh * fresh.bpp;
+						}
+						statAdd(kStatSelfReads, 1);
+						statAdd(kStatSelfReadBytes, copiedBytes);
+						barrier = NO;
 					}
-					statAdd(kStatSelfReads, 1);
-					statAdd(kStatSelfReadBytes, copiedBytes);
-				} else if (barrier && (why = [device gpuBarrier:NULL count:0])) {
-					return why;
+				} else {
+					uint64_t ranges[kWrittenRanges][2];
+					uint32_t n = 0;
+					if (!nearOnly || (dd.covered[2] && dd.covered[3]))
+						n = [freshCopy takeWritten:ranges x0:x0 y0:y0 x1:x1 y1:y1];   // 0: copied (or disjoint)
+					RDNA4Copy copies[kWrittenRanges];
+					for (uint32_t i = 0; i < n; i++)
+						copies[i] = (RDNA4Copy){ fresh.gpuBase + (ranges[i][0] - fresh.identity), freshCopy->_texture.gpuBase + (ranges[i][0] - fresh.identity),
+							                     ranges[i][1] - ranges[i][0] };
+					if (n && (why = [device gpuBarrier:copies count:n]))
+						return why;
+					if (n)
+						barrier = NO;
 				}
-			} else {
-				uint64_t ranges[kWrittenRanges][2];
-				uint32_t n = 0;
-				if (freshCopy && (!nearOnly || (dd.covered[2] && dd.covered[3])))
-					n = [freshCopy takeWritten:ranges x0:x0 y0:y0 x1:x1 y1:y1];   // 0: copied (or disjoint)
-				RDNA4Copy copies[kWrittenRanges];
-				for (uint32_t i = 0; i < n; i++)
-					copies[i] = (RDNA4Copy){ fresh.gpuBase + (ranges[i][0] - fresh.identity), freshCopy->_texture.gpuBase + (ranges[i][0] - fresh.identity),
-						                     ranges[i][1] - ranges[i][0] };
-				if ((barrier || n) && (why = [device gpuBarrier:copies count:n]))
-					return why;
 			}
+			if (barrier && (why = [device gpuBarrier:NULL count:0]))
+				return why;
 			if (!pipeline || !target)
 				return rdna4Error(@"a draw without a render pipeline or a colour attachment of this device", 0);
 			if (pipeline.broken)
@@ -13451,7 +13465,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 						if (beside.at[other] && beside.at[other].gpuBase == t.gpuBase)
 							return false;
 					for (size_t j = 0; j < step->reads.size(); j++)
-						if (step->reads[j].texture.root == t.root)
+						if (step->reads[j].texture.root == t.root && !copied[step->reads[j].stage * kTextures + step->reads[j].slot])
 							return false;
 				}
 				return true;
