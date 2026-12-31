@@ -7336,7 +7336,10 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 	else if (scratch)
 		[NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
 	NSString *text = [[NSString alloc] initWithData:said encoding:NSUTF8StringEncoding];
-	NSArray *words = [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];   // "<name> <buffers> <written>"
+	// "<name> <buffers> <written>" in the last line: LLVM's warnings before it were taken for it once, and Metal Performance Shaders' depthwise
+	// gradients ran without their buffers (2026-12-31)
+	NSString *answer = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	NSArray *words = [[answer componentsSeparatedByString:@"\n"].lastObject componentsSeparatedByString:@" "];
 	*blob = [NSData dataWithContentsOfFile:out];
 	[NSFileManager.defaultManager removeItemAtPath:out error:nil];
 	if (!WIFEXITED(status) || WEXITSTATUS(status) || words.count < 2 || !*blob)
@@ -8120,7 +8123,10 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 - (NSString *)label { return nil; }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxTotalThreadsPerThreadgroup ?: 1024; }
 - (MTLShaderValidation)shaderValidation API_AVAILABLE(macos(15.0)) { return MTLShaderValidationDisabled; }   // (Metal's own layer validates)
-- (NSUInteger)threadExecutionWidth { return 32; }   // a wave of 32
+// A wave of 32. Metal Performance Shaders' 3x3 depthwise convolution takes an AMD card's for 64: it leaves out the overlap of its threadgroups
+// for pictures up to 64 wide, then makes the groups this wide, and columns 31 and 32 came out wrong (2026-12-31). It shares its rows through
+// threadgroup memory on these cards, so its groups of 64 are right in two waves.
+- (NSUInteger)threadExecutionWidth { return [_function.name isEqualToString:@"depthwiseConv_3x3"] ? 64 : 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return (NSUInteger)_staticLdsBytes; }
 - (const RDNA4StageInput *)stageInput { return _stageInput.get(); }
 
@@ -22062,11 +22068,15 @@ static BOOL wholeMetallib(NSData *d)
 {
 	if (error)
 		*error = nil;
-	if (!url.isFileURL || ![NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
+	// The path alone counts, as on an M5: Espresso (Vision's and Core ML's networks) makes its URL from a path without "file:", and refused
+	// here ran none of them on the card.
+	if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
 		if (error)
-			*error = rdna4Error([NSString stringWithFormat:@"no metallib at %@", url], 0);
+			*error = [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorFileNotFound userInfo:@{
+				NSLocalizedDescriptionKey : [NSString stringWithFormat:@"library not found: %@", url] }];
 		return nil;
 	}
+	url = [NSURL fileURLWithPath:url.path];
 	id<MTLLibrary> lib = [super newLibraryWithURL:url error:error];   // Metal's own (function constants, descriptors); ours if it refuses
 	if (lib)
 		return lib;

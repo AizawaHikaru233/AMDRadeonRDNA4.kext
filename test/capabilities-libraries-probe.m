@@ -341,6 +341,16 @@ static void libraryCases(void) {
 		[dynamic(@"whole.metallib", kInner, nil, NO, NULL) serializeToURL:file(@"whole.metallib") error:nil];
 		return [NSData dataWithContentsOfURL:file(@"whole.metallib")];
 	};
+	check(@"a metallib by a URL of its path alone, as Espresso asks for its own, and one that is not there", ^{
+		NSError *e = nil;
+		whole();
+		if (![gDevice newLibraryWithURL:[NSURL URLWithString:file(@"whole.metallib").path] error:&e])
+			return [NSString stringWithFormat:@"by its path: %@", e];
+		e = nil;
+		if ([gDevice newLibraryWithURL:file(@"missing.metallib") error:&e] || ![e.domain isEqual:MTLLibraryErrorDomain] || e.code != MTLLibraryErrorFileNotFound)
+			return [NSString stringWithFormat:@"one that is not there: %@", e];
+		return (NSString *)nil;
+	});
 	check(@"a metallib read from a file and from data", ^{
 		NSError *e = nil;
 		NSData *d = whole();

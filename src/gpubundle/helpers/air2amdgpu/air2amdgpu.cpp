@@ -5085,7 +5085,7 @@ struct LlvmErrors : DiagnosticHandler {
 	std::string first;
 	bool handleDiagnostics(const DiagnosticInfo &info) override {
 		if (info.getSeverity() != DS_Error)
-			return false;
+			return true;   // (a warning, "loop not unrolled", is no part of the answer)
 		if (first.empty()) {
 			raw_string_ostream out(first);
 			DiagnosticPrinterRawOStream printer(out);
@@ -5125,6 +5125,20 @@ static void encodeSrgbWrites(Function &f) {
 	}
 }
 
+// Metal Performance Shaders' convolutions for AMD cards (ndArrayWinogradAMD_NCHW and three more) step back from a buffer with a 32-bit index
+// below zero and forward again in the next step: Apple's driver for those cards had 32-bit offsets, where that wraps. In 64 bits the index
+// lost its sign, 8 GB past the buffer (Vision's barcode network hung the gfx ring, 2026-12-31): it keeps it here.
+static void signedOffsets(Module &m) {
+	for (Function &f : m)
+		for (Instruction &i : make_early_inc_range(instructions(f)))
+			if (auto *g = dyn_cast<GetElementPtrInst>(&i); g && g->getPointerAddressSpace() == 1)
+				for (Use &index : g->indices())
+					if (auto *z = dyn_cast<ZExtInst>(index); z && z->getSrcTy()->isIntegerTy(32)) {
+						index.set(IRBuilder<>(g).CreateSExt(z->getOperand(0), z->getType()));
+						g->setNoWrapFlags(GEPNoWrapFlags::none());
+					}
+}
+
 static std::string compile(Module &m, Function *entry, Function *air, bool pal, SmallVectorImpl<char> &object, bool *localArrays = nullptr,
                            unsigned guardTable = ~0u, unsigned guardMaxInstrs = ~0u, bool *guarded = nullptr, bool allowWave64 = false) {
 	auto *errors = new LlvmErrors;   // (the context's; a copy of the module compiled later brings its own)
@@ -5136,6 +5150,8 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 				k->replaceAllUsesWith(PoisonValue::get(k->getType()));
 				k->eraseFromParent();
 			}
+	if (air->getName().contains("AMD"))
+		signedOffsets(m);
 	if (std::string why = joinCycles(air); !why.empty())
 		return why;
 	if (std::string why = endSelfCalls(air, pal ? 1920 : 7680); !why.empty())   // (two of them fit what a lane gets: draws RDNA4_MTLC_DRAW_SCRATCH)

@@ -11,6 +11,19 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Pipelines with linked functions are kept in the shader cache too, so an app's next start does not translate them again.
   `test/binary-archive-probe.m`: 0 of 45 cases wrong on the RX 9070 XT, macOS Tahoe 26.6.2. Still refused: functions that import from
   dynamic libraries.
+- **Vision and Core ML networks run on the card.** Apple's Espresso, which runs the networks of Vision and of some Core ML models, asks for its
+  shader library by a URL without `file:`; the driver refused that, so every network fell back to the CPU, or failed where an app asked for
+  the GPU (Core Image's person segmentation gave black). The path alone counts now, as on an M5, and a library that is not there gives
+  Metal's own error code. Person segmentation, saliency, classification, feature prints, poses, faces, barcodes, documents and instance masks
+  all ran on the RX 9070 XT. `test/capabilities-libraries-probe.m` checks the URLs.
+- **Metal Performance Shaders' convolutions on AMD cards.** 3,000 random MPSGraph convolutions (plain, transposed, gradients to data and
+  weights; NCHW and NHWC; float and half) compared with the CPU found three faults, all fixed, and none is wrong now
+  (`test/mps-conv-random-probe.m`):
+  - Apple's Winograd kernel for AMD cards steps back from its buffer with a 32-bit index below zero. It was read as unsigned, 8 GB past the
+    buffer, which could stop the graphics ring until a restart (Vision's barcode detection did).
+  - Gradients of depthwise convolutions came out as zeros. LLVM warns as it compiles that kernel, and the driver took the warning for the
+    translator's answer and ran the kernel without its buffers. Any shader with such a warning was affected.
+  - 3x3 depthwise convolutions of pictures 33 to 64 wide had two wrong columns: Apple's framework counts on SIMD groups of 64 there.
 - **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,
