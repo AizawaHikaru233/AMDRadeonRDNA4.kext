@@ -15,6 +15,15 @@ otherwise). The newest version is on top. How versions and branches work is in `
   pipeline's maximum, which is even; it went up to the maximum, which gave extra vertices. And the factor scale is taken as a half: 0.1 or
   1.37 moved the points a little. 2400 random tessellated draws: no vertex and no pixel differs from the M5's (155 of 800 had other
   vertices before, none another pixel). Two such cases are in `test/tessellation-probe.mm`.
+- **SIMD-group sums and products where some threads do not run.** `simd_prefix_inclusive_sum`, `simd_prefix_exclusive_sum`, their products,
+  `simd_product` and the quad group's prefix products were wrong inside an `if` that leaves threads out: the lanes were added up at fixed
+  distances, and one that does not run adds nothing of those before it. They go from each running lane to the next one below now. 1600
+  random programs with 877,000 results: more than half of the programs had wrong ones, none now. `test/simd-ops-probe.m` checks it.
+- **Precise maths.** Without fast maths (MLX is built so) and in `metal::precise`, some functions were further off than Metal allows: `pow` and
+  `powr` up to 171 units in the last place, `exp10` 74, `acosh` 245 near 1, `sinpi` and `cospi` without a right digit near their zeros, `sin`,
+  `cos` and `tan` of more than a million (an infinity at 1e30), `fmod` with a large quotient; `sinh` and `cosh` were infinite just below the
+  largest float. All are within Metal's limits now, `rsqrt` correctly rounded as asked, and a `half`'s of `pow`, `sin`, `cos`, `tan`, `asin`,
+  `acos`, `atan` and `atan2` right to the last bit. `test/precise-math-probe.mm` checks 28 functions against the CPU.
 - **Values read from the wrong place beside bytes.** A shader that reads bytes at `p + 3 * i` (a `packed_uchar3`, say) and a 32-bit value
   at `p + 4 * i` with the same `i` got another value for most `i`, and 16-bit reads could go wrong the same way. LLVM loads it from
   `(p + 3 * i) + i`, a base and an offset that are not aligned while their sum is, and the card drops the low bits of each part:

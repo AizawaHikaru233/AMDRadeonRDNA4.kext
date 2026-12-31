@@ -252,10 +252,50 @@ static Value *asType(IRBuilder<> &b, Type *t, Value *const xyz[3]) {
 	return r;
 }
 
+// sin or cos of q quarter turns and r, |r| up to pi/4 (within 2 ulp)
+static Value *quarterWave(IRBuilder<> &b, bool sine, Value *q, Value *r) {
+	Type *ft = r->getType(), *it = q->getType();
+	auto k = [&](double v) { return ConstantFP::get(ft, v); };
+	auto fma = [&](Value *x, Value *y, Value *z) -> Value * { return b.CreateIntrinsic(Intrinsic::fma, {ft}, {x, y, z}); };
+	Value *z = b.CreateFMul(r, r);
+	Value *s = fma(b.CreateFMul(r, z), fma(z, fma(z, k(-1.9515295891e-4), k(8.3321608736e-3)), k(-1.6666654611e-1)), r);
+	Value *c = fma(b.CreateFMul(z, z), fma(z, fma(z, k(2.443315711809948e-5), k(-1.388731625493765e-3)), k(4.166664568298827e-2)), fma(z, k(-0.5), k(1)));
+	if (!sine)
+		q = b.CreateAdd(q, ConstantInt::get(it, 1));
+	auto bit = [&](unsigned v) { return b.CreateICmpNE(b.CreateAnd(q, ConstantInt::get(it, v)), Constant::getNullValue(it)); };
+	Value *v = b.CreateSelect(bit(1), c, s);
+	return b.CreateSelect(bit(2), b.CreateFNeg(v), v);
+}
+
+// The quarter turns in a large x (from 1e5) and what is left of it, by as many digits of 2/pi as that takes: x is m 2^s with m of 24 bits;
+// the digits of 2/pi that make multiples of four quarters are left out, and of the next 96 the product with m gives the turns' fraction.
+static std::pair<Value *, Value *> quartersOf(IRBuilder<> &b, Value *x) {
+	Type *ft = x->getType(), *it = ft->getWithNewType(b.getInt32Ty()), *lt = ft->getWithNewType(b.getInt64Ty());
+	auto n = [&](uint32_t v) { return ConstantInt::get(it, v); };
+	auto wide = [&](Value *v) { return b.CreateZExt(v, lt); };
+	static const uint32_t digits[] = {0, 0xa2f9836e, 0x4e441529, 0xfc2757d1, 0xf534ddc0, 0xdb629599, 0x3c439041, 0xfe5163ab};
+	Value *bits = b.CreateBitCast(x, it), *m = b.CreateOr(b.CreateAnd(bits, n(0x7fffff)), n(0x800000));
+	Value *from = b.CreateSub(b.CreateAnd(b.CreateLShr(bits, n(23)), n(255)), n(120)), *word = b.CreateLShr(from, n(5)), *shift = b.CreateAnd(from, n(31));
+	Value *w[4], *a[3];
+	for (unsigned k = 0; k < 4; k++) {
+		w[k] = n(digits[k]);
+		for (unsigned i = 1; i < 5; i++)
+			w[k] = b.CreateSelect(b.CreateICmpEQ(word, n(i)), n(digits[k + i]), w[k]);
+	}
+	for (unsigned k = 0; k < 3; k++)
+		a[k] = b.CreateIntrinsic(Intrinsic::fshl, {it}, {w[k], w[k + 1], shift});
+	Value *turn = b.CreateAdd(b.CreateAdd(b.CreateShl(wide(b.CreateMul(m, a[0])), ConstantInt::get(lt, 32)), b.CreateMul(wide(m), wide(a[1]))),
+	                          b.CreateLShr(b.CreateMul(wide(m), wide(a[2])), ConstantInt::get(lt, 32)));   // x / 2 pi, its fraction in 64 bits
+	Value *q = b.CreateTrunc(b.CreateLShr(b.CreateAdd(turn, ConstantInt::get(lt, 1ull << 61)), ConstantInt::get(lt, 62)), it);
+	Value *r = b.CreateFMul(b.CreateSIToFP(b.CreateShl(turn, ConstantInt::get(lt, 2)), ft), ConstantFP::get(ft, 0x1.921fb54442d18p-64));
+	Value *negative = b.CreateICmpSLT(bits, n(0));
+	r = b.CreateSelect(b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), ConstantFP::getInfinity(ft)), ConstantFP::getNaN(ft), r);
+	return {b.CreateSelect(negative, b.CreateNeg(q), q), b.CreateSelect(negative, b.CreateFNeg(r), r)};
+}
+
 // sin(x) or cos(x). Fast math's of a float is the hardware's own, which works in turns: exact enough up to pi (Metal asks no more), less so
 // the larger x is. A half's is that of x brought within pi first, as a float: the 16-bit instruction knows 256 turns, coarsely. The precise
-// one: x less the nearest multiple of pi/2, taken in three parts, then a polynomial for that quarter (within 2 ulp).
-// ponytail: exact up to some 1e6; past that a precise one drifts, as it would take pi's further digits
+// one: x less the nearest multiple of pi/2, taken in three parts (past 1e5: quartersOf), then a polynomial for that quarter.
 static Value *trig(IRBuilder<> &b, bool sine, Value *x, bool precise) {
 	Type *t = x->getType(), *ft = t->getWithNewType(b.getFloatTy()), *it = t->getWithNewType(b.getInt32Ty());
 	const Intrinsic::ID id = sine ? Intrinsic::sin : Intrinsic::cos;
@@ -270,15 +310,54 @@ static Value *trig(IRBuilder<> &b, bool sine, Value *x, bool precise) {
 		return b.CreateFPTrunc(b.CreateIntrinsic(id, {ft}, {fma(turns, k(-0x1.777a5cp-23), fma(turns, k(0x1.921fb6p+2), wide))}), t);
 	}
 	Value *quarters = nearest(b.CreateFMul(x, k(0.6366197723675814))), *n = b.CreateFNeg(quarters);
-	Value *r = fma(n, k(-0x1.ee59dap-50), fma(n, k(-0x1.777a5cp-25), fma(n, k(0x1.921fb6p+0), x))), *z = b.CreateFMul(r, r);
-	Value *s = fma(b.CreateFMul(r, z), fma(z, fma(z, k(-1.9515295891e-4), k(8.3321608736e-3)), k(-1.6666654611e-1)), r);
-	Value *c = fma(b.CreateFMul(z, z), fma(z, fma(z, k(2.443315711809948e-5), k(-1.388731625493765e-3)), k(4.166664568298827e-2)), fma(z, k(-0.5), k(1)));
+	Value *r = fma(n, k(-0x1.ee59dap-50), fma(n, k(-0x1.777a5cp-25), fma(n, k(0x1.921fb6p+0), x)));
 	Value *q = b.CreateIntrinsic(Intrinsic::fptosi_sat, {it, ft}, {quarters});
-	if (!sine)
-		q = b.CreateAdd(q, ConstantInt::get(it, 1));
-	auto bit = [&](unsigned v) { return b.CreateICmpNE(b.CreateAnd(q, ConstantInt::get(it, v)), Constant::getNullValue(it)); };
-	Value *v = b.CreateSelect(bit(1), c, s);
-	return b.CreateSelect(bit(2), b.CreateFNeg(v), v);
+	Value *large = b.CreateFCmpOGE(b.CreateUnaryIntrinsic(Intrinsic::fabs, x), k(1e5));
+	Instruction *at = &*b.GetInsertPoint(), *then = SplitBlockAndInsertIfThen(t->isVectorTy() ? b.CreateOrReduce(large) : large, at, false);
+	BasicBlock *before = then->getParent()->getSinglePredecessor();
+	IRBuilder<> l(then);
+	auto [lq, lr] = quartersOf(l, x);
+	lq = l.CreateSelect(large, lq, q), lr = l.CreateSelect(large, lr, r);
+	b.SetInsertPoint(at->getParent(), at->getParent()->begin());
+	auto either = [&](Value *v, Value *w) {
+		PHINode *phi = b.CreatePHI(v->getType(), 2);
+		phi->addIncoming(v, before), phi->addIncoming(w, then->getParent());
+		return phi;
+	};
+	q = either(q, lq), r = either(r, lr);
+	b.SetInsertPoint(at);
+	return quarterWave(b, sine, q, r);
+}
+
+// 2^(whole + rest), the rest up to about 1/2: no digit of it lost to the whole number before it
+static Value *exp2Of(IRBuilder<> &b, Value *whole, Value *rest) {
+	Type *ft = whole->getType(), *it = ft->getWithNewType(b.getInt32Ty());
+	return b.CreateIntrinsic(Intrinsic::ldexp, {ft, it}, {b.CreateUnaryIntrinsic(Intrinsic::exp2, rest), b.CreateIntrinsic(Intrinsic::fptosi_sat, {it, ft}, {whole})});
+}
+
+// ax^y, ax not negative, within 3 ulp: y times a logarithm of twice a float's digits (2^128 has 7 bits of its exponent before the point).
+// log2(m 2^e) = e + 2/ln 2 (s + s^3/3 + s^5/5 ...), s = (m - 1)/(m + 1), m from sqrt(1/2) to sqrt(2).
+static Value *precisePower(IRBuilder<> &b, Value *ax, Value *y) {
+	Type *ft = ax->getType(), *it = ft->getWithNewType(b.getInt32Ty());
+	auto k = [&](double v) -> Value * { return ConstantFP::get(ft, v); };
+	auto fma = [&](Value *x, Value *y, Value *z) -> Value * { return b.CreateIntrinsic(Intrinsic::fma, {ft}, {x, y, z}); };
+	auto less = [&](Value *v) { return b.CreateFNeg(v); };
+	Value *both = b.CreateIntrinsic(Intrinsic::frexp, {ft, it}, {ax}), *m = b.CreateExtractValue(both, 0), *e = b.CreateSIToFP(b.CreateExtractValue(both, 1), ft);
+	Value *low = b.CreateFCmpOLT(m, k(M_SQRT1_2));
+	m = b.CreateSelect(low, b.CreateFMul(m, k(2)), m), e = b.CreateSelect(low, b.CreateFSub(e, k(1)), e);
+	Value *n = b.CreateFSub(m, k(1)), *d = b.CreateFAdd(m, k(1)), *dl = b.CreateFSub(m, b.CreateFSub(d, k(1)));
+	Value *over = b.CreateFDiv(k(1), d), *s = b.CreateFMul(n, over), *sl = b.CreateFMul(fma(less(s), dl, fma(less(s), d, n)), over);
+	Value *z = b.CreateFMul(s, s), *p = k(1.0 / 11);
+	for (double a : {1.0 / 9, 1.0 / 7, 1.0 / 5, 1.0 / 3})
+		p = fma(p, z, k(a));
+	Value *ch = k(0x1.715476p+1), *t = b.CreateFMul(ch, s);   // 2/ln 2 and the rest of it
+	Value *tl = b.CreateFAdd(fma(ch, s, less(t)), fma(ch, fma(s, b.CreateFMul(z, p), sl), b.CreateFMul(s, k(0x1.4ae0cp-25))));
+	Value *lh = b.CreateFAdd(e, t), *ll = b.CreateFAdd(b.CreateFSub(t, b.CreateFSub(lh, e)), tl);
+	Value *v = b.CreateFMul(y, lh), *whole = b.CreateUnaryIntrinsic(Intrinsic::rint, v);
+	Value *rest = b.CreateFAdd(b.CreateFSub(v, whole), fma(y, ll, fma(y, lh, less(v))));
+	Value *fine = b.CreateAnd(b.CreateFCmpOLT(b.CreateUnaryIntrinsic(Intrinsic::fabs, v), k(300)),
+	                          b.CreateAnd(b.CreateFCmpOGT(ax, k(0)), b.CreateFCmpOLT(ax, ConstantFP::getInfinity(ft))));
+	return b.CreateSelect(fine, exp2Of(b, whole, rest), b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(y, b.CreateUnaryIntrinsic(Intrinsic::log2, ax))));
 }
 
 // asin(x), or acos(x): up to 1/2 a polynomial, above it by asin(x) = pi/2 - 2 asin(sqrt((1 - x) / 2)) (within 3 ulp). Outside [-1, 1] a NaN,
@@ -328,7 +407,35 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c, bool precis
 		return b.CreateSelect(b.CreateFCmpOGT(v, k(1e18)), b.CreateFAdd(of(Intrinsic::log, v), k(0.69314718055994531)),
 		                      of(Intrinsic::log, b.CreateFAdd(v, of(Intrinsic::sqrt, w))));
 	};
-	if (op == "exp10") {
+	auto log1p = [&](Value *v) {   // log(1 + v): what 1 + v lost of v made up for
+		Value *w = b.CreateFAdd(v, k(1.0));
+		return b.CreateSelect(b.CreateFCmpOEQ(w, k(1.0)), v, b.CreateFMul(of(Intrinsic::log, w), b.CreateFDiv(v, b.CreateFSub(w, k(1.0)))));
+	};
+	auto halfExp = [&] {   // e^|x| / 2, for an |x| whose e^|x| is too large as well
+		Value *e = of(Intrinsic::exp, b.CreateFMul(ax, k(0.5)));
+		return b.CreateFMul(b.CreateFMul(e, k(0.5)), e);
+	};
+	Value *huge = b.CreateFCmpOGT(ax, k(1e18));
+	if (precise && op == "exp10") {   // 2^(x log2 10), log2 10 in two parts
+		Value *v = b.CreateSelect(b.CreateFCmpOGT(x, k(60)), k(60), b.CreateSelect(b.CreateFCmpOLT(x, k(-60)), k(-60), x));
+		Value *whole = of(Intrinsic::rint, b.CreateFMul(v, k(0x1.a934fp+1)));
+		auto fma = [&](Value *x, Value *y, Value *z) { return b.CreateIntrinsic(Intrinsic::fma, {ft}, {x, y, z}); };
+		r = exp2Of(b, whole, fma(v, k(3.3219280948873622 - 0x1.a934fp+1), fma(v, k(0x1.a934fp+1), b.CreateFNeg(whole))));
+		r = b.CreateSelect(b.CreateFCmpUNO(x, x), x, r);
+	} else if (precise && (op == "sinpi" || op == "cospi")) {   // of x less the even number nearest it, then less the nearest half: both exact
+		Value *near = b.CreateFMul(of(Intrinsic::rint, b.CreateFMul(x, k(0.5))), k(2.0)), *rest = b.CreateFSub(x, near);
+		Value *quarters = of(Intrinsic::rint, b.CreateFMul(rest, k(2.0))), *part = b.CreateFSub(rest, b.CreateFMul(quarters, k(0.5)));
+		Type *it = ft->getWithNewType(b.getInt32Ty());
+		r = quarterWave(b, op == "sinpi", b.CreateIntrinsic(Intrinsic::fptosi_sat, {it, ft}, {quarters}),
+		                b.CreateIntrinsic(Intrinsic::fma, {ft}, {part, k(0x1.921fb6p+1), b.CreateFMul(part, k(-0x1.777a5cp-24))}));
+	} else if (precise && op == "asinh") {
+		Value *v = b.CreateFAdd(ax, b.CreateFDiv(xx, b.CreateFAdd(of(Intrinsic::sqrt, b.CreateFAdd(xx, k(1.0))), k(1.0))));
+		r = signOfX(b.CreateSelect(huge, b.CreateFAdd(of(Intrinsic::log, ax), k(0.69314718055994531)), log1p(v)));
+	} else if (precise && op == "acosh") {
+		Value *v = b.CreateFSub(x, k(1.0)), *w = b.CreateFAdd(v, of(Intrinsic::sqrt, b.CreateFMul(v, b.CreateFAdd(v, k(2.0)))));
+		r = b.CreateSelect(huge, b.CreateFAdd(of(Intrinsic::log, x), k(0.69314718055994531)), log1p(w));
+		r = b.CreateSelect(b.CreateFCmpOLT(x, k(1.0)), ConstantFP::getNaN(ft), r);
+	} else if (op == "exp10") {
 		r = of(Intrinsic::exp2, b.CreateFMul(x, k(3.3219280948873622)));
 	} else if (op == "log10") {
 		r = b.CreateFMul(of(Intrinsic::log2, x), k(0.30102999566398120));
@@ -342,10 +449,14 @@ static Value *derivedMath(IRBuilder<> &b, StringRef op, CallInst *c, bool precis
 		r = of(op == "sinpi" ? Intrinsic::sin : Intrinsic::cos, b.CreateFMul(b.CreateFSub(x, near), k(3.141592653589793)));
 	} else if (op == "cosh") {
 		r = b.CreateFMul(b.CreateFAdd(of(Intrinsic::exp, x), of(Intrinsic::exp, b.CreateFNeg(x))), k(0.5));
+		if (precise)
+			r = b.CreateSelect(b.CreateFCmpOGT(ax, k(88.0)), halfExp(), r);
 	} else if (op == "sinh") {
 		Value *series = b.CreateFMul(x, poly(xx, {1.0 / 362880, 1.0 / 5040, 1.0 / 120, 1.0 / 6, 1.0}));
-		Value *large = signOfX(b.CreateFMul(b.CreateFSub(of(Intrinsic::exp, ax), of(Intrinsic::exp, b.CreateFNeg(ax))), k(0.5)));
-		r = b.CreateSelect(b.CreateFCmpOLT(ax, k(1.0)), series, large);
+		Value *large = b.CreateFMul(b.CreateFSub(of(Intrinsic::exp, ax), of(Intrinsic::exp, b.CreateFNeg(ax))), k(0.5));
+		if (precise)
+			large = b.CreateSelect(b.CreateFCmpOGT(ax, k(88.0)), halfExp(), large);
+		r = b.CreateSelect(b.CreateFCmpOLT(ax, k(1.0)), series, signOfX(large));
 	} else if (op == "tanh") {
 		Value *series = b.CreateFMul(x, poly(xx, {-1382.0 / 155925, 62.0 / 2835, -17.0 / 315, 2.0 / 15, -1.0 / 3, 1.0}));
 		Value *e = of(Intrinsic::exp, b.CreateFMul(ax, k(-2.0)));
@@ -620,12 +731,12 @@ static Value *simdOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 		if (what != "prefix_inclusive_sum" && what != "prefix_exclusive_sum" && what != "prefix_inclusive_product" && what != "prefix_exclusive_product")
 			return nullptr;
 		Constant *none = !mul ? Constant::getNullValue(t) : fp ? ConstantFP::get(t, 1.0) : ConstantInt::get(t, 1);
-		Value *scan = what.starts_with("prefix_inclusive_") ? x : none;   // and the lanes of the quad below this one
+		Value *scan = what.starts_with("prefix_inclusive_") ? x : none, *active = votes(b.getTrue());   // and the active lanes of the quad below this one
 		for (unsigned k = 0; k < 3; k++) {
 			Value *v = shuffle(x, b.CreateOr(base, k));
 			if (!v)
 				return nullptr;
-			v = b.CreateSelect(b.CreateICmpULT(b.getInt32(k), q), v, none);
+			v = b.CreateSelect(b.CreateAnd(b.CreateICmpULT(b.getInt32(k), q), b.CreateTrunc(b.CreateLShr(active, k), b.getInt1Ty())), v, none);
 			scan = mul ? (fp ? b.CreateFMul(scan, v) : b.CreateMul(scan, v)) : fp ? b.CreateFAdd(scan, v) : b.CreateAdd(scan, v);
 		}
 		return scan;
@@ -672,21 +783,26 @@ static Value *simdOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 	const bool product = what == "product";
 	if (product || what == "prefix_inclusive_sum" || what == "prefix_exclusive_sum" || what == "prefix_inclusive_product" || what == "prefix_exclusive_product") {
 		const bool mul = what.ends_with("product");
-		Value *sum = x;
-		for (unsigned k = 1; k < 32; k <<= 1) {
-			Value *below = shuffle(sum, b.CreateAnd(b.CreateSub(lane, b.getInt32(k)), 31));
+		// Of the active lanes alone: each adds the sum of the next active one below, then of that one's next, and so on, twice as far every time
+		Value *sum = x, *active = ballot(b.getTrue()), *none = b.getInt32(-1);
+		auto highest = [&](Value *lanes) { return b.CreateSub(b.getInt32(31), b.CreateBinaryIntrinsic(Intrinsic::ctlz, lanes, b.getFalse())); };   // -1 of 0
+		auto at = [&](Value *v, Value *from) { return shuffle(v, b.CreateAnd(from, 31)); };
+		Value *next = highest(b.CreateAnd(active, b.CreateNot(b.CreateShl(none, lane)))), *from = next;
+		for (unsigned k = 0; k < 5; k++) {
+			Value *below = at(sum, from), *any = b.CreateICmpNE(from, none);
 			if (!below)
 				return nullptr;
 			Value *added = mul ? (fp ? b.CreateFMul(sum, below) : b.CreateMul(sum, below)) : fp ? b.CreateFAdd(sum, below) : b.CreateAdd(sum, below);
-			sum = b.CreateSelect(b.CreateICmpUGE(lane, b.getInt32(k)), added, sum);
+			sum = b.CreateSelect(any, added, sum);
+			if (k < 4)
+				from = b.CreateSelect(any, at(from, from), none);
 		}
 		if (product)
-			return shuffle(sum, b.CreateSub(b.getInt32(31), b.CreateBinaryIntrinsic(Intrinsic::ctlz, ballot(b.getTrue()), b.getTrue())));
+			return shuffle(sum, highest(active));
 		if (what.starts_with("prefix_inclusive_"))
 			return sum;
 		Constant *first = !mul ? Constant::getNullValue(t) : fp ? ConstantFP::get(t, 1.0) : ConstantInt::get(t, 1);
-		Value *before = shuffle(sum, b.CreateAnd(b.CreateSub(lane, b.getInt32(1)), 31));
-		return b.CreateSelect(b.CreateICmpEQ(lane, b.getInt32(0)), first, before);
+		return b.CreateSelect(b.CreateICmpEQ(next, none), first, at(sum, next));
 	}
 	static const std::map<std::string, std::array<Intrinsic::ID, 3>> reduce = {   // float, signed, unsigned
 		{"sum", {Intrinsic::amdgcn_wave_reduce_fadd, Intrinsic::amdgcn_wave_reduce_add, Intrinsic::amdgcn_wave_reduce_add}},
@@ -2503,6 +2619,25 @@ static std::string legalize(Function &k) {
 			c->replaceAllUsesWith(r);
 			gone.push_back(c);
 		}
+	// A half's of these as a float's: 16 bits are too few for the steps in between. (Its sine by fast math: trig)
+	for (CallInst *&c : airCalls) {
+		static const StringRef wider[] = {"acos", "asin", "atan", "atan2", "pow", "powr", "sin", "cos", "tan"};
+		const auto [op, type] = c->getCalledFunction()->getName().drop_front(4).rsplit('.');
+		const bool fast = c->getFastMathFlags().noNaNs() && op != "atan2";   // (whose zeros' signs Apple's keeps)
+		if (!type.ends_with("f16") || type.contains("bf16") || !is_contained(wider, op) || (fast && (op == "sin" || op == "cos" || op == "tan")))
+			continue;
+		IRBuilder<> b(c);
+		Type *ft = c->getType()->getWithNewType(b.getFloatTy());
+		SmallVector<Value *, 2> args;
+		for (Value *v : c->args())
+			args.push_back(b.CreateFPExt(v, ft));
+		const std::string name = (Twine(fast ? "air.fast_" : "air.") + op + "." + type.drop_back(2) + "32").str();
+		CallInst *wide = b.CreateCall(k.getParent()->getOrInsertFunction(name, FunctionType::get(ft, SmallVector<Type *, 2>(args.size(), ft), false)), args);
+		wide->copyFastMathFlags(c);
+		c->replaceAllUsesWith(b.CreateFPTrunc(wide, c->getType()));
+		gone.push_back(c);
+		c = wide;
+	}
 	for (CallInst *c : airCalls) {
 		Function *f = c->getCalledFunction();
 		StringRef name = f->getName().drop_front(4);
@@ -2514,10 +2649,10 @@ static std::string legalize(Function &k) {
 		b.setFastMathFlags(fmf);
 		Value *r = nullptr;
 		const auto [op, type] = name.rsplit('.');   // e.g. "min.s" and "i32", "sqrt" and "f32", "wg" and "barrier"
-		if (static const StringRef exact[] = {"acos", "asin", "atan", "atan2", "pow", "powr", "fmod", "fract"}; !fast && type.ends_with("f32") && is_contained(exact, op)) {
-			fmf.setNoNaNs(false), fmf.setNoInfs(false);   // (their precise forms, NaN and infinity among what they take)
-			b.setFastMathFlags(fmf);
-		}
+		if (static const StringRef exact[] = {"acos", "asin", "atan", "atan2", "pow", "powr", "fmod", "fract", "rsqrt", "sin", "cos", "sincos", "tan", "sinpi", "cospi", "exp10",
+		                                      "sinh", "cosh", "asinh", "acosh"};
+		    !fast && type.ends_with("f32") && is_contained(exact, op))
+			b.clearFastMathFlags();   // (their precise forms: NaN and infinity are among what they take, and their steps are to stay as they are)
 		// no intersection functions: rtlib.c's traversal takes none. A null texture: what MPS's depthwise convolution fills the slots of
 		// a texture array it does not use with.
 		// A null event: every event is one, as what makes others (simdgroup_async_copy) is refused, and waiting for them is nothing.
@@ -3645,20 +3780,7 @@ static std::string legalize(Function &k) {
 				r = b.CreateFAdd(r, b.CreateExtractElement(p, k));
 		} else if (op == "fmod") {   // C's fmod, as Metal's: x - y * trunc(x / y) (16-bit ones: remaindersOf16)
 			Value *x = c->getArgOperand(0), *y = c->getArgOperand(1);
-			if (fast || !c->getType()->getScalarType()->isFloatTy())
-				r = b.CreateFRem(x, y);
-			else {
-				// the precise one: x less that multiple, by a fused operation exact, and one y more or less where the quotient was rounded to
-				// the next whole number; x itself for an infinite y. ponytail: for quotients up to 2^24, past that a loop as C's fmod
-				Type *t = c->getType();
-				Value *ay = b.CreateUnaryIntrinsic(Intrinsic::fabs, y), *ax = b.CreateUnaryIntrinsic(Intrinsic::fabs, x);
-				Value *n = b.CreateFNeg(b.CreateUnaryIntrinsic(Intrinsic::trunc, b.CreateFDiv(ax, ay)));
-				r = b.CreateIntrinsic(Intrinsic::fma, {t}, {n, ay, ax});
-				r = b.CreateSelect(b.CreateFCmpOLT(r, Constant::getNullValue(t)), b.CreateFAdd(r, ay), r);
-				r = b.CreateSelect(b.CreateFCmpOGE(r, ay), b.CreateFSub(r, ay), r);
-				r = b.CreateSelect(b.CreateFCmpOLT(ax, ay), ax, r);
-				r = b.CreateBinaryIntrinsic(Intrinsic::copysign, r, x);
-			}
+			r = b.CreateFRem(x, y);   // (the precise one: LLVM's own expansion, exact)
 		} else if (op == "rsqrt") {
 			Type *t = c->getType(), *st = t->getScalarType();
 			if (st->isFloatTy() || st->isHalfTy()) {
@@ -3673,6 +3795,12 @@ static std::string legalize(Function &k) {
 				}
 			} else {
 				r = b.CreateFDiv(ConstantFP::get(t, 1.0), b.CreateIntrinsic(Intrinsic::sqrt, {t}, {c->getArgOperand(0)}));
+			}
+			if (!fast && st->isFloatTy()) {   // correctly rounded: plus r (1 - x r^2) / 2, that by fused operations (of 0 and infinity: as it was)
+				auto fma = [&](Value *x, Value *y, Value *z) { return b.CreateIntrinsic(Intrinsic::fma, {t}, {x, y, z}); };
+				Value *x = c->getArgOperand(0), *h = b.CreateFMul(x, r), *hl = fma(x, r, b.CreateFNeg(h));
+				Value *off = b.CreateFSub(fma(b.CreateFNeg(h), r, ConstantFP::get(t, 1.0)), b.CreateFMul(hl, r));
+				r = b.CreateSelect(b.CreateFCmpORD(off, off), fma(b.CreateFMul(r, ConstantFP::get(t, 0.5)), off, r), r);
 			}
 		} else if (op == "sincos") {   // (x, ptr cos): the sine returned, the cosine stored (the Sequoia wallpaper's drawVertex)
 			b.CreateStore(trig(b, false, c->getArgOperand(0), !fast), c->getArgOperand(1));
@@ -3704,21 +3832,23 @@ static std::string legalize(Function &k) {
 				r = acc;
 			} else {
 				// |x|^y, for a pow of a negative x the sign of an odd y; for another y (and any powr of a negative x) Metal's precise ones
-				// return a NaN, fast math's and a half's here 0
-				const bool powr = op == "powr", strict = !fast && !t->getScalarType()->isHalfTy();
+				// return a NaN, fast math's here 0
+				const bool powr = op == "powr", strict = !fast;
 				const double e = cfp ? [&] { bool lost; APFloat v = cfp->getValueAPF(); v.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &lost); return v.convertToDouble(); }() : 0;
 				const bool never = powr || (cfp && e != std::trunc(e));   // no y a negative x has a power for
 				Value *zero = Constant::getNullValue(t), *other = !strict ? zero : ConstantFP::getNaN(t);
 				Value *ax = never && !strict ? b.CreateBinaryIntrinsic(Intrinsic::maxnum, base, zero) : b.CreateUnaryIntrinsic(Intrinsic::fabs, base);
-				r = b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(exp, b.CreateUnaryIntrinsic(Intrinsic::log2, ax)));
-				if (!never)
+				r = strict ? precisePower(b, ax, exp) : b.CreateUnaryIntrinsic(Intrinsic::exp2, b.CreateFMul(exp, b.CreateUnaryIntrinsic(Intrinsic::log2, ax)));
+				auto whole = [&](Value *v) { return b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::trunc, v), v); };
+				if (!never) {
 					r = b.CreateSelect(b.CreateFCmpOEQ(exp, zero), ConstantFP::get(t, 1.0), r);   // (0 to the 0th)
-				if (!never || strict) {
-					Value *half = b.CreateFMul(exp, ConstantFP::get(t, 0.5));
-					auto whole = [&](Value *v) { return b.CreateFCmpOEQ(b.CreateUnaryIntrinsic(Intrinsic::trunc, v), v); };
-					Value *negative = never ? other : b.CreateSelect(whole(exp), b.CreateSelect(whole(half), r, b.CreateFNeg(r)), other);
-					r = b.CreateSelect(b.CreateFCmpOLT(base, zero), negative, r);
+					if (strict)
+						r = b.CreateSelect(b.CreateFCmpOEQ(ax, ConstantFP::get(t, 1.0)), ax, r);   // (1 to an infinity)
+					Value *odd = b.CreateAnd(whole(exp), b.CreateNot(whole(b.CreateFMul(exp, ConstantFP::get(t, 0.5)))));
+					r = b.CreateSelect(odd, b.CreateBinaryIntrinsic(Intrinsic::copysign, r, base), r);
 				}
+				if (!never || strict)
+					r = b.CreateSelect(b.CreateFCmpOLT(base, zero), never ? other : b.CreateSelect(strict ? b.CreateOr(whole(exp), b.CreateFCmpOEQ(ax, ConstantFP::getInfinity(t))) : whole(exp), r, other), r);
 			}
 		} else if (op == "fmax3" || op == "fmin3") {   // (a, b, c): the largest or smallest of the three
 			const Intrinsic::ID id = op == "fmax3" ? Intrinsic::maxnum : Intrinsic::minnum;

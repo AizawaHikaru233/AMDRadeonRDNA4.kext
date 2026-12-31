@@ -1,5 +1,5 @@
 // SIMD- and quad-group functions of kernels (src/gpubundle/helpers/air2amdgpu/air2amdgpu.cpp simdOp, matrixMemory), each against what Metal's specification says,
-// computed here; full groups of 32. clang -fobjc-arc test/simd-ops-probe.m -framework Metal -framework Foundation -framework CoreGraphics
+// computed here; full groups of 32, and for the sums and products of some lanes every third. clang -fobjc-arc test/simd-ops-probe.m -framework Metal -framework Foundation -framework CoreGraphics
 #import <Metal/Metal.h>
 #include <math.h>
 
@@ -96,6 +96,9 @@ int main(void)
 		                      " while (!atomic_compare_exchange_weak_explicit(f, &was, was + 1.5f, memory_order_relaxed, memory_order_relaxed)) {}"
 		                      " atomic_fetch_add_explicit(f + 1, 0.5f, memory_order_relaxed);"
 		                      " x.atomic_fetch_add(uint2(i % 4, 1), uint4(i)); x.atomic_fetch_max(uint2(0, 2), uint4(i)); }\n"];
+		[source appendString:@"kernel void some(device int4 *o [[buffer(0)]], uint i [[thread_position_in_grid]], uint l [[thread_index_in_simdgroup]]) { if (l % 3 == 1) {"
+		                      " int x = i % 5 + 2; o[i * 2] = int4(simd_prefix_inclusive_sum(x), simd_prefix_exclusive_sum(x), simd_prefix_inclusive_product(x), simd_prefix_exclusive_product(x));"
+		                      " o[i * 2 + 1] = int4(simd_product(x), quad_prefix_inclusive_product(x), quad_prefix_exclusive_sum(x), quad_product(x)); } }\n"];
 		NSError *why = nil;
 		lib = [dev newLibraryWithSource:source options:nil error:&why];
 		if (!lib)
@@ -162,6 +165,32 @@ int main(void)
 				if (r[i] != want[i]) { wrong++, printf("matrices at %d, %d: %g, not %g\n", i / 32, i % 32, r[i], want[i]); break; }
 		} else {
 			wrong++, printf("matrices: %s\n", why.localizedDescription.UTF8String);
+		}
+		// Sums and products where only every third lane runs
+		id<MTLComputePipelineState> some = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"some"] error:&why];
+		if (some) {
+			id<MTLBuffer> o = [dev newBufferWithLength:kLanes * 32 options:0];
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+			[e setComputePipelineState:some], [e setBuffer:o offset:0 atIndex:0];
+			[e dispatchThreads:MTLSizeMake(kLanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(kLanes, 1, 1)];
+			[e endEncoding], [cb commit], [cb waitUntilCompleted], ran++;
+			const int *got = o.contents;
+			for (int g = 0; g < kLanes; g += 32) {
+				uint32_t sum = 0, product = 1, all = 1;
+				for (int l = 1; l < 32; l += 3) all *= (g + l) % 5 + 2;
+				for (int l = 1; l < 32; l += 3) {
+					const uint32_t x = (g + l) % 5 + 2, before = l % 4 == 3 ? (g + l - 3) % 5 + 2 : 0;   // (a quad's lanes 0 and 3 run, or one alone)
+					const uint32_t after = l % 4 == 0 && l + 3 < 32 ? (g + l + 3) % 5 + 2 : 1;
+					const uint32_t want[8] = { sum + x, sum, product * x, product, all, before ? before * x : x, before, x * (before ? before : after) };
+					sum += x, product *= x;
+					for (int k = 0; k < 8; k++)
+						if ((uint32_t)got[(g + l) * 8 + k] != want[k])
+							wrong++, printf("some lanes, function %d, lane %d: %d, not %d\n", k, g + l, got[(g + l) * 8 + k], (int)want[k]);
+				}
+			}
+		} else {
+			wrong++, printf("some: %s\n", why.localizedDescription.UTF8String);
 		}
 		// Compare-exchange loops, atomic<float>, a texture's atomics: 64 threads
 		id<MTLComputePipelineState> at = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"atomics"] error:&why];
