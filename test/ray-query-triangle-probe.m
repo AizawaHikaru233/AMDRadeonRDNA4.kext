@@ -52,7 +52,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\n#include <metal_rayt
 "    if (q.is_candidate_non_opaque_bounding_box()) q.commit_bounding_box_intersection(0);\n"
 "    if (r.mode == 0 || (r.mode == 2 && (h.prim & 1))) q.commit_triangle_intersection(); if (r.mode == 3) q.abort(); }\n"
 "  a.candidates = n; a.committed = committedHit(q);\n"
-"  if (any(q.get_world_space_ray_origin() != float3(r.o)) || any(q.get_world_space_ray_direction() != float3(r.d)) || q.get_ray_min_distance() != r.tmin) a.candidates = 1000; }\n"
+"  if (any(as_type<uint3>(q.get_world_space_ray_origin()) != as_type<uint3>(float3(r.o))) || any(as_type<uint3>(q.get_world_space_ray_direction()) != as_type<uint3>(float3(r.d))) || as_type<uint>(q.get_ray_min_distance()) != as_type<uint>(float(r.tmin))) a.candidates = 1000; }\n"
 "kernel void instances(instance_acceleration_structure s [[buffer(0)]], device const Ray *r [[buffer(1)]], device Answer *a [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
 "  Q q(of(r[i]), s, r[i].mask, asked(r[i])); step(q, r[i], a[i]); }\n"
 "kernel void triangles(primitive_acceleration_structure s [[buffer(0)]], device const Ray *r [[buffer(1)]], device Answer *a [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
