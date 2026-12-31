@@ -3563,9 +3563,11 @@ static std::string legalize(Function &k) {
 				// (half and bfloat, as wide as each other, through float)
 				r = b.CreateFPCast(v->getType()->getScalarSizeInBits() == to->getScalarSizeInBits() && v->getType() != to
 				                       ? b.CreateFPExt(v, to->getWithNewType(b.getFloatTy())) : v, to);
-			else if (k[3] == "f")   // float to integer: saturating
+			else if (k[3] == "f") {   // float to integer: saturating
+				if (v->getType()->getScalarType()->isBFloatTy())   // (LLVM takes 32 bits for enough for any 16-bit float's)
+					v = b.CreateFPExt(v, to->getWithNewType(b.getFloatTy()));
 				r = b.CreateIntrinsic(k[1] == "s" ? Intrinsic::fptosi_sat : Intrinsic::fptoui_sat, {to, v->getType()}, {v});
-			else if (k[1] == "f")
+			} else if (k[1] == "f")
 				r = k[3] == "s" ? b.CreateSIToFP(v, to) : b.CreateUIToFP(v, to);
 			else
 				r = b.CreateIntCast(v, to, k[3] == "s");

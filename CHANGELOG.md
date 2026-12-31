@@ -5,6 +5,8 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **`bfloat` to `long` and `ulong`.** A `bfloat` above 2^31 turned into a 64-bit integer stopped at the 32-bit limit. Every value of
+  `bfloat` through 74 expressions, precise and fast, compared with an M5: this was the one difference that is not an allowed one.
 - **Shader validation.** With `MTL_SHADER_VALIDATION=1` in an app's environment, a shader's read, write or atomic outside its buffer is
   left out (a read gives 0) and reported in the command buffer's `logs`: the kind of access and its offset, the buffer, the encoder, the
   function, and the file, line and column when the library was compiled from source or with `-gline-tables-only`. A buffer that is not bound

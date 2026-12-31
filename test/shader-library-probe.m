@@ -135,6 +135,13 @@ int main(void)
 				wrong += r[4 * i] != m || r[4 * i + 1] != e || r[4 * i + 2] != ilogbf(x[i]);
 			}
 			CHECK(r && !wrong, "frexp and ilogb: %d of %d wrong", wrong, N);
+			for (int i = 0; i < N; i++)
+				x[i] = ldexpf(1 + i % 128 / 128.f, i % 63) * (i & 1 ? -1 : 1);
+			const uint64_t *l = (const uint64_t *)run(@"kernel void k(device ulong2 *o [[buffer(0)]], constant float *a [[buffer(1)]], uint g [[thread_position_in_grid]]) { const bfloat b = bfloat(a[g]); o[g] = ulong2(long(b), ulong(b < 0 ? -b : b)); }", x, NULL, nil, nil);
+			wrong = 0;
+			for (int i = 0; l && i < N; i++)
+				wrong += l[2 * i] != (uint64_t)(int64_t)x[i] || l[2 * i + 1] != (uint64_t)fabsf(x[i]);
+			CHECK(l && !wrong, "bfloat to long and ulong: %d of %d wrong", wrong, N);
 			const uint32_t *v = (const uint32_t *)run(@"kernel void k(device uint4 *o [[buffer(0)]], uint g [[thread_position_in_grid]], uint s [[thread_index_in_simdgroup]], uint n [[threads_per_simdgroup]]) { const uint group = g / n; o[g] = uint4(simd_any(group == 2 && s == 5), simd_all(group != 1 || s != 3), quad_any(g % 16 == 6), quad_all(g % 16 != 9)); }", NULL, NULL, nil, nil);
 			uint32_t kept[N * 4] = {};   // (the next run gives the buffer back)
 			if (v)
