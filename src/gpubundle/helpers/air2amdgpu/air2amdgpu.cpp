@@ -8126,6 +8126,25 @@ class AccessChecks {
 				onlyIf(i, in, site(*i, a.what, under(a.at)->getType()->getPointerAddressSpace()), from, at);
 		}
 	}
+	// A handle from an array of textures (a byval argument): past its end a null one, for guardTexture to report
+	bool guardHandle(LoadInst *l) {
+		auto *a = dyn_cast<Argument>(under(l->getPointerOperand()));
+		if (!a || !a->hasByValAttr() || !l->getType()->isPointerTy())
+			return false;
+		IRBuilder<> b(l);
+		Value *at = b.getInt64(0);
+		for (Value *q = l->getPointerOperand(); q != a; q = cast<Operator>(q)->getOperand(0))
+			if (auto *g = dyn_cast<GEPOperator>(q))
+				at = b.CreateAdd(at, b.CreateSExtOrTrunc(emitGEPOffset(&b, dl, g), b.getInt64Ty()));
+		Value *in = b.CreateICmpULE(at, b.getInt64(dl.getTypeAllocSize(a->getParamByValType()) - dl.getPointerSize()));
+		if (isa<Constant>(in) && cast<Constant>(in)->isOneValue())
+			return true;
+		l->setOperand(0, b.CreateSelect(in, l->getPointerOperand(), a));
+		b.SetInsertPoint(l->getNextNode());
+		auto *s = cast<SelectInst>(b.CreateSelect(in, l, Constant::getNullValue(l->getType())));
+		l->replaceUsesWithIf(s, [&](Use &u) { return u.getUser() != s; });
+		return true;
+	}
 	// Whether a call samples, reads, writes or asks something of the texture that is its first argument
 	static bool ofTexture(const Instruction &i) {
 		auto *c = dyn_cast<CallInst>(&i);
@@ -8187,7 +8206,8 @@ public:
 				auto sized = [&](Type *t) -> Value * { return ConstantInt::get(i64, dl.getTypeStoreSize(t).getFixedValue()); };
 				if (auto *l = dyn_cast<LoadInst>(i)) {
 					l->setMetadata(LLVMContext::MD_nonnull, nullptr), l->setMetadata(LLVMContext::MD_dereferenceable, nullptr);
-					guard(l, {{l->getPointerOperand(), sized(l->getType()), "load"}});
+					if (!guardHandle(l))
+						guard(l, {{l->getPointerOperand(), sized(l->getType()), "load"}});
 				} else if (auto *s = dyn_cast<StoreInst>(i)) {
 					guard(s, {{s->getPointerOperand(), sized(s->getValueOperand()->getType()), "store"}});
 				} else if (auto *c = dyn_cast<MemTransferInst>(i)) {

@@ -53,6 +53,7 @@ kernel void written(texture2d<float, access::write> t [[texture(0)]], OUT) { t.w
 kernel void sized(texture2d<float> t [[texture(0)]], OUT) { o[i] = t.get_width() + 7; }
 kernel void inbuffer(constant Tex &a [[buffer(0)]], OUT) { o[i] = a.t.read(uint2(i)).x + 7; }
 kernel void bound(texture2d<float> t [[texture(1)]], OUT) { o[i] = t.read(uint2(i + 99, 0)).x + t.sample(sampler(), 1).x + is_null_texture(t) + 7; }
+kernel void past(array<texture2d<float>, 4> t [[texture(1)]], OUT) { o[i] = t[i + 9].read(uint2(0)).x + 7; }
 )";
 
 typedef struct { const char *name; int offset; const char *what, *function; int line, column; uint32_t o[4]; } Case;   // offset -1: nothing to report, -2: a null texture
@@ -76,6 +77,7 @@ static const Case cases[] = {
 	{ "sized", -2, "", "sized", 37, 70, { 7, 7, 7, 7 } },
 	{ "inbuffer", -2, "", "inbuffer", 38, 71, { 7, 7, 7, 7 } },
 	{ "bound", -1, "", "", 0, 0, { 7, 7, 7, 7 } },
+	{ "past", -2, "", "past", 40, 86, { 7, 7, 7, 7 } },
 };
 
 // Whether the logs have what the case has. The threads' order is not fixed: any of the first four's offset.
@@ -133,8 +135,8 @@ int main(int argc, char **argv)
 				const uint64_t in[2] = { a.gpuAddress, a.gpuAddress };
 				[x useResource:a usage:MTLResourceUsageRead], [x setBytes:in length:sizeof in atIndex:0];
 			}
-			if (!strcmp(c->name, "bound"))
-				[x setTexture:[d newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO]] atIndex:1];
+			for (int slot = 1; slot < 5 && (!strcmp(c->name, "past") || (!strcmp(c->name, "bound") && slot == 1)); slot++)
+				[x setTexture:[d newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO]] atIndex:slot];
 			if (!strcmp(c->name, "group"))
 				[x setThreadgroupMemoryLength:64 atIndex:0];
 			[x dispatchThreads:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
