@@ -1,0 +1,13 @@
+# The AOC Q27G4ZR's (2560x1440, DisplayPort 1.4, no DSC decoder, up to 240 Hz at 8 bpc RGB) timings for the second pipes' QHD tables
+# (pipe2_linux_p{1,2,3}_dp{1,2}_qhd.inc, rdna4-qhd2): what modes.cpp lists besides modes.txt. Same format as modes.txt:
+# hactive hfront hsync hback  vactive vfront vsync vback  kHz hsync-positive vsync-positive VIC.
+# Values from the monitor's EDID (CTA DTDs for 60..144 Hz, DisplayID for 165..240 Hz), 8 bpc. h blank 160 = 48/32/80, 106 = 8/32/66;
+# v blank as listed. Sync polarity: 60, 100, 120 Hz +h +v; the others +h -v. The native 60 Hz (241700 kHz, hblank 160,
+# vblank 41) is the lit mode of the table (run.sh), so it is not repeated here.
+2560 48 32 80  1440 3 5 72  992260 1 0 0   # 2560x1440@240.001 (v blank 80; HBR3 x4 and two pixels a cycle above 720 MHz)
+2560 48 32 80  1440 3 5 53  816540 1 0 0   # 2560x1440@199.999 (v blank 61, HBR3 x4)
+2560 8 32 66  1440 3 5 53  660280 1 0 0   # 2560x1440@165.001 (v blank 61)
+2560 8 32 66  1440 25 8 70  592370 1 0 0   # 2560x1440@144.001 (h blank 106, v blank 103)
+2560 48 32 80  1440 3 5 77  497760 1 1 0   # 2560x1440@120.000 (v blank 85)
+2560 48 32 80  1440 3 5 62  410720 1 1 0   # 2560x1440@100.000 (v blank 70)
+2560 8 32 66  1440 3 5 33  296130 1 0 0   # 2560x1440@75.001 (v blank 41)

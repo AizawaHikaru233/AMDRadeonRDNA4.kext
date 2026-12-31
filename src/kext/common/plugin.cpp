@@ -502,7 +502,7 @@ struct Head2 {
 	Modes::Mode      scaled[Modes::MaxScaled] {};   // its "looks like" frames (offerScaledOn)
 	size_t           scaledCount { 0 };
 	ScaledMemory     scaledMemory;
-	uint8_t          edid[256] {};          // base block and one extension
+	uint8_t          edid[512] {};          // up to four blocks (rdna4-qhd2); always used with edidLen
 	size_t           edidLen { 0 };
 	uint32_t         traceBudget { 400 };   // its own: head 0 must not use up the lines
 	// The device memory range that holds the console (BAR0 on the card).
@@ -3641,7 +3641,7 @@ uint32_t PvScanout::modes(uint32_t port, Mode *out, uint32_t cap)
 		all[total++] = { 2 * bigW * Modes::ScaledSteps[i][0] / Modes::ScaledSteps[i][1],
 		                 2 * bigH * Modes::ScaledSteps[i][0] / Modes::ScaledSteps[i][1], 60000 };
 
-	const bool fast = !h && pvFastModes;   // the boot display's (port 0)
+	const bool fast = pvFastModes && (!h || RDNA4Device::qhd2Level() >= 2);   // the boot display's (port 0)
 
 	for (size_t i = 0; i < n && total < Modes::MaxModes + 7; i++) {
 		const Modes::Mode *best = (fast ? fastest : nearest60)(table, n, table[i].t.hActive, table[i].t.vActive);
@@ -3777,14 +3777,20 @@ bool PvScanout::setMode(uint32_t port, uint32_t width, uint32_t height)
 		return r == kIOReturnSuccess;
 	}
 
-	const Modes::Mode *m = h && h->connected ? nearest60(h->table, h->ndrv.modeCount(), width, height) : nullptr;
+	if (!h) {
+		FBLOG("pvgpu: port %u: no mode of %ux%u to switch its head to", port, width, height);
+		return false;
+	}
+
+	RDNA4Device::ExtraHold hold(*h->dev);   // (before the head's table is read: the hot-plug poll rewrites it under this lock)
+	const bool fast = pvFastModes && RDNA4Device::qhd2Level() >= 2;   // as PvScanout::modes offers them
+	const Modes::Mode *m = h->connected ? (fast ? fastest : nearest60)(h->table, h->ndrv.modeCount(), width, height) : nullptr;
 
 	if (!m) {
 		FBLOG("pvgpu: port %u: no mode of %ux%u to switch its head to", port, width, height);
 		return false;
 	}
 
-	RDNA4Device::ExtraHold hold(*h->dev);
 	h->dev->selectExtra(h->slot);
 
 	const IOReturn r = h->dev->applySecondPipeMode(*m);
@@ -3794,6 +3800,9 @@ bool PvScanout::setMode(uint32_t port, uint32_t width, uint32_t height)
 
 	if (r != kIOReturnSuccess)
 		return false;
+
+	if (gAudioOn)
+		(void)h->dev->enableExtraAudio();   // as the head's own switch
 
 	h->surface.width = width;
 	h->surface.height = height;

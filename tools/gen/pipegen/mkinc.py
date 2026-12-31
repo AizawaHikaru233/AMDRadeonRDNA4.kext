@@ -327,8 +327,17 @@ ENGINE = [f'OTG{pipe}_OTG_{r}' for r in ('H_TOTAL', 'H_SYNC_A', 'H_SYNC_A_CNTL',
                                          'V_SYNC_A', 'V_SYNC_A_CNTL', 'V_BLANK_START_END')]
 ENGINE += [f'DPG{pipe}_DPG_DIMENSIONS', f'HUBP{pipe}_DCSURF_PRI_VIEWPORT_DIMENSION', f'DSCL{pipe}_RECOUT_SIZE',
            f'DSCL{pipe}_MPC_SIZE', f'HUBPREQ{pipe}_BLANK_OFFSET_0']
+ENGINE_BITS = {}
 if dp:      # the engine's DisplayPort half: the pixel-rate DTO (as the clock it makes: see the host test) and the MSA
     ENGINE += [f'DP_DTO{pipe}_PHASE', f'DP_DTO{pipe}_MODULO'] + MSA
+    # ... and its two-pixels-a-cycle bits above 720 MHz (src/kext/display/modeset.cpp: DIG_FIFO_CTRL0 [9:8], DP_VID_TIMING [15:14]); only
+    # those bits are the engine's, the rest of both registers is its own enable/reset sequence
+    ENGINE += [f'DIG{dig}_DIG_FIFO_CTRL0', f'DP{dig}_DP_VID_TIMING']
+    ENGINE_BITS = {f'DIG{dig}_DIG_FIFO_CTRL0': 0x300, f'DP{dig}_DP_VID_TIMING': 0xc000}
+    # ... and the pixel-rate DTO's integer part (DPDTOn_INT of the shared OTG_PIXEL_RATE_DIV, pixel clock / 720 MHz: "dp dto
+    # integer"), Linux writes it per mode
+    ENGINE += ['OTG_PIXEL_RATE_DIV']
+    ENGINE_BITS['OTG_PIXEL_RATE_DIV'] = 0xf << (1 + 5 * pipe)
 BY_RULE = [f'VTG{pipe}_CONTROL', f'OTG{pipe}_OTG_VSTARTUP_PARAM', f'OTG{pipe}_OTG_VUPDATE_PARAM']
 
 modes = [lit_state(t) for t in mode_traces]
@@ -356,11 +365,12 @@ print(f'''
 static const ModeReg kModeRegs[] = {{''')
 for k in keys:
     name, allowed = classify(*k)
-    assert allowed is None, f'{name} is shared between pipes'
+    assert allowed is None or name in ENGINE_BITS, f'{name} is shared between pipes'
     masks = {m[1][k][0] for m in modes}
     assert len(masks) == 1, f'{name}: the bits written depend on the mode'
     who = 'M' if name in ENGINE else 'S' if name in BY_RULE else 'D'
-    print(f"\t{{ '{who}', {k[0]}, 0x{k[1]:04x}, 0x{masks.pop():08x}, \"{name}\" }},")
+    mask = masks.pop() & ENGINE_BITS.get(name, 0xffffffff)
+    print(f"\t{{ '{who}', {k[0]}, 0x{k[1]:04x}, 0x{mask:08x}, \"{name}\" }},")
 print('};\n\nstatic const Edid::DetailedTiming kModeTimings[] = {')
 for c, _ in modes:
     mha, mhfp, mhsw, mhbp, mva, mvfp, mvsw, mvbp, mkhz, mhpos, mvpos = map(int, c[4:15])
