@@ -87,7 +87,7 @@ public:
 		uint16_t      connectorObjId { 0 };
 		bool          lit { false }, on { false };
 		bool          stream { false };    // its stream runs, or is about to (memoryClockFollowDisplays)
-		bool          linkLost { false };   // on for macOS, but its link failed (relinkSecondPipe): trained when the pin is back
+		bool          linkLost { false };   // on for macOS, but its link failed (relinkSecondPipe, lightSecondPipe): the poll tries again
 		bool          moveOwed { false };  // secondPipeTo: the move to the connector in use has not completed
 		bool          uhd { false };       // its table lights it at 3840x2160 (Pipe2::isUhd)
 		bool          qhd { false };       // its table lights it at 2560x1440 over DisplayPort (Pipe2::isQhd, rdna4-qhd2)
@@ -242,7 +242,12 @@ public:
 	// what the sink's link carries (two pixels a cycle).
 	static uint32_t qhd2Level();
 	bool sinkTakesQhd(uint8_t hpd) const;
-	uint8_t lateSinkHpd { 0 };   // probeEDID: a sink on this pin answered only after retries: its first link is trained again
+	// Bit (pin - 1), as in dpDualHpds: a sink that answered probeEDID only after retries. Its first link is trained again
+	// (lightSecondPipe). A bit for each: after a restart the boot display and the second one can both be late.
+	uint8_t lateSinkHpds { 0 };
+	static constexpr uint8_t hpdBit(uint8_t hpd) {
+		return hpd >= 1 && hpd <= 8 ? static_cast<uint8_t>(1u << (hpd - 1)) : 0;
+	}
 	bool adoptSinkKind(uint8_t hpd);
 	bool secondPipeY420(const Edid::DetailedTiming &t) const;
 	// DET buffer shares when a pipe is lit (lightSecondPipe).

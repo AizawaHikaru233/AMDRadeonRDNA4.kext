@@ -1196,7 +1196,8 @@ void hotplugPoll(OSObject *owner, IOTimerEventSource *timer) {
 		// is back.
 		else if (h->connected && h->hpdGone >= (Pipe2::config().dp ? 12u : 6u))
 			head2Unplugged(h);
-		// A link lost in a mode switch, as the pin dropped just then, is tried again after 3 and 7 s too.
+		// A link lost in a mode switch, as the pin dropped just then, or in a late monitor's second training at start-up is
+		// tried again after 3 and 7 s too.
 		else if (present && ((h->hpdBack && h->hpdSame == 2) ||
 		                     (h->connected && dev.xp().linkLost && (h->hpdSame == 2 || h->hpdSame == 6 || h->hpdSame == 14)))) {
 			h->hpdBack = false;

@@ -1447,7 +1447,7 @@ void RDNA4Device::probeEDID() {
 				if (got) {
 					FBLOG("edid: connector %zu (AUX%u): answered after %u ms", i, inst, t * 200);
 					if (qhd2Level())   // (its link is trained once more after lighting, lightSecondPipe)
-						lateSinkHpd = rec.hpdPin;
+						lateSinkHpds |= hpdBit(rec.hpdPin);
 				}
 			}
 		}
@@ -6424,12 +6424,13 @@ bool RDNA4Device::lightSecondPipe(uint32_t level, IOPhysicalAddress64 surfacePhy
 		// A monitor that answered its EDID only after retries (waking up after the restart) confirmed the first training but
 		// showed black, the cursor too, until a later link training (card, 2026-12-09: a switch to 165 Hz brought the
 		// picture). Its link trained once more, a moment after it was lit.
-		if (ok && c.dp && lateSinkHpd && lateSinkHpd == c.hpd) {
-			lateSinkHpd = 0;
+		if (ok && c.dp && (lateSinkHpds & hpdBit(c.hpd))) {
+			lateSinkHpds &= static_cast<uint8_t>(~hpdBit(c.hpd));
 			IOSleep(2000);
 			FBLOG("pipe2: the sink on HPD%u answered late at boot: its link trained again", c.hpd);
 			runSecondPipePart(Pipe2::Part::Sleep);
 			xp().on = pickSecondLink(c.timing.pixelClockKHz) && runSecondPipePart(Pipe2::Part::Wake);
+			xp().linkLost = !xp().on;   // (then the hot-plug poll tries again, secondLinkBack)
 			secondPipeKeepMsaIgnore();
 		}
 		// With the stream lit, what the plane would still change.
@@ -6992,7 +6993,7 @@ void RDNA4Device::secondLinkBack() {
 		runSecondPipePart(Pipe2::Part::Sleep);
 		xp().on = pickSecondLink(xp().target.now.pixelClockKHz) && runSecondPipePart(Pipe2::Part::Wake);
 		xp().linkLost = !xp().on;
-		FBLOG("pipe2: the link lost in a mode switch trained again: %s", xp().on ? "up" : "NOT up");
+		FBLOG("pipe2: the lost link trained again: %s", xp().on ? "up" : "NOT up");
 	} else if (!dpcdRead(xp().aux, 0x202, status, sizeof(status))) {
 		FBLOG("pipe2: the display's pin is back but its DPCD does not answer on AUX%u: link left alone", xp().aux);
 	} else if (DpTrain::linkUp(status, xp().link.lanes)) {
