@@ -23,6 +23,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **A count of threads beside a texture read.** With `simd_sum(1)` or the like in a shader, a texture read could give 0: LLVM put the
   instruction that counts between a compare and the selects that use its answer, though it changes the answer. The LLVM we build knows
   now (`llvm-wave-reduce-scc.patch`). Found by 1920 random fragment shaders with SIMD-group functions; `test/translator-test.sh` checks it.
+- **Rays that missed a triangle.** A ray that starts inside several boxes of an acceleration structure's tree at once could pass by the
+  nearest triangle: the walk keeps few nodes in registers and finds the others again by asking the card once more, and with a nearer hit
+  known by then the answer came in another order. It asks the same question both times now. 284 of 4.1 million rays through clouds of large
+  triangles before, none now; 12,000 random scenes with boxes, instances and intersection functions agree with a CPU's answer but for
+  rounding. Costs 1 to 8% of the rays a second, up to 15% for random rays against thousands of instances. `test/ray-missed-probe.m`.
 - **SIMD-group sums and products where some threads do not run.** `simd_prefix_inclusive_sum`, `simd_prefix_exclusive_sum`, their products,
   `simd_product` and the quad group's prefix products were wrong inside an `if` that leaves threads out: the lanes were added up at fixed
   distances, and one that does not run adds nothing of those before it. They go from each running lane to the next one below now. 1600

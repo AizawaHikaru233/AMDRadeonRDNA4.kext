@@ -41,6 +41,8 @@ static id<MTLAccelerationStructure> build(const char *what, MTLAccelerationStruc
 	return as;
 }
 
+enum { kTimes = 16 };   // dispatches at a time: one takes 1 to 9 ms, and the command buffer's times are only good to about 1 ms
+
 static void trace(NSString *kernel, id<MTLAccelerationStructure> as, id<MTLAccelerationStructure> part)
 {
 	NSError *err = nil;
@@ -61,14 +63,15 @@ static void trace(NSString *kernel, id<MTLAccelerationStructure> as, id<MTLAccel
 				[e useResource:part usage:MTLResourceUsageRead];
 			[e setBytes:h length:8 atIndex:1];
 			[e setBuffer:sums offset:0 atIndex:2];
-			[e dispatchThreads:MTLSizeMake(2048, 2048, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+			for (int i = 0; i < kTimes; i++)
+				[e dispatchThreads:MTLSizeMake(2048, 2048, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 			[e endEncoding];
 			[c commit];
 			[c waitUntilCompleted];
 			best = MIN(best, c.GPUEndTime - c.GPUStartTime);
 		}
 		const uint32_t *s = sums.contents;
-		printf("  %-9s %s rays, %-7s hit: %6.0f million rays/s, %u hit, sum %u\n", kernel.UTF8String, h[0] ? "random" : "camera", h[1] ? "any" : "nearest", 2048 * 2048 / best / 1e6, s[0], s[1]);
+		printf("  %-9s %s rays, %-7s hit: %6.0f million rays/s, %u hit, sum %u\n", kernel.UTF8String, h[0] ? "random" : "camera", h[1] ? "any" : "nearest", 2048.0 * 2048 * kTimes / best / 1e6, s[0] / kTimes, s[1]);
 	}
 }
 

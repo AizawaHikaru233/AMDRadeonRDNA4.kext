@@ -197,11 +197,13 @@ INLINE uint10 boxes(guint *as, unsigned node, Ray r, float far)
 	return __builtin_amdgcn_image_bvh8_intersect_ray((unsigned long)as >> 3, far, 0xff, (float3) { r.ox, r.oy, r.oz }, (float3) { r.dx, r.dy, r.dz }, node, all, &o, &d);
 }
 
-INLINE void startWalk(RtWalk *w)
+// far: how far the walk looks at its start, the ray's end or the nearest hit so far
+INLINE void startWalk(RtWalk *w, float far)
 {
-	w->node = kRtRoot;
-	w->last = w->box = kRtNone;
-	w->lost = 0;
+	w->node = w->top = kRtRoot;
+	w->last = w->box = w->inner = w->outside = kRtNone;
+	w->held = 0;
+	w->far = w->first = far;
 	for (int i = 0; i < kRtStack; i++)
 		w->stack[i] = kRtNone;
 }
@@ -212,23 +214,38 @@ INLINE unsigned pop(RtWalk *w)
 	for (int i = 0; i + 1 < kRtStack; i++)
 		w->stack[i] = w->stack[i + 1];
 	w->stack[kRtStack - 1] = kRtNone;
+	w->held -= n != kRtNone;
 	return n;
 }
 
+INLINE void leaveInner(RtWalk *w)
+{
+	w->inner = w->outside = kRtNone;
+	w->far = w->first;
+}
+
 // The next leaf whose box the ray meets nearer than `best`, or kRtNone. Shaders have no memory for a stack, so it is a short one in
-// registers: once it is empty and nodes fell off its end, the walk goes on from the last node's parent, whose boxes in the same order
-// (`far` is the ray's own end, not the nearest hit's) say what comes after that node.
-INLINE unsigned nextLeaf(guint *as, Ray r, float far, float best, RtWalk *w)
+// registers: once it is empty and nodes fell off its end, the walk goes on from the last node's parent, whose boxes in the same order say
+// what comes after that node. The same order takes the same question, up to the same distance: boxes the ray enters at one distance (it
+// starts inside them, or they share a face) come in an order that depends on what else is met, and with another limit one could be missed.
+// So a nearer hit is a new limit for one node and all below it (`inner`), and the old one holds again outside it; with nothing else left to
+// visit the node is the walk's top from then on. inner 0: only the latter, for the walk over instances, whose registers an intersector needs:
+// past 120 the card runs fewer rays at once (test/ray-bench.m: 10% slower).
+INLINE unsigned nextLeaf(guint *as, Ray r, float best, int inner, RtWalk *w)
 {
 	for (;;) {
 		unsigned after = kRtNone, n = w->node;
 		if (n == kRtNone) {
-			if (!w->lost)
-				return kRtNone;
 			after = w->last;
+			if (w->held < kRtLost || after == w->top)
+				return kRtNone;
+			if (inner && after == w->inner)
+				leaveInner(w);
 			n = after & 4 ? as[(after >> 3) * 16 + 2] : w->box;
 			if (n == kRtNone)
 				return kRtNone;
+		} else if (inner && n == w->outside) {
+			leaveInner(w);
 		}
 		w->last = n;
 		if (!(n & 4)) {
@@ -236,7 +253,16 @@ INLINE unsigned nextLeaf(guint *as, Ray r, float far, float best, RtWalk *w)
 			return n;
 		}
 		w->box = n;
-		const uint10 met = boxes(as, n, r, after == kRtNone ? best : far);
+		if (after == kRtNone && !w->held) {
+			w->top = n;
+			w->far = w->first = best;
+			w->inner = w->outside = kRtNone;
+		} else if (inner && after == kRtNone && w->inner == kRtNone && best < w->far) {
+			w->inner = n;
+			w->outside = w->stack[0];
+			w->far = best;
+		}
+		const uint10 met = boxes(as, n, r, w->far);
 		if (after != kRtNone) {
 			unsigned next = kRtNone;
 			for (int i = 0; i < 7; i++)
@@ -252,15 +278,14 @@ INLINE unsigned nextLeaf(guint *as, Ray r, float far, float best, RtWalk *w)
 		// met[1..7] onto the stack: what is there moves up by their number, in steps of 4, 2 and 1
 		const unsigned count = (met[1] != kRtNone) + (met[2] != kRtNone) + (met[3] != kRtNone) + (met[4] != kRtNone) + (met[5] != kRtNone) +
 		                       (met[6] != kRtNone) + (met[7] != kRtNone);
+		const unsigned held = w->held + count, had = held & (kRtLost - 1);
+		w->held = had > kRtStack ? kRtLost | kRtStack : held;
 		for (int by = 4; by; by >>= 1) {
 			const int move = (count & by) != 0;
-			for (int i = kRtStack - 1; i >= 0; i--) {
-				if (i >= kRtStack - by)
-					w->lost |= move && w->stack[i] != kRtNone;
+			for (int i = kRtStack - 1; i >= 0; i--)
 				w->stack[i] = !move ? w->stack[i] : i >= by ? w->stack[i - by] : kRtNone;
-			}
 		}
-		for (int i = 0; i < 7 && i < kRtStack; i++)
+		for (int i = 0; i < 7; i++)
 			w->stack[i] = met[i + 1] != kRtNone ? met[i + 1] : w->stack[i];
 	}
 }
@@ -280,8 +305,8 @@ INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned ho
 		return r;
 	float best = tmax;
 	RtWalk w;
-	startWalk(&w);
-	for (unsigned leaf; (leaf = nextLeaf(as, ray, tmax, best, &w)) != kRtNone;) {
+	startWalk(&w, tmax);
+	for (unsigned leaf; (leaf = nextLeaf(as, ray, best, 1, &w)) != kRtNone;) {
 		unsigned flags;
 		gfloat4 *tri = leafAt(as, leaf);
 		do {
@@ -372,13 +397,13 @@ INLINE guint *recordAt(guint *as, unsigned i) { return as + 4 + kRtInstanceWords
 INLINE unsigned long recordOf(guint *rec) { return ((unsigned long)rec[13] << 32) | rec[12]; }   // address and options
 
 // The next instance the ray may meet nearer than `best`, or kRtNone: by the tree over them, else each in turn (*next). deep: those of instances too
-INLINE unsigned nextInstance(guint *as, Ray ray, float far, float best, unsigned mask, unsigned how, float time, int deep, unsigned *next, RtWalk *w)
+INLINE unsigned nextInstance(guint *as, Ray ray, float best, unsigned mask, unsigned how, float time, int deep, unsigned *next, RtWalk *w)
 {
 	const unsigned count = as[1], tree = as[2], list = as[3];
 	for (;;) {
 		unsigned i = *next;
 		if (tree) {
-			const unsigned leaf = nextLeaf(as + tree - kRtNodeBytes / 4, ray, far, best, w);
+			const unsigned leaf = nextLeaf(as + tree - kRtNodeBytes / 4, ray, best, 0, w);
 			if (leaf == kRtNone)
 				return kRtNone;
 			i = as[list + leaf / (kRtNodeBytes / 8)];
@@ -409,8 +434,8 @@ float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, flo
 	float best = tmax;
 	unsigned next = 0;
 	RtWalk w;
-	startWalk(&w);
-	for (unsigned i; (i = nextInstance(as, ray, tmax, best, mask, how, time, 0, &next, &w)) != kRtNone;) {
+	startWalk(&w, tmax);
+	for (unsigned i; (i = nextInstance(as, ray, best, mask, how, time, 0, &next, &w)) != kRtNone;) {
 		guint *rec = recordAt(as, i);
 		const unsigned long at = recordOf(rec);
 		const float16 h = primitive(intoInstance(as, rec, ray, how, time), tmin, best, (guint *)(at << 4 >> 4), how, (unsigned)(at >> kRtOptionsShift), time);
@@ -448,11 +473,10 @@ void rdna4_rq_reset(Query *q, float ox, float oy, float oz, float dx, float dy, 
 	q->as = (unsigned long)as;
 	q->blas = 0;
 	q->next = q->options = q->at = 0;
-	q->farthest = tmax;
 	q->time = time;
 	q->level = kRtNone;
-	startWalk(&q->walk);
-	startWalk(&q->instances);
+	startWalk(&q->walk, tmax);
+	startWalk(&q->instances, tmax);
 	q->done = !isRay((Ray) { ox, oy, oz, dx, dy, dz }, tmin, tmax);
 }
 
@@ -469,7 +493,7 @@ INLINE int enter(Query *q)
 		blas = i || !as[1] ? 0 : (unsigned long)as;
 		i = 1;
 	} else if (isInstances(as)) {
-		const unsigned n = nextInstance(as, world, q->farthest, q->committed.distance, q->mask, q->how, q->time, 0, &i, &q->instances);
+		const unsigned n = nextInstance(as, world, q->committed.distance, q->mask, q->how, q->time, 0, &i, &q->instances);
 		if (n != kRtNone) {
 			guint *rec = recordAt(as, n);
 			const unsigned long at = recordOf(rec);
@@ -486,21 +510,21 @@ INLINE int enter(Query *q)
 	q->o[0] = r.ox, q->o[1] = r.oy, q->o[2] = r.oz;
 	q->d[0] = r.dx, q->d[1] = r.dy, q->d[2] = r.dz;
 	q->at = 0;
-	startWalk(&q->walk);
+	startWalk(&q->walk, q->committed.distance);
 	return blas != 0;
 }
 
 typedef __attribute__((address_space(5))) RtLevel Level;
 INLINE Level *levelsOf(Query *q) { return (Level *)(q + 1); }
 
-INLINE void startLevel(Level *l, guint *as, unsigned options, Ray r)
+INLINE void startLevel(Level *l, guint *as, unsigned options, Ray r, float far)
 {
 	l->as = (unsigned long)as;
 	l->next = 0;
 	l->options = options;
 	l->ray[0] = r.ox, l->ray[1] = r.oy, l->ray[2] = r.oz, l->ray[3] = r.dx, l->ray[4] = r.dy, l->ray[5] = r.dz;
 	RtWalk w;
-	startWalk(&w);
+	startWalk(&w, far);
 	l->walk = w;
 }
 
@@ -513,7 +537,7 @@ INLINE int enterLevels(Query *q, unsigned levels)
 		return enter(q);
 	if (q->level == kRtNone) {
 		q->level = 0;
-		startLevel(levelsOf(q), root, 0, world);
+		startLevel(levelsOf(q), root, 0, world, q->committed.distance);
 	}
 	for (;;) {
 		Level *l = levelsOf(q) + q->level;
@@ -521,7 +545,7 @@ INLINE int enterLevels(Query *q, unsigned levels)
 		const Ray ray = { l->ray[0], l->ray[1], l->ray[2], l->ray[3], l->ray[4], l->ray[5] };
 		unsigned next = l->next;
 		RtWalk w = l->walk;
-		const unsigned n = nextInstance(as, ray, q->farthest, q->committed.distance, q->mask, q->how, q->time, 1, &next, &w);
+		const unsigned n = nextInstance(as, ray, q->committed.distance, q->mask, q->how, q->time, 1, &next, &w);
 		l->next = next;
 		l->walk = w;
 		if (n == kRtNone) {
@@ -538,7 +562,7 @@ INLINE int enterLevels(Query *q, unsigned levels)
 		l->instance = n;
 		if (isInstances(of)) {
 			if (q->level + 1 < levels)
-				startLevel(levelsOf(q) + ++q->level, of, options, r);
+				startLevel(levelsOf(q) + ++q->level, of, options, r, q->committed.distance);
 			continue;
 		}
 		q->candidate.instance = q->level + 1;
@@ -547,7 +571,7 @@ INLINE int enterLevels(Query *q, unsigned levels)
 		q->o[0] = r.ox, q->o[1] = r.oy, q->o[2] = r.oz;
 		q->d[0] = r.dx, q->d[1] = r.dy, q->d[2] = r.dz;
 		q->at = 0;
-		startWalk(&q->walk);
+		startWalk(&q->walk, q->committed.distance);
 		return 1;
 	}
 }
@@ -572,7 +596,7 @@ INLINE int next(Query *q, unsigned levels)
 
 		while (keys.there) {
 			if (!q->at) {
-				const unsigned leaf = nextLeaf(as, ray, q->farthest, q->committed.distance, &q->walk);
+				const unsigned leaf = nextLeaf(as, ray, q->committed.distance, 1, &q->walk);
 				if (leaf == kRtNone)
 					break;
 				q->at = (leaf >> 3) * 4;

@@ -18,11 +18,14 @@ typedef struct {
 } RtHit;
 
 // Where a walk of a structure's nodes is (rtlib.c nextLeaf): node numbers as the card has them, kRtNone: none
-enum { kRtStack = 8 };
+enum { kRtStack = 7, kRtLost = 16 };   // (7: all the other boxes of one node)
 typedef struct {
 	unsigned node, last, box;    // the next node, the one before it, and the last one that was not a leaf
-	unsigned lost;               // whether nodes fell off the stack's end
 	unsigned stack[kRtStack];    // the nodes still to visit, the next first
+	unsigned top;                // the node the walk need not go above: nothing outside it is left to visit
+	unsigned held;               // how many nodes the stack has, and kRtLost once some fell off its end
+	unsigned inner, outside;     // a node in it whose own are looked for less far, and the one on the stack after all of those
+	float far, first;            // how far the walk looks for boxes where it is, and outside `inner`
 } RtWalk;
 
 typedef struct {
@@ -34,7 +37,6 @@ typedef struct {
 	unsigned next, options;                   // the instance after it (without a tree over them), its options
 	RtWalk walk, instances;                   // the primitive structure's, and the one over the instances
 	unsigned at;                              // the leaf's next primitive, in 16 bytes from the structure's start (0: the next leaf's turn)
-	float farthest;                           // the ray's maximum distance as given
 	unsigned done;
 	float time;                               // of what moves (kRtPrimitiveMotion, kRtInstanceMotion)
 	unsigned level;                           // of the instances of instances walked now, kRtNone before the first

@@ -163,7 +163,7 @@ ptr payload, i64, i32 x 9, i1 accept any)` returning `{i32 type (1 triangle), fl
 
 - The format (`src/gpubundle/driver/RDNA4MTLDevice.mm`, `src/gpubundle/helpers/air2amdgpu/rtlib.c`): a header, the card's own nodes of up to eight
   boxes (`src/gpubundle/driver/RDNA4RayTree.h`; `image_bvh8_intersect_ray` tests a ray against all eight and sorts them), and leaves of
-  48-byte triangles, which the shader tests itself. Shaders have no scratch memory for a stack: it is eight registers, and a walk that
+  48-byte triangles, which the shader tests itself. Shaders have no scratch memory for a stack: it is seven registers, and a walk that
   needs more goes back up through the nodes' parents. An instance structure has such a tree over its instances' boxes in the world; without a
   box for every one (a structure not built yet) the shader goes through them in turn. (Until 2026-12-26: 32-byte nodes of one box, tested by the shader, without a stack.)
 - The build: `buildAccelerationStructure:descriptor:...` records a step the CPU runs at commit, from shared float3 vertex (and 16- or
