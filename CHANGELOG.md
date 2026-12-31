@@ -15,6 +15,14 @@ otherwise). The newest version is on top. How versions and branches work is in `
   pipeline's maximum, which is even; it went up to the maximum, which gave extra vertices. And the factor scale is taken as a half: 0.1 or
   1.37 moved the points a little. 2400 random tessellated draws: no vertex and no pixel differs from the M5's (155 of 800 had other
   vertices before, none another pixel). Two such cases are in `test/tessellation-probe.mm`.
+- **SIMD-group functions in fragment shaders.** `simd_any` and `simd_all` left out the helper threads (the pixels a triangle does not cover, run
+  for the sake of derivatives), and after a `discard_fragment()` the helpers of a quad whose pixels were all gone still counted. Both as on
+  the M5 now: 900 random draws, every group put together again by the CPU, 0 wrong. `test/fragment-simd-probe.m` checks it.
+- **Writes before a discard stay.** A fragment shader that wrote to a buffer, discarded some pixels and then wrote to the same place lost
+  the first write for the pixels it discarded: LLVM took it for one that nobody reads.
+- **A count of threads beside a texture read.** With `simd_sum(1)` or the like in a shader, a texture read could give 0: LLVM put the
+  instruction that counts between a compare and the selects that use its answer, though it changes the answer. The LLVM we build knows
+  now (`llvm-wave-reduce-scc.patch`). Found by 1920 random fragment shaders with SIMD-group functions; `test/translator-test.sh` checks it.
 - **SIMD-group sums and products where some threads do not run.** `simd_prefix_inclusive_sum`, `simd_prefix_exclusive_sum`, their products,
   `simd_product` and the quad group's prefix products were wrong inside an `if` that leaves threads out: the lanes were added up at fixed
   distances, and one that does not run adds nothing of those before it. They go from each running lane to the next one below now. 1600

@@ -1,0 +1,18 @@
+A sum, minimum or maximum over a wave says that it writes SCC.
+
+LLVM 23's WAVE_REDUCE pseudo-instructions are written out right after instruction selection, with S_BCNT1 and loops that write SCC, and
+their definition did not say so. The scheduler could then put one between a compare and the selects that use its answer: simd_sum(1u)
+beside a texture read made the texture's descriptor null (2026-12-31). src/gpubundle/helpers/air2amdgpu/build.sh applies it to the LLVM
+it builds for the helper.
+
+--- a/llvm/lib/Target/AMDGPU/SIInstructions.td
++++ b/llvm/lib/Target/AMDGPU/SIInstructions.td
+@@ -363,7 +363,7 @@
+ 
+ multiclass
+     AMDGPUWaveReducePseudoGenerator<string Op, string DataType, ValueType ty, RegisterClass RetReg, SrcRegOrImm9 Reg> {
+-  let usesCustomInserter = 1, hasSideEffects = 0, mayLoad = 0, mayStore = 0, UseNamedOperandTable = 1, Uses = [EXEC] in {
++  let usesCustomInserter = 1, hasSideEffects = 0, mayLoad = 0, mayStore = 0, UseNamedOperandTable = 1, Uses = [EXEC], Defs = [SCC] in {
+     def !toupper(Op) #"_PSEUDO_" #DataType
+         : VPseudoInstSI<(outs RetReg : $sdst),
+                         (ins Reg : $src, i32imm : $strategy),

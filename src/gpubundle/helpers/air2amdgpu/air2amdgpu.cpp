@@ -668,7 +668,11 @@ static Value *simdOp(IRBuilder<> &b, StringRef op, CallInst *c) {
 		w = b.CreateIntrinsic(Intrinsic::amdgcn_wave_shuffle, {b.getInt32Ty()}, {w, from});
 		return b.CreateBitCast(b.CreateTrunc(w, b.getIntNTy(bits)), vt);
 	};
-	auto ballot = [&](Value *cond) { return b.CreateIntrinsic(Intrinsic::amdgcn_ballot, {b.getInt32Ty()}, {cond}); };
+	const bool fragment = c->getFunction()->getCallingConv() == CallingConv::AMDGPU_PS;
+	auto ballot = [&](Value *cond) -> Value * {   // (a fragment's with the helper lanes' votes, as Apple's GPUs: in whole-quad mode)
+		Value *v = b.CreateIntrinsic(Intrinsic::amdgcn_ballot, {b.getInt32Ty()}, {cond});
+		return fragment ? b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {b.getInt32Ty()}, {v}) : v;
+	};
 	const auto [what, sign] = op.drop_front(5).split('.');   // "sum" and "u", "max" and "", ...
 	const bool fp = t->isFPOrFPVectorTy();
 	if (what == "vote_any")   // (votes as the ballot gave them)
@@ -906,6 +910,7 @@ static Value *matrixMemory(IRBuilder<> &b, CallInst *c, bool store) {
 
 // Whether the multiply-accumulates stay calls of kMatrixMark through the optimiser, for matrixUnits(); false: spelled out as above.
 static bool gMatrixUnits = false;
+static bool gDiscards = false;   // the fragment shader has a discard
 static const char kMatrixMark[] = "rdna4.mma8";
 static const char kNotForUnits[] = "not for the matrix units";   // compile()'s answer: again, with gMatrixUnits off
 
@@ -3450,6 +3455,8 @@ static std::string legalize(Function &k) {
 		} else if (name == "simd_is_helper_thread") {
 			r = b.CreateNot(b.CreateIntrinsic(b.getInt1Ty(), Intrinsic::amdgcn_live_mask, {}));
 		} else if (name == "discard_fragment") {   // fragment only: the lane is demoted, its export and writes are dropped
+			// (the fence is for LLVM alone and makes no code: a write before the discard stands, though one after it goes to the same place)
+			b.CreateFence(AtomicOrdering::SequentiallyConsistent, SyncScope::SingleThread);
 			b.CreateIntrinsic(Intrinsic::amdgcn_wqm_demote, {}, {b.getFalse()});
 		} else if (name == "get_read_sampler") {
 			r = PoisonValue::get(c->getType());   // read_texture's sampler operand: unused
@@ -3460,10 +3467,15 @@ static std::string legalize(Function &k) {
 		} else if (name.starts_with("simdgroup_matrix_8x8_multiply_accumulate.")) {
 			r = gMatrixUnits ? matrixMark(b, c) : matrixMultiplyAccumulate(b, c);
 		} else if (op.starts_with("simd_") || op.starts_with("quad_")) {   // (a quad's xor: index 0-3 keeps the lane in its quad)
+			const bool fragment = c->getFunction()->getCallingConv() == CallingConv::AMDGPU_PS;
+			// A quad whose pixels are all discarded leaves the group, as on Apple's GPUs. Its helper lanes, which did not run the discard, are
+			// still there: a demote that takes no pixel puts EXEC right.
+			if (fragment && gDiscards && op.starts_with("simd_"))
+				b.CreateIntrinsic(Intrinsic::amdgcn_wqm_demote, {}, {b.CreateIntrinsic(b.getInt1Ty(), Intrinsic::amdgcn_live_mask, {})});
 			r = simdOp(b, op, c);
 			if (!r)
 				return f->getName().str() + " is not supported yet";
-			if (c->getFunction()->getCallingConv() == CallingConv::AMDGPU_PS && op.starts_with("quad_") && c->getType()->getScalarSizeInBits() <= 32) {   // over the quad's helper lanes too, as Apple's GPUs: in whole-quad mode
+			if (fragment && c->getType()->getScalarSizeInBits() <= 32) {   // over the quad's helper lanes too, as Apple's GPUs: in whole-quad mode
 				auto *vt = dyn_cast<FixedVectorType>(r->getType());
 				Value *whole = vt ? PoisonValue::get(vt) : nullptr;
 				for (unsigned k = 0; k < (vt ? vt->getNumElements() : 1); k++) {
@@ -5488,6 +5500,7 @@ struct Kernel {
 // and the discard's early exit exported `done` again, an illegal instruction that stops the wave for good and hung the gfx ring (OpenMW's
 // alpha-tested draws, 2026-11-23).
 static void returnAfterDiscards(Module &m) {
+	gDiscards = any_of(m, [](Function &f) { return f.getName().starts_with("air.") && f.getName().ends_with("discard_fragment") && !f.use_empty(); });
 	for (Function &f : m)
 		for (BasicBlock &bb : f) {
 			auto *end = dyn_cast<UnreachableInst>(bb.getTerminator());

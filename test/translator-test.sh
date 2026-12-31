@@ -69,7 +69,7 @@ define internal float @f(float %x) {
 }
 LL
 check halves ok
-OBJDUMP=$(dirname "${LLVM_MC:-/opt/homebrew/opt/llvm/bin/llvm-mc}")/llvm-objdump
+MC=${LLVM_MC:-/opt/homebrew/opt/llvm/bin/llvm-mc} OBJDUMP=$(dirname "${LLVM_MC:-/opt/homebrew/opt/llvm/bin/llvm-mc}")/llvm-objdump
 if [ -x "$OBJDUMP" ]; then
 	"$OBJDUMP" -d --mcpu=gfx1201 "$T/halves.out" 2> /dev/null | grep -q "v_or_b16.*, 1\b" && echo "translator-test: FAIL: halves: or with 1 in the upper half" && fail=1
 fi
@@ -156,6 +156,90 @@ for k in bytes bytes16; do
 	[ -x "$OBJDUMP" ] && "$OBJDUMP" -d --mcpu=gfx1201 "$T/$k.out" 2> /dev/null | grep -q "s_load_[bu][13][62] s[0-9]*, s\[[0-9:]*\], s[0-9]" &&
 		echo "translator-test: FAIL: $k: an address in parts that are no multiple of the load's size" && fail=1
 done
+
+# a count of the group's threads beside a texture read: LLVM 23 put its s_bcnt1 between a compare and the selects that use the answer,
+# and it writes SCC too (llvm-wave-reduce-scc.patch). Read from 128, where the code of a shader without scratch starts.
+cat > "$T/count.ll" <<'LL'
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v26-apple-macosx14.0.0"
+%T = type opaque
+define <4 x i32> @k(%T addrspace(1)* %0, <4 x i32> addrspace(1)* %1, <4 x float> %2) {
+  %4 = extractelement <4 x float> %2, i64 0
+  %5 = call i32 @air.convert.u.i32.f.f32(float %4)
+  %6 = zext i32 %5 to i64
+  %7 = getelementptr inbounds <4 x i32>, <4 x i32> addrspace(1)* %1, i64 %6
+  %8 = load <4 x i32>, <4 x i32> addrspace(1)* %7, align 16
+  %9 = load <4 x i32>, <4 x i32> addrspace(1)* %1, align 16
+  %10 = extractelement <4 x i32> %9, i64 0
+  %11 = extractelement <4 x i32> %8, i64 0
+  %12 = add i32 %11, %5
+  %13 = trunc i32 %12 to i8
+  %14 = insertelement <2 x i32> undef, i32 %10, i64 0
+  br label %15
+15:
+  %16 = phi i8 [ %13, %3 ], [ %29, %32 ]
+  %17 = phi i1 [ true, %3 ], [ false, %32 ]
+  %18 = phi <4 x i32> [ %8, %3 ], [ %27, %32 ]
+  br i1 %17, label %19, label %26
+19:
+  %20 = call i32 @air.simd_sum.u.i32(i32 1)
+  %21 = icmp ugt i32 %20, 32
+  %22 = select i1 %21, i32 77, i32 0
+  %23 = extractelement <4 x i32> %18, i64 1
+  %24 = xor i32 %22, %23
+  %25 = insertelement <4 x i32> %18, i32 %24, i64 1
+  br label %26
+26:
+  %27 = phi <4 x i32> [ %25, %19 ], [ %18, %15 ]
+  %28 = mul i8 %16, 7
+  %29 = add i8 %28, 3
+  br i1 %17, label %32, label %30
+30:
+  %31 = zext i8 %29 to i32
+  br label %41
+32:
+  %33 = zext i8 %29 to i32
+  %34 = insertelement <2 x i32> %14, i32 %33, i64 1
+  %35 = and <2 x i32> %34, <i32 15, i32 15>
+  %36 = call { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(%T addrspace(1)* %0, <2 x i32> %35, i32 0, i32 0)
+  %37 = extractvalue { <4 x i32>, i8 } %36, 0
+  %38 = extractelement <4 x i32> %37, i64 0
+  %39 = and i32 %38, 1
+  %40 = icmp eq i32 %39, 0
+  br i1 %40, label %41, label %15
+41:
+  %42 = phi i32 [ %31, %30 ], [ %33, %32 ]
+  %43 = call fast float @air.convert.f.f32.u.i8(i8 %16)
+  %44 = bitcast float %43 to i32
+  %45 = xor i32 %42, %44
+  %46 = extractelement <4 x i32> %27, i64 0
+  %47 = extractelement <4 x i32> %27, i64 1
+  %48 = xor i32 %46, %47
+  %49 = extractelement <4 x i32> %27, i64 2
+  %50 = extractelement <4 x i32> %27, i64 3
+  %51 = add i32 %49, %50
+  %52 = insertelement <4 x i32> <i32 poison, i32 poison, i32 poison, i32 0>, i32 %45, i64 0
+  %53 = insertelement <4 x i32> %52, i32 %48, i64 1
+  %54 = insertelement <4 x i32> %53, i32 %51, i64 2
+  ret <4 x i32> %54
+}
+declare i32 @air.convert.u.i32.f.f32(float)
+declare float @air.convert.f.f32.u.i8(i8)
+declare i32 @air.simd_sum.u.i32(i32)
+declare { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(%T addrspace(1)*, <2 x i32>, i32, i32)
+!air.fragment = !{!9}
+!9 = !{<4 x i32> (%T addrspace(1)*, <4 x i32> addrspace(1)*, <4 x float>)* @k, !10, !12}
+!10 = !{!11}
+!11 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"uint4"}
+!12 = !{!13, !14, !15}
+!13 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<uint, sample>", !"air.arg_name", !"t"}
+!14 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"e"}
+!15 = !{i32 2, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"q"}
+LL
+check count ok
+[ -x "$MC" ] && tail -c +129 "$T/count.out" | od -An -v -tx1 | sed 's/ \([0-9a-f]\)/ 0x\1/g' | "$MC" -disassemble -triple=amdgcn -mcpu=gfx1201 2> /dev/null |
+	awk '/s_bcnt1/ {lost = 1} /s_(cmp|and|or|xor|add|sub|lsh|bitcmp|not)/ {lost = 0} /s_cselect/ && lost {bad = 1} END {exit !bad}' &&
+	echo "translator-test: FAIL: count: selects after another instruction wrote SCC" && fail=1
 
 # a fragment shader that writes a texture in a branch, samples (whole quads) and writes again: the texture's descriptor comes out of the
 # branch in vector registers, and LLVM 23's loop over it never ended (s_and_not1_wrexec for the live pixels alone), which hung the ring
