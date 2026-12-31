@@ -57,6 +57,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Without the option: variable refresh's ignore-MSA bit is set again after a second display's link was trained for a larger mode, a
   DET share of 0 is never written, a deferred E-DDC segment is sent again, and sound follows the paravirtual port's mode switches. That
   ran on a Samsung 4K and a Lenovo 1080p at 144 Hz: sleep, display sleep, mode switches on both, a dropped pin and the game suite as before.
+- **A second display whose link training fails at start-up comes back by itself.** With `rdna4-qhd2` a monitor that answers late at start-up
+  is trained a second time; if that failed it stayed black until display sleep, and of two late monitors only one was remembered. It is
+  tried again after about 1, 3 and 7 s now, each monitor for itself (PR 243). And with or without the option: a second display lit once the
+  display clocks are up, whose link failed then, was connected at the next try without its modes, and macOS never showed it. Both seen on
+  the card with a training made to fail on a Lenovo; two late monitors at once were not tried.
 - **`rdna4-linkup=1`: the boot display's DisplayPort link trained up when a mode needs it** (PR 239, off by default). The firmware trains an
   AOC Q27G4ZR at HBR2, which carries 2560x1440 up to 165 Hz; with the option the modes of the monitor's largest link are offered, and a
   switch to one trains it (HBR3), with the old link and mode back if that fails. `2`: also a link the firmware left degraded, at start-up.
