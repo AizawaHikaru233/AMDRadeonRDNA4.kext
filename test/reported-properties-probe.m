@@ -1,5 +1,5 @@
 // reported-properties-probe: what Metal's objects say of themselves: a resource's hazard tracking, cache mode and options (asked for, by default,
-// from a heap), a pipeline's most threads a threadgroup, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
+// from a heap), a pipeline's most threads a threadgroup, an argument buffer's length, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
 // functions. Right on an M5 too. Exit 1 when something is reported wrong.
 //
 //   clang -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -framework Metal -framework Foundation test/reported-properties-probe.m -o reported-properties-probe
@@ -32,6 +32,8 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
 "kernel void staged(In in [[stage_in]], device float2 *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { o[i] = in.a * in.b; }\n"
 "kernel void plain(device float *p [[buffer(0)]], uint i [[thread_position_in_grid]]) { p[i] = i; }\n"
 "[[kernel, max_total_threads_per_threadgroup(96)]] void small(device float *p [[buffer(0)]], uint i [[thread_position_in_grid]]) { p[i] = i; }\n"
+"struct Row { packed_float3 a; device uint *b; }; struct Wide { float3 a; device uint *b; }; struct Rows { device uint *a; struct { device uint *b; packed_float3 c; } in; };\n"
+"kernel void rows(constant Row *r [[buffer(0)]], constant Wide *w [[buffer(1)]], constant Rows *n [[buffer(2)]], device float *o [[buffer(3)]]) { o[0] = r[1].a.x + w[1].a.x + n[1].in.c.x; }\n"
 "struct Pay { uint a; }; struct V { float4 p [[position]]; };\n"
 "using M = metal::mesh<V, void, 3, 1, topology::triangle>;\n"
 "[[object]] void ob(object_data Pay &pay [[payload]], mesh_grid_properties g, constant uint &n [[buffer(2)]]) { pay.a = n; g.set_threadgroups_per_grid(uint3(1)); }\n"
@@ -77,6 +79,10 @@ int main(void)
 		cd.maxTotalThreadsPerThreadgroup = 64;
 		is(@"most threads, the descriptor's", [d newComputePipelineStateWithDescriptor:cd options:0 reflection:nil error:&e].maxTotalThreadsPerThreadgroup, 64);
 		is(@"most threads, the function's", [d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"small"] error:&e].maxTotalThreadsPerThreadgroup, 96);
+		id<MTLFunction> rows = [lib newFunctionWithName:@"rows"];   // (an array's elements lie this far apart)
+		is(@"an argument buffer's length, packed_float3 first", [rows newArgumentEncoderWithBufferIndex:0].encodedLength, 24);
+		is(@"an argument buffer's length, float3 first", [rows newArgumentEncoderWithBufferIndex:1].encodedLength, 32);
+		is(@"an argument buffer's length, packed_float3 in a struct in it", [rows newArgumentEncoderWithBufferIndex:2].encodedLength, 32);
 		cd = [MTLComputePipelineDescriptor new];
 		cd.computeFunction = [lib newFunctionWithName:@"staged"];
 		MTLStageInputOutputDescriptor *in = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];

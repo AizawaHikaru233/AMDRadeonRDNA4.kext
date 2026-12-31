@@ -9620,15 +9620,43 @@ static id<MTLSamplerState> clampedSampler(id<MTLSamplerState> s, float lo, float
 
 // What Metal passes from a function's argument buffer to its encoder: -[_MTLFunction newArgumentEncoderWithBufferIndex:] reflects the
 // function, asks its device for a layout of the argument's struct type, and for an encoder with that layout (macOS 26.7.2). The compiler's
-// own offsets hold (bufferLayoutMatchesFrontEndLayout), so the struct type is all there is to keep.
+// own offsets hold (bufferLayoutMatchesFrontEndLayout), so the struct type is all there is to keep, but for the struct's size: the type does
+// not say what is packed, only the function's binding has it (argumentEncoderOf).
 @interface RDNA4MTLArgumentLayout : NSObject
 @property (strong) MTLStructType *structType;
+@property NSUInteger size;   // 0: not known
 @end
 @implementation RDNA4MTLArgumentLayout
 - (void)setStructType:(MTLStructType *)type withDevice:(id<MTLDevice>)device { self.structType = type; }
 - (BOOL)bufferLayoutMatchesFrontEndLayout { return YES; }
 RDNA4_ANSWER_MISSING
 @end
+
+// The size of the struct whose encoder this thread is asking a function for (the binding's alignment is a constant buffer's offset's, 256)
+static thread_local NSUInteger gArgumentSize;
+typedef id (*ArgumentEncoderOf)(id, SEL, NSUInteger, id *, id) __attribute__((ns_returns_retained));
+static ArgumentEncoderOf gRealArgumentEncoderOf;
+static id argumentEncoderOf(id self, SEL _cmd, NSUInteger index, id *reflection, id functionReflection) __attribute__((ns_returns_retained));
+static id argumentEncoderOf(id self, SEL _cmd, NSUInteger index, id *reflection, id functionReflection)
+{
+	for (MTLArgument *a in [functionReflection arguments])
+		if (a.type == MTLArgumentTypeBuffer && a.index == index)
+			gArgumentSize = a.bufferDataSize;
+	id encoder = gRealArgumentEncoderOf(self, _cmd, index, reflection, functionReflection);
+	gArgumentSize = 0;
+	return encoder;
+}
+static void argumentEncoderInstall(void)   // once a process, when its first device of ours is made
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		Method m = class_getInstanceMethod(objc_getClass("_MTLFunction"), sel_registerName("newArgumentEncoderWithBufferIndex:reflection:functionReflection:"));
+		if (!m)
+			return;
+		gRealArgumentEncoderOf = (ArgumentEncoderOf)method_getImplementation(m);
+		method_setImplementation(m, (IMP)argumentEncoderOf);
+	});
+}
 
 struct ArgumentSlot {
 	NSUInteger index, count, offset, stride;
@@ -9699,8 +9727,7 @@ static NSUInteger alignedTo(NSUInteger n, NSUInteger alignment) { return (n + al
 			return nil;
 	_device = device;
 	[self addStruct:type at:0 index:0 size:&_length alignment:&_alignment];
-	if (size && alignment)
-		_length = size, _alignment = alignment;
+	_length = size ?: _length, _alignment = alignment ?: _alignment;
 	std::sort(_slots.begin(), _slots.end(), [](const ArgumentSlot &a, const ArgumentSlot &b) { return a.index < b.index; });
 	return self;
 }
@@ -9717,7 +9744,7 @@ static NSUInteger alignedTo(NSUInteger n, NSUInteger alignment) { return (n + al
 		const NSUInteger n = [self addType:m.dataType struct:m.structType array:m.arrayType pointer:m.pointerType at:base + m.offset
 		                             index:index + m.argumentIndex size:&bytes alignment:&align];
 		// ponytail: reflection has no packed types. One shows by where it or the next member lies; a packed_float3 at a multiple of 16
-		// with room behind it is taken for a float3, and the struct may come out up to 12 bytes longer (its size is not passed here)
+		// with room behind it is taken for a float3, and the struct may come out longer where its own size is not known
 		if (m.dataType != MTLDataTypeStruct && m.dataType != MTLDataTypeArray && (m.offset % align || (i + 1 < members.count && m.offset + bytes > members[i + 1].offset))) {
 			const ArgumentLayout l = argumentLayout(m.dataType);
 			bytes = l.packed, align = l.scalar;
@@ -18658,6 +18685,7 @@ static void abortStack(int sig)
 	}
 	glSurfacesInstall();   // (a GL process: before SkyLight binds its window surfaces)
 	superResolutionInstall();
+	argumentEncoderInstall();
 	rdna4RegisterVideoDecoders(service);
 	IOObjectRetain(service);
 	_service = service;
@@ -21850,14 +21878,15 @@ static id computeReflection(RDNA4MTLDevice *device, id<MTLFunction> function, MT
 - (id)newIndirectArgumentBufferLayoutWithStructType:(MTLStructType *)type
 {
 	RDNA4MTLArgumentLayout *layout = [RDNA4MTLArgumentLayout new];
-	layout.structType = type;
+	layout.structType = type, layout.size = gArgumentSize;
 	return layout;
 }
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithLayout:(id)layout
 {
 	if (![layout isKindOfClass:[RDNA4MTLArgumentLayout class]])
 		return nil;
-	return [[RDNA4MTLArgumentEncoder alloc] initWithDevice:self structType:((RDNA4MTLArgumentLayout *)layout).structType size:0 alignment:0];
+	RDNA4MTLArgumentLayout *l = layout;
+	return [[RDNA4MTLArgumentEncoder alloc] initWithDevice:self structType:l.structType size:l.size alignment:0];
 }
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferBinding:(id<MTLBufferBinding>)binding
 {

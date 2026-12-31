@@ -15,6 +15,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
   pipeline's maximum, which is even; it went up to the maximum, which gave extra vertices. And the factor scale is taken as a half: 0.1 or
   1.37 moved the points a little. 2400 random tessellated draws: no vertex and no pixel differs from the M5's (155 of 800 had other
   vertices before, none another pixel). Two such cases are in `test/tessellation-probe.mm`.
+- **Values read from the wrong place beside bytes.** A shader that reads bytes at `p + 3 * i` (a `packed_uchar3`, say) and a 32-bit value
+  at `p + 4 * i` with the same `i` got another value for most `i`, and 16-bit reads could go wrong the same way. LLVM loads it from
+  `(p + 3 * i) + i`, a base and an offset that are not aligned while their sum is, and the card drops the low bits of each part:
+  measured on the RX 9070 XT. The LLVM we build splits an address only where each part is aligned now (`llvm-smem-alignment.patch`).
+  2000 random programs with 16935 loads are right on an M5 and on the card; `test/translator-test.sh` checks the pattern.
+- **Arrays of argument buffers with packed members.** `encodedLength` came out too long where a `packed_float3` or the like could be taken
+  for a `float3` (32 bytes for `{ packed_float3 a; device uint *b; }`, not 24), as Metal's reflection does not tell them apart. All
+  elements but the first were then written to the wrong place, and a shader that followed such a pointer stopped on a memory violation.
+  The length is the function's own now. Random argument buffers found both: 1600 layouts, 19250 members, on an M5 and on the card, the
+  length wrong in 19 layouts and 2 members read wrong before, none now.
 - **`rdna4-qhd2=<1-3>`: a second 2560x1440 DisplayPort monitor above 60 Hz** (PR 240, off by default). Such a monitor was lit from the 1080p
   table, which stops its modes at 5/4 of that table's pixel clock, and its EDID was read in two blocks, while 165 Hz and more are often in
   a DisplayID block after those. With the option it is lit from a 2560x1440 table and its EDID read in four blocks: `1` up to 144 Hz, `2`

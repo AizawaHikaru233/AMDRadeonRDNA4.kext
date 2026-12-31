@@ -1,0 +1,30 @@
+Scalar loads: an address is only split where each part is as aligned as the load has to be, 4 bytes for a dword or more, 2 for 16 bits.
+
+The card ignores the low bits of the base and of each offset of a scalar load, not of their sum (measured on an RX 9070 XT, 2026-12-31:
+S_LOAD_B32 with a base at +2 and an offset of 2 read the dword at +0; 16-bit loads went wrong the same way). LLVM 23 looks at the sum's
+alignment alone, and straight-line strength reduction makes p + 4 * i of a p + 3 * i that is there already, plus i: a value read beside
+bytes at the same index came from the wrong place. src/gpubundle/helpers/air2amdgpu/build.sh applies it to the LLVM it builds for the helper.
+
+--- a/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AMDGPU/AMDGPUISelDAGToDAG.cpp
+@@ -2613,6 +2613,20 @@
+   if (SelectSMRDBaseOffset(N, Addr, SBase, SOffset, Offset, Imm32Only,
+                            /* IsBuffer */ false, /* HasSOffset */ false,
+                            /* ImmOffset */ 0, ScaleOffset)) {
++    // The card aligns the base and each offset of a load on their own, not
++    // their sum: to 4 bytes for a dword or more, to 2 for 16 bits.
++    unsigned Align = 1;
++    for (const SDNode *User : Addr->users())
++      if (const auto *Mem = dyn_cast<MemSDNode>(User))
++        Align = std::max<unsigned>(
++            Align, std::min<uint64_t>(
++                       4, Mem->getMemoryVT().getStoreSize().getFixedValue()));
++    const auto *Imm = Offset ? dyn_cast<ConstantSDNode>(*Offset) : nullptr;
++    if ((Imm && Imm->getSExtValue() % Align) ||
++        (SOffset && !(ScaleOffset && *ScaleOffset) &&
++         CurDAG->computeKnownBits(*SOffset).countMinTrailingZeros() <
++             Log2_32(Align)))
++      return false;
+     SBase = Expand32BitAddress(SBase);
+     return true;
+   }

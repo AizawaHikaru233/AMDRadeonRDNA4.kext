@@ -122,6 +122,41 @@ if [ -x "$OBJDUMP" ]; then
 	"$OBJDUMP" -d --mcpu=gfx1201 "$T/negative.out" 2> /dev/null | grep -q "cvt.*-1\.0" || { echo "translator-test: FAIL: negative: the -1 is gone"; fail=1; }
 fi
 
+# the dword at p + 4 * i beside bytes at p + 3 * i: LLVM 23 loaded it from (p + 3 * i) + i, whose parts the card rounds down
+# on their own, to dwords or, for 16 bits, to 2 bytes
+cat > "$T/bytes.ll" <<'LL'
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v27-apple-macosx15.0.0"
+define void @k(ptr addrspace(1) %p, ptr addrspace(2) %n, ptr addrspace(1) %o) {
+  %i = load i32, ptr addrspace(2) %n, align 4
+  %at = zext i32 %i to i64
+  %three = mul nuw nsw i64 %at, 3
+  %q = getelementptr inbounds i8, ptr addrspace(1) %p, i64 %three
+  %b = load i8, ptr addrspace(1) %q, align 1
+  %four = shl nuw nsw i64 %at, 2
+  %r = getelementptr inbounds i8, ptr addrspace(1) %p, i64 %four
+  %d = load i32, ptr addrspace(1) %r, align 4
+  %e = zext i8 %b to i32
+  %s = add i32 %d, %e
+  store i32 %s, ptr addrspace(1) %o, align 4
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{ptr @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 1, !"air.arg_type_align_size", i32 1, !"air.arg_type_name", !"uchar", !"air.arg_name", !"p"}
+!4 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"n"}
+!5 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"o"}
+LL
+sed 's/%d = load i32, ptr addrspace(1) %r, align 4/%h = load i16, ptr addrspace(1) %r, align 4/; s/%e = zext i8 %b to i32/%e = zext i8 %b to i32\
+  %d = zext i16 %h to i32/' "$T/bytes.ll" > "$T/bytes16.ll"
+for k in bytes bytes16; do
+	check $k ok
+	[ -x "$OBJDUMP" ] && "$OBJDUMP" -d --mcpu=gfx1201 "$T/$k.out" 2> /dev/null | grep -q "s_load_[bu][13][62] s[0-9]*, s\[[0-9:]*\], s[0-9]" &&
+		echo "translator-test: FAIL: $k: an address in parts that are no multiple of the load's size" && fail=1
+done
+
 # a fragment shader that writes a texture in a branch, samples (whole quads) and writes again: the texture's descriptor comes out of the
 # branch in vector registers, and LLVM 23's loop over it never ended (s_and_not1_wrexec for the live pixels alone), which hung the ring
 cat > "$T/quads.ll" <<'LL'
