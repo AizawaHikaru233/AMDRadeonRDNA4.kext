@@ -318,6 +318,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-pvscaled=0` | 모니터보다 큰 스케일 모드를 쓰지 않는다. |
 | `rdna4-pvfast=0` | 각 크기를 가장 빠른 주사율이 아니라 60 Hz에 가장 가까운 주사율로 쓴다. |
 | `rdna4-linkup=1` | 모드에 필요할 때 부팅 디스플레이의 DisplayPort 링크를 모니터의 최대(HBR3)까지 트레이닝한다(200 Hz와 240 Hz의 2560x1440용); `2`: 펌웨어가 저하된 상태로 남긴 링크도 시작할 때 트레이닝한다(기본값: 꺼짐). |
+| `rdna4-qhd2=<1-3>` | 두 번째 2560x1440 DisplayPort 모니터를 60 Hz보다 높게 사용한다: 1은 144 Hz까지, 2는 165 Hz까지, 3은 링크가 감당하는 만큼(기본값: 꺼짐). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | kext 자체가 아닌 펌웨어의 디스플레이 펌웨어를 쓴다; 디스플레이 엔진을 처음부터 시작하지 않고 펌웨어가 남긴 상태 그대로 쓴다; 리셋된 카드에서 실제 콜드 스타트를 한다. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | 전원 관리 펌웨어에 요청하는 클럭 최솟값(`rdna4-dispclk=0`: 클럭을 건드리지 않으며 4K는 쓸 수 없다). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | 컴퓨트 작업이 실행되는 위치(2, 기본값: 풀에서 할당한 주소 공간, 앱마다 하나; 1: 공유 커널 큐 2개와 주소 공간 8개); 멈춘 작업으로부터의 복구를 끈다. |

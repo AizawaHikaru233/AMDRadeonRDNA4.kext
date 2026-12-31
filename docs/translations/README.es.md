@@ -449,6 +449,7 @@ opción predeterminada).
 | `rdna4-pvscaled=0` | Sin modos escalados mayores que el monitor. |
 | `rdna4-pvfast=0` | Cada tamaño a la frecuencia más cercana a 60 Hz, no a la más rápida. |
 | `rdna4-linkup=1` | El enlace DisplayPort de la pantalla de arranque se entrena hasta el mayor del monitor (HBR3) cuando un modo lo necesita, para 2560x1440 a 200 y 240 Hz; `2`: también, al arrancar, un enlace que el firmware dejó degradado (desactivado por defecto). |
+| `rdna4-qhd2=<1-3>` | Un segundo monitor DisplayPort de 2560x1440 por encima de 60 Hz: 1 hasta 144 Hz, 2 hasta 165 Hz, 3 hasta lo que admite su enlace (desactivado por defecto). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | El firmware de pantalla del firmware, no el propio del kext; el motor de pantalla tal como lo dejó el firmware, no iniciado desde cero; un arranque en frío real desde una tarjeta reiniciada. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Los mínimos de reloj que se piden al firmware de gestión de energía (`rdna4-dispclk=0`: relojes sin tocar, sin 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Dónde se ejecutan los trabajos de cómputo (2, el predeterminado: espacios de direcciones de un grupo, uno por aplicación; 1: dos colas de kernel compartidas y ocho espacios de direcciones); recuperación de un trabajo colgado desactivada. |

@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **`rdna4-qhd2=<1-3>`: a second 2560x1440 DisplayPort monitor above 60 Hz** (PR 240, off by default). Such a monitor was lit from the 1080p
+  table, which stops its modes at 5/4 of that table's pixel clock, and its EDID was read in two blocks, while 165 Hz and more are often in
+  a DisplayID block after those. With the option it is lit from a 2560x1440 table and its EDID read in four blocks: `1` up to 144 Hz, `2`
+  up to 165 Hz, `3` up to what its link carries. 2560x1440 at 240 Hz on two AOC Q27G4ZR by its author; I have no such second monitor.
+  Without the option: variable refresh's ignore-MSA bit is set again after a second display's link was trained for a larger mode, a
+  DET share of 0 is never written, a deferred E-DDC segment is sent again, and sound follows the paravirtual port's mode switches. That
+  ran on a Samsung 4K and a Lenovo 1080p at 144 Hz: sleep, display sleep, mode switches on both, a dropped pin and the game suite as before.
 - **`rdna4-linkup=1`: the boot display's DisplayPort link trained up when a mode needs it** (PR 239, off by default). The firmware trains an
   AOC Q27G4ZR at HBR2, which carries 2560x1440 up to 165 Hz; with the option the modes of the monitor's largest link are offered, and a
   switch to one trains it (HBR3), with the old link and mode back if that fails. `2`: also a link the firmware left degraded, at start-up.

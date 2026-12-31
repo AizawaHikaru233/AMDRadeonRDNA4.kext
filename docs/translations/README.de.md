@@ -446,6 +446,7 @@ Standard ab).
 | `rdna4-pvscaled=0` | Keine skalierten Modi, die größer als der Monitor sind. |
 | `rdna4-pvfast=0` | Jede Größe mit der Bildwiederholrate, die 60 Hz am nächsten liegt, nicht mit ihrer höchsten. |
 | `rdna4-linkup=1` | Der DisplayPort-Link des Boot-Displays wird auf den größten des Monitors (HBR3) hochtrainiert, wenn ein Modus ihn braucht, für 2560x1440 mit 200 und 240 Hz; `2`: beim Start auch ein Link, den die Firmware herabgesetzt hinterlassen hat (standardmäßig aus). |
+| `rdna4-qhd2=<1-3>` | Ein zweiter 2560x1440-Monitor an DisplayPort mit mehr als 60 Hz: 1 bis 144 Hz, 2 bis 165 Hz, 3 bis zu dem, was sein Link trägt (standardmäßig aus). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Die Display-Firmware der Firmware statt der eigenen des Kexts; die Display-Engine so, wie die Firmware sie hinterlassen hat, nicht von Grund auf gestartet; ein echter Kaltstart aus einer zurückgesetzten Karte. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Die bei der Power-Management-Firmware angeforderten Mindesttakte (`rdna4-dispclk=0`: Takte unangetastet, kein 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Wo Compute-Jobs laufen (2, der Standard: Adressräume aus einem Pool, einer pro App; 1: zwei gemeinsame Kernel-Queues und acht Adressräume); Wiederherstellung nach einem hängenden Job aus. |

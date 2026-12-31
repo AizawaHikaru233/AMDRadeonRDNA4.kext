@@ -449,6 +449,7 @@ Allar án bandstriks í byrjun (`name=1`). Eiginleikarnir hér að ofan eru sjá
 | `rdna4-pvscaled=0` | Engir skalaðir skjáhamir stærri en skjárinn. |
 | `rdna4-pvfast=0` | Hver stærð á þeirri endurnýjunartíðni sem næst er 60 Hz, ekki þeirri hröðustu. |
 | `rdna4-linkup=1` | DisplayPort-tengill ræsiskjásins þjálfaður upp í þann stærsta sem skjárinn styður (HBR3) þegar hamur þarf á því að halda, fyrir 2560x1440 á 200 og 240 Hz; `2`: einnig, við ræsingu, tengill sem fastbúnaðurinn skildi eftir skertan (sjálfgefið slökkt). |
+| `rdna4-qhd2=<1-3>` | Annar 2560x1440-skjár á DisplayPort yfir 60 Hz: 1 upp í 144 Hz, 2 upp í 165 Hz, 3 upp í það sem tengillinn ber (sjálfgefið slökkt). |
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Skjáfastbúnaðurinn úr fastbúnaði kortsins, ekki eigin skjáfastbúnaður kextsins; skjávélin eins og fastbúnaðurinn skildi við hana, ekki ræst frá grunni; raunveruleg kaldræsing frá endurstilltu korti. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Lágmarksklukkur sem orkustjórnunarfastbúnaðurinn er beðinn um (`rdna4-dispclk=0`: klukkurnar látnar óhreyfðar, ekkert 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Hvar reiknivinnslur (jobs) keyra (2, sjálfgefið: vistfangarými úr safni, eitt á hvert forrit; 1: tvær sameiginlegar kjarnabiðraðir og átta vistfangarými); endurheimt eftir vinnslu sem hangir af. |

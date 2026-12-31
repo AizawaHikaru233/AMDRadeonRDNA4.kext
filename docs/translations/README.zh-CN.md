@@ -317,6 +317,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-pvscaled=0` | 不提供大于显示器的缩放模式。 |
 | `rdna4-pvfast=0` | 每种尺寸使用最接近 60 Hz 的刷新率，而不是最高刷新率。 |
 | `rdna4-linkup=1` | 当某个模式需要时，将启动显示器的 DisplayPort 链路训练到显示器支持的最大链路（HBR3），用于 200 Hz 和 240 Hz 的 2560x1440；`2`：启动时也会训练固件留下的降级链路（默认关闭）。 |
+| `rdna4-qhd2=<1-3>` | 第二台 2560x1440 DisplayPort 显示器以高于 60 Hz 运行：1 最高 144 Hz，2 最高 165 Hz，3 最高到其链路所能承载的刷新率（默认关闭）。 |
 | `rdna4-dmubload=0`、`rdna4-dcninit=0`、`rdna4-coldboot=1` | 使用固件自带的显示固件，而非 kext 自己的；显示引擎保持固件留下的状态，而非从零启动；从重置后的显卡真正冷启动。 |
 | `rdna4-dispclk=<MHz>`、`rdna4-dcfclk=<MHz>`、`rdna4-uclk=<MHz>`、`rdna4-fclk=<MHz>` | 向电源管理固件请求的频率下限（`rdna4-dispclk=0`：不干预频率，没有 4K）。 |
 | `rdna4-vmshared=<0-2>`、`rdna4-hang=0` | 计算任务在哪里运行（2，默认：从地址空间池中分配，每个应用一个；1：两个共享内核队列和八个地址空间）；关闭挂起任务的恢复。 |
