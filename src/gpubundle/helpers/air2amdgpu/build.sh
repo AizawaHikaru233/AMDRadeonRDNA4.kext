@@ -22,7 +22,7 @@ mkdir -p "$B"
 library() {   # <path without .c> <optimisation flags>
 	local n; n=$(basename "$1")
 	[ ! -f "$1.h" ] || [ "$1.c" -nt "$1.h" ] || return 0
-	"$LLVM/bin/clang" -x c -target amdgcn-amd-amdhsa -mcpu=gfx1201 $2 -Wno-everything -nogpulib -ffreestanding -emit-llvm -c "$1.c" -o "$B/$n.bc"
+	"$LLVM/bin/clang" -x c -target amdgcn-amd-amdhsa -mcpu=gfx1201 $2 -Wno-everything -nogpulib -ffreestanding -Isrc/kext/include -emit-llvm -c "$1.c" -o "$B/$n.bc"
 	python3 - "$B/$n.bc" "$1.h" "$1" <<'PY'
 import sys
 binf, out, src = sys.argv[1:]

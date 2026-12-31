@@ -5,6 +5,18 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Shader validation.** With `MTL_SHADER_VALIDATION=1` in an app's environment, a shader's read, write or atomic outside its buffer is
+  left out (a read gives 0) and reported in the command buffer's `logs`: the kind of access and its offset, the buffer, the encoder, the
+  function, and the file, line and column when the library was compiled from source or with `-gline-tables-only`. A buffer that is not bound
+  and threadgroup memory are checked too, in kernels, vertex and fragment functions. The translator puts the checks in; Metal's own come
+  from Apple's compiler, and until now a program did no work at all with the setting on. Off by default, with no change to a
+  shader then. `MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1` prints the reports.
+  - Not checked: textures, a function's own local arrays, and an address in no buffer the app still has. A shader that writes outside its
+    buffer no longer does with the setting on, so a crash of the graphics from one can be looked into without another.
+  - `test/shader-validation-probe.m`: 16 faults, each reported with the M5's offset, line and column, 0 wrong on both.
+  - On the RX 9070 XT, macOS Tahoe 26.6.2: every other probe gives the same answer with the setting on as without it, save one that runs into
+    its own time limit: a very large kernel of Metal Performance Shaders takes 23 s to translate with checks. Restart, sleep and muted suite
+    clean with it off; 519 shaders translate to the same code as before.
 - **Metal's objects say what they are.** Every property of every Metal object, read on an M5 and on the card: buffers, textures, heaps and
   indirect command buffers gave their storage mode alone as their options, and nothing of the hazard tracking or cache mode asked for;
   `maxTotalThreadsPerThreadgroup` was 1024 whatever the descriptor or the function's attribute said; the reflection of a kernel had no
@@ -291,8 +303,6 @@ otherwise). The newest version is on top. How versions and branches work is in `
 - **Metal 3 methods that were missing**: shader logging (`MTLLogState`, `os_log` in shaders), shared texture handles, memory owners
   (`setOwnerWithIdentity:`), errors that name the encoder that failed, the limits a render pipeline reports, sampler settings with
   their own level-of-detail range for mesh and object functions, and what Metal's API validation asks a driver.
-  - `MTL_SHADER_VALIDATION=1` runs but reports nothing on this driver, so a command buffer's `logs` stay empty: Metal's own compiler puts
-    those checks into the shader, and this driver translates shaders itself.
   - On the RX 9070 XT, macOS Tahoe 26.6.2: `metal3-gaps-probe` and `shader-log-probe` 0 wrong, both of Metal's validation layers run, every
     other probe as before, muted suite clean.
 - **5120x1440 monitors get their native size at 60 Hz** (issue 193; not yet run on such a monitor). The rule for request timings goes to

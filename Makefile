@@ -396,7 +396,7 @@ $(HOST)/test-gputimeline: test/test-gputimeline.cpp src/kext/compute/gputimeline
 $(HOST)/test-ray-tree: test/test-ray-tree.cpp src/gpubundle/driver/RDNA4RayTree.h src/gpubundle/helpers/air2amdgpu/rtlib.c src/gpubundle/helpers/air2amdgpu/rtquery.h \
 		src/gpubundle/helpers/air2amdgpu/rtcurve.h
 	@mkdir -p $(HOST)
-	$(CXX) -std=c++17 -O1 -w -fsanitize=undefined -Isrc/gpubundle/driver -Isrc/gpubundle/helpers/air2amdgpu test/test-ray-tree.cpp -o $@
+	$(CXX) -std=c++17 -O1 -w -fsanitize=undefined -Isrc/gpubundle/driver -Isrc/gpubundle/helpers/air2amdgpu -Isrc/kext/include test/test-ray-tree.cpp -o $@
 
 $(HOST)/test-async: test/test-async.cpp src/gpubundle/driver/RDNA4Async.h
 	@mkdir -p $(HOST)

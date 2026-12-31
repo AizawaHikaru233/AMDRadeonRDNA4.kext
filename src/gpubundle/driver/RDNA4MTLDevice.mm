@@ -336,6 +336,8 @@ static void missingCall(id obj, NSInvocation *inv)
 @end
 
 @interface _MTLDevice : NSObject   // Metal's own base class (exported by Metal.framework)
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error;
+- (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options completionHandler:(MTLNewLibraryCompletionHandler)done;
 - (id)compiler;
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error;
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error;
@@ -1188,6 +1190,19 @@ static BOOL isWindowServer(void)
 	return ws;
 }
 
+// Shader validation, as Metal's own takes it from the environment: the app's shaders with checks (kChecked), what they find in the command
+// buffer's logs (readChecks). For them: every buffer whose address was asked for, by that address, and the checked functions with their lines, by
+// number. The app's buffers are used where they are meanwhile, not as copies the checks would not know (cardCopiesOn, rereadOn).
+static BOOL validating(void)
+{
+	static const BOOL on = getenv("MTL_SHADER_VALIDATION") && atoi(getenv("MTL_SHADER_VALIDATION")) && !isWindowServer();
+	return on;
+}
+struct CheckedFunction { id<MTLFunction> function; NSArray<NSString *> *sites; };
+static std::mutex gCheckedLock;
+static std::multimap<uint64_t, __unsafe_unretained RDNA4MTLBuffer *> gCheckedBuffers;
+static std::unordered_map<uint32_t, CheckedFunction> gCheckedFunctions;
+
 static int asyncMode(void)
 {
 	static const int mode = getenv("RDNA4_ASYNC") && !isWindowServer() ? atoi(getenv("RDNA4_ASYNC")) : 0;
@@ -1730,7 +1745,7 @@ constexpr uint64_t kCardMin = 1 << 20, kCardMax = 8ull << 30;   // a buffer's le
 
 static BOOL cardCopiesOn(void)
 {
-	static const BOOL on = (!getenv("RDNA4_CARDCOPY") || atoi(getenv("RDNA4_CARDCOPY"))) && !isWindowServer();
+	static const BOOL on = (!getenv("RDNA4_CARDCOPY") || atoi(getenv("RDNA4_CARDCOPY"))) && !isWindowServer() && !validating();
 	return on && !gClPrograms.load();
 }
 
@@ -1779,6 +1794,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	std::atomic<bool> _hasDirty;
 	std::atomic<bool> _newZeros;   // nothing but a new buffer's zeros, or they and what the CPU wrote since
 	std::atomic<bool> _gpuDirty, _reachable;
+	std::atomic<uint64_t> _checked;   // its address in gCheckedBuffers, 0: not there
 	BOOL _inDirtyList;
 	BOOL _stageChunk;
 	uint64_t _l2UsedGen;
@@ -2143,8 +2159,23 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	os_unfair_lock_unlock(&_importLock);
 }
 
+- (void)checkAt:(uint64_t)address __attribute__((objc_direct))   // (it may have moved since the last time)
+{
+	std::lock_guard<std::mutex> hold(gCheckedLock);
+	const auto same = gCheckedBuffers.equal_range(_checked);
+	for (auto i = same.first; i != same.second; i++)
+		if (i->second == self) {
+			gCheckedBuffers.erase(i);
+			break;
+		}
+	if ((_checked = address))
+		gCheckedBuffers.insert({ address, self });
+}
+
 - (void)dealloc
 {
+	if (_checked)
+		[self checkAt:0];
 	if (_unseen)
 		gUnseenBytes -= ((_length ?: 1) + 4095) & ~4095ull;
 	if (_imported && !isWindowServer()) {
@@ -2258,6 +2289,8 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	if (_unseen && calledByApp(__builtin_return_address(0)))
 		[self seen];
 	[self ensureImported];
+	if (validating() && _buf.gpu && _checked != _buf.gpu + _lead)
+		[self checkAt:_buf.gpu + _lead];
 	return _buf.gpu + _lead;
 }
 - (const rdna4_buffer_t *)runtimeBuffer { [self ensureImported]; return &_buf; }
@@ -6716,6 +6749,7 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 // radv_is_dual_src_enabled), or both sources' lanes, exchanged for the blender, are drawn as they are. 0 for nearly every pipeline, and for
 // every other stage.
 enum { kAlphaToOne = 1, kAlphaInZ = 2, kSecondSource = 8,
+       kChecked = 16,   // (any stage's: shader validation's checks in it)
        kLargeGroups = 4 };   // (in the same place, a kernel's: for groups of up to 1024 threads whatever it spills, -forLargeGroups)
 static unsigned alphaOf(MTLRenderPipelineDescriptor *desc)
 {
@@ -6903,8 +6937,8 @@ static void shaderCacheWrite(NSString *file, NSData *blob, uint32_t buffers)
 // functions: not kept).
 // The same function asked for by several threads at once (a game's pipelines compiled in parallel share vertex functions) is translated by the
 // first; the others wait for its result, also a failed one.
-static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
-                                  unsigned colours = 0)
+static NSError *translateFunctionOnce(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob,
+                                      uint32_t *buffers, unsigned colours)
 {
 	static NSMutableDictionary<NSString *, NSArray *> *done;
 	static NSMutableDictionary<NSString *, RDNA4Translation *> *running;   // by translationKey
@@ -6983,6 +7017,30 @@ static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFuncti
 	}
 	if (mine)
 		dispatch_group_leave(mine.finished);
+	return why;
+}
+
+// The same, with shader validation's checks when the app asked for them
+static NSError *translateFunction(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
+                                  unsigned colours = 0)
+{
+	const BOOL checked = validating() && ![(id)function isKindOfClass:[RDNA4MTLFunction class]];
+	NSError *why = translateFunctionOnce(function, linked, stage, alpha | (checked ? kChecked : 0), blob, buffers, colours);
+	if (why && checked)   // (what the checks need of it cannot be translated: without them)
+		why = translateFunctionOnce(function, linked, stage, alpha, blob, buffers, colours);
+	const NSUInteger head = sizeof RDNA4_MTLC_SITES + 8;
+	const NSRange at = checked && !why ? [*blob rangeOfData:[NSData dataWithBytes:RDNA4_MTLC_SITES length:sizeof RDNA4_MTLC_SITES] options:0
+	                                                  range:NSMakeRange(0, (*blob).length)] : NSMakeRange(NSNotFound, 0);
+	if (at.location == NSNotFound || at.location + head > (*blob).length)
+		return why;
+	uint32_t words[2];   // the function's number and its lines' bytes
+	[*blob getBytes:words range:NSMakeRange(at.location + sizeof RDNA4_MTLC_SITES, sizeof words)];
+	if (words[1] > (*blob).length - at.location - head)
+		return why;
+	const char *text = (const char *)(*blob).bytes + at.location + head;
+	NSString *lines = [[NSString alloc] initWithBytes:text length:strnlen(text, words[1]) encoding:NSUTF8StringEncoding];
+	std::lock_guard<std::mutex> hold(gCheckedLock);
+	gCheckedFunctions[words[0]] = { function, [lines componentsSeparatedByString:@"\n"] };
 	return why;
 }
 
@@ -7198,6 +7256,7 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		{ "RDNA4_ALLOW_SCRATCH", env & 2 ? "1" : NULL },   // (translatorEnv)
 		{ "RDNA4_AIR2AMDGPU_ALPHA", letters.empty() ? NULL : letters.c_str() },
 		{ "RDNA4_AIR2AMDGPU_GROUPS", alpha & kLargeGroups ? NULL : "512" },
+		{ "RDNA4_AIR2AMDGPU_CHECK", alpha & kChecked ? "1" : NULL },
 	};
 	std::string request;
 	std::vector<std::string> added;
@@ -8141,6 +8200,7 @@ typedef struct {
 	uint32_t textureMask[2];            // per stage, bit n: textures[stage][n] holds a T# (the others are not zeroed: DrawStep)
 	uint64_t patches;                   // a drawPatches' block (RDNA4_MTLC_TABLE_PATCHES), 0: vertices as they are
 	uint64_t log;                       // the command buffer's (RDNA4_MTLC_STATE_LOG), 0: none
+	uint64_t checks;                    // the encoder's (RDNA4_MTLC_STATE_CHECKS), 0: none
 	uint64_t visibility;                // a counting draw's record (kVisibilityRecord bytes), 0: not counted
 	uint64_t visibilityFor;             // the first record of its mode and offset: the draws one after the other with the same share one
 	uint8_t *visibilityBegun;           // set if the card counts into the draw's own record
@@ -9970,6 +10030,7 @@ struct DispatchStep {
 - (void)signpost:(NSString *)name;                      // (encoding) one of the encoder made last
 @property (nonatomic) id logState;                      // (MTLLogState: macOS 15) where its shaders' os_log messages go, nil: nowhere
 - (uint64_t)logAddress;                                 // (encoding) its log's, for their tables (RDNA4_MTLC_LOG_*), 0: none
+- (uint64_t)checksOf:(id<MTLCommandEncoder>)encoder;    // (encoding) shader validation's, for them too (struct rdna4_mtlc_checks), 0: none
 - (void)submit;                   // its steps onto the device's work queue
 - (void)record:(RDNA4Op)op;       // runs once the draws before it have finished
 // set*Bytes data: copied into a 256 KiB chunk of the command buffer's (256-byte aligned), so that thousands of them are not a buffer each
@@ -11146,7 +11207,12 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 			_cachedTableBuf = nil;
 			const uint64_t log = [_commandBuffer logAddress];
 			memcpy(table + RDNA4_MTLC_KERNEL_TABLE_LOG, &log, 8);
-			if (!anyTexture && !_groupMask && textures <= 16 && !log) {
+			const uint64_t checks = [_commandBuffer checksOf:self];
+			memcpy(table + RDNA4_MTLC_KERNEL_TABLE_CHECKS, &checks, 8);
+			for (int i = 0; checks && i < 16; i++)
+				if (_groupMask & (1u << i))
+					memcpy(table + RDNA4_MTLC_KERNEL_TABLE_GROUP_BYTES + 4 * i, &_groupLengths[i], 4);
+			if (!anyTexture && !_groupMask && textures <= 16 && !log && !checks) {
 				_cachedTableAddr = [(RDNA4MTLDevice *)self.device defaultComputeTable];
 			} else {
 				uint32_t spareImg[8];
@@ -11194,7 +11260,7 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 		// stay: the ring's round trip is a tenth of the queue's. RDNA4_BIGQUEUE=0: all on the ring.
 		static const BOOL bigQueue = !diagEnv("RDNA4_BIGQUEUE") || atoi(diagEnv("RDNA4_BIGQUEUE")) != 0;
 		const uint64_t threads = (uint64_t)step->groups[0] * step->groups[1] * step->groups[2] * step->size[0] * step->size[1] * step->size[2];
-		static const BOOL rereadOn = (!getenv("RDNA4_REREAD") || atoi(getenv("RDNA4_REREAD"))) && !isWindowServer();
+		static const BOOL rereadOn = (!getenv("RDNA4_REREAD") || atoi(getenv("RDNA4_REREAD"))) && !isWindowServer() && !validating();
 		if (rereadOn && !vramOnly && !indirect && pipeline.written != ~0u) {
 			uint64_t total = 0;
 			for (uint32_t i = 0; i < n && step->hosts < 4; i++) {
@@ -12884,6 +12950,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		d.scissor[2] = (uint32_t)_scissor.width, d.scissor[3] = (uint32_t)_scissor.height;
 		memcpy(d.blendColour, _blendColour, sizeof d.blendColour);
 		d.log = [_commandBuffer logAddress];
+		d.checks = [_commandBuffer checksOf:self];
 		memcpy(d.table, _addresses, sizeof d.table);
 		// Several attributes can share a buffer. Keep the pipeline immutable across draws and encoders.
 		d.dynamicAttributes = _pipeline.dynamicAttributes;
@@ -15201,6 +15268,19 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 		CFRelease(last);
 }
 
+// An access that shader validation left out (readChecks), and where in the source it is
+@interface RDNA4MTLFunctionLog : NSObject <MTLFunctionLog, MTLFunctionLogDebugLocation>
+@property (nonatomic, copy) NSString *encoderLabel, *functionName, *text;
+@property (nonatomic) id<MTLFunction> function;
+@property (nonatomic) NSURL *URL;
+@property (nonatomic) NSUInteger line, column;
+@end
+@implementation RDNA4MTLFunctionLog
+- (MTLFunctionLogType)type { return MTLFunctionLogTypeValidation; }
+- (id<MTLFunctionLogDebugLocation>)debugLocation { return self.line ? self : nil; }
+- (NSString *)description { return self.text; }
+@end
+
 // What a failed command buffer's error says of one of its encoders (MTLCommandBufferErrorOptionEncoderExecutionStatus)
 @interface RDNA4MTLEncoderInfo : NSObject <MTLCommandBufferEncoderInfo> {
 @public
@@ -15266,6 +15346,9 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	NSError *_runningError;            // (running:) the first
 	NSMutableArray<RDNA4MTLEncoderInfo *> *_encoders;   // in the order made; nil: not asked for (errorOptions)
 	id<MTLBuffer> _log;                // (logAddress)
+	id<MTLBuffer> _checks, _checkedRanges;   // (checksOf:, rangesForChecks)
+	NSMutableArray<NSArray *> *_checkedEncoders;   // {encoder, its block}, until it is done
+	NSArray<id<MTLFunctionLog>> *_reports;         // (readChecks)
 	// RDNA4_ASYNC (runBeside:): the dispatches as a compute job, one for each of _ops or it cannot be one; what it reaches (_holdsLock)
 	struct Beside { std::shared_ptr<DispatchStep> step; __unsafe_unretained RDNA4MTLComputePipeline *pipeline; NSArray<RDNA4MTLTexture *> *textures; bool barrier; };
 	std::vector<Beside> _beside;
@@ -15577,7 +15660,7 @@ static RDNA4MTLTexture *linearLike(RDNA4MTLTexture *t, NSUInteger width, NSUInte
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
 - (MTLCommandBufferStatus)status { return _status; }
 - (NSError *)error { return _error; }
-- (id<MTLLogContainer>)logs { return (id)@[]; }   // shader validation's messages, which Metal's own layer adds: an array, as it copies ours
+- (id<MTLLogContainer>)logs { return (id)(_reports ?: @[]); }   // shader validation's; an array, as Metal's own layer copies ours
 - (BOOL)isCommitted { return _status >= MTLCommandBufferStatusCommitted; }   // (Metal's API validation asks)
 - (void)pushDebugGroup:(NSString *)name { }
 - (void)popDebugGroup { }
@@ -16081,6 +16164,99 @@ enum { kLogRingHead = 20 };
 	}
 	_log = nil;
 }
+// Shader validation (MTL_SHADER_VALIDATION): what the checks in its shaders (air2amdgpu.cpp's AccessChecks) read and write
+enum { kMostReports = 1024 };
+- (uint64_t)checksOf:(id<MTLCommandEncoder>)encoder
+{
+	if (!validating())
+		return 0;
+	@synchronized(self) {
+		for (NSArray *one in _checkedEncoders.reverseObjectEnumerator)
+			if (one[0] == encoder)
+				return ((id<MTLBuffer>)one[1]).gpuAddress;
+		id<MTLDevice> device = _queue.device;
+		_checks = _checks ?: [device newBufferWithLength:sizeof(struct rdna4_mtlc_checks) + kMostReports * sizeof(struct rdna4_mtlc_report)
+		                                         options:MTLResourceStorageModeShared];
+		const struct { uint64_t checks; uint32_t encoder, zero; } block = { _checks.gpuAddress, (uint32_t)_checkedEncoders.count, 0 };
+		id<MTLBuffer> made = _checks.contents ? [device newBufferWithBytes:&block length:sizeof block options:MTLResourceStorageModeShared] : nil;
+		if (!made)
+			return 0;
+		[_checkedEncoders ?: (_checkedEncoders = [NSMutableArray array]) addObject:@[ encoder, made ]];
+		return made.gpuAddress;
+	}
+}
+- (void)rangesForChecks   // (at its commit)
+{
+	auto *checks = (struct rdna4_mtlc_checks *)_checks.contents;
+	if (!checks)
+		return;
+	const uint64_t spare = [(RDNA4MTLDevice *)self.device spareBuffer];   // what an unbound slot has: a buffer too short for anything
+	std::vector<std::pair<uint64_t, uint64_t>> all = { { spare, spare + 1 } };
+	{
+		std::lock_guard<std::mutex> hold(gCheckedLock);
+		for (const auto &one : gCheckedBuffers)
+			all.push_back({ one.first, one.first + one.second.length });
+	}
+	std::sort(all.begin(), all.end());
+	size_t n = 0;
+	for (const auto &one : all)   // those that share memory (a placement heap's) as one
+		if (n && one.first < all[n - 1].second)
+			all[n - 1].second = MAX(all[n - 1].second, one.second);
+		else
+			all[n++] = one;
+	_checkedRanges = [_queue.device newBufferWithBytes:all.data() length:n * sizeof all[0] options:MTLResourceStorageModeShared];
+	checks->ranges = _checkedRanges.gpuAddress;
+	checks->count = checks->ranges ? (uint32_t)n : 0;
+	checks->room = kMostReports;
+}
+- (void)readChecks   // (once it is done)
+{
+	const auto *checks = (const struct rdna4_mtlc_checks *)_checks.contents;
+	const auto *report = (const struct rdna4_mtlc_report *)(checks + 1);
+	const uint64_t spare = checks && checks->used ? [(RDNA4MTLDevice *)self.device spareBuffer] : 0;
+	NSMutableArray<id<MTLFunctionLog>> *reports = [NSMutableArray array];
+	NSMutableSet<NSString *> *seen = [NSMutableSet set];   // a place once an encoder, not for each of its threads
+	for (uint32_t i = 0; checks && i < MIN(checks->used, checks->room); i++, report++) {
+		if (!report->written || report->encoder >= _checkedEncoders.count)
+			continue;
+		RDNA4MTLFunctionLog *log = [RDNA4MTLFunctionLog new];
+		log.encoderLabel = ((id<MTLCommandEncoder>)_checkedEncoders[report->encoder][0]).label;
+		NSString *buffer = @"none";
+		NSArray<NSString *> *site = nil;
+		{
+			std::lock_guard<std::mutex> hold(gCheckedLock);
+			const auto function = gCheckedFunctions.find(report->function);
+			if (function == gCheckedFunctions.end() || report->site >= function->second.sites.count)
+				continue;
+			log.function = function->second.function;
+			site = [function->second.sites[report->site] componentsSeparatedByString:@"\t"];
+			const auto known = gCheckedBuffers.find(report->start);
+			if (known != gCheckedBuffers.end())
+				buffer = [NSString stringWithFormat:@"%@, length:%lu", known->second.label ?: @"unnamed", (unsigned long)known->second.length];
+			else if (report->start == spare)
+				buffer = @"not bound";
+		}
+		NSString *place = [NSString stringWithFormat:@"%u %u %@", report->encoder, report->function, [site componentsJoinedByString:@" "]];
+		if (site.count < 6 || [seen containsObject:place])
+			continue;
+		[seen addObject:place];
+		if ([site[1] isEqual:@"threadgroup"])
+			buffer = @"threadgroup memory";
+		log.line = site[2].integerValue, log.column = site[3].integerValue, log.functionName = site[4];
+		log.URL = log.line ? [NSURL fileURLWithPath:site[5] isDirectory:NO] : nil;
+		const MTLFunctionType type = log.function.functionType;
+		log.text = [NSString stringWithFormat:@"Invalid %@ %@ at offset %llu, executing %s function: \"%@\"\nbuffer: %@\nencoder: \"%@\"\n\t* frame #0: %@() - %@:%lu:%lu\n",
+		                                      site[1], site[0], (unsigned long long)report->offset,
+		                                      type == MTLFunctionTypeVertex ? "vertex" : type == MTLFunctionTypeFragment ? "fragment" : "kernel", log.function.name, buffer,
+		                                      log.encoderLabel, site[4], site[5], (unsigned long)log.line, (unsigned long)log.column];
+		[reports addObject:log];
+		RLOG(@"RDNA4MTL: %@", log.text);
+		if (getenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR"))
+			fprintf(stderr, "%s\n", log.text.UTF8String);
+	}
+	_reports = reports;
+	_checks = _checkedRanges = nil, _checkedEncoders = nil;
+}
 // (once it is done) What it failed with, as Metal's own command buffers say it. `step`: the step that failed; NSNotFound: one of those the
 // card ran, seen only when they were waited for.
 - (NSError *)errorOf:(NSError *)why step:(NSUInteger)step
@@ -16199,6 +16375,7 @@ enum { kLogRingHead = 20 };
 		if ([r.commands editsIn:r.range] != r.edits)   // (none of its steps runs)
 			_splitError = rdna4Error(@"an indirect command buffer's commands changed between the encoding of their use and the commit", 0);
 	_replayed.clear();
+	[self rangesForChecks];
 	if (drawnBeforeScheduled()) {
 		RDNA4MTLDevice *device = (RDNA4MTLDevice *)self.device;
 		[self record:^NSError * { return [device drainGfx]; }];
@@ -16335,7 +16512,7 @@ static void eventOrSignaller(RDNA4AsyncLane *lane, async4::Lane on, id event, ui
 	else if (_queue.sinceDraw < kForgotten)
 		_queue.sinceDraw++;
 	const BOOL beside = !_beside.empty() && _queue.sinceDraw >= kForgotten && !lane->place(_besideLarge).ring && _besideOps == _ops.count &&
-	                    !_splits.count && !_drawables.count && !_writesSurface && !_refusedCounts && !_log && !_encoders && _samples.empty() && !_splitError && _besideBytes + 4 * (async4::kJobStartDwords + async4::kShareEndDwords + async4::kJobEndDwords) + 64 <= RDNA4AsyncLane::kSlab &&
+	                    !_splits.count && !_drawables.count && !_writesSurface && !_refusedCounts && !_log && !_checks && !_encoders && _samples.empty() && !_splitError && _besideBytes + 4 * (async4::kJobStartDwords + async4::kShareEndDwords + async4::kJobEndDwords) + 64 <= RDNA4AsyncLane::kSlab &&
 	                    !lane->timeline.open((__bridge const void *)_queue, async4::Lane::Gfx);
 	std::vector<async4::Wait> waits;
 	for (NSArray *e in events)
@@ -16667,6 +16844,7 @@ static void eventOrSignaller(RDNA4AsyncLane *lane, async4::Lane on, id event, ui
 				self->_error = heldWriteBackAll(device, NO);
 			self->_error = [self errorOf:self->_error step:failed];
 			[self readLog];
+			[self readChecks];
 			if (delayScheduled)
 				scheduledNow();
 			if (self->_handedOver) {   // (before the drawables are presented)
@@ -16825,6 +17003,7 @@ RDNA4_ANSWER_MISSING
 - (void)waitForDrawsAt:(NSUInteger)step { _waitsForDraws = YES; }
 - (void)signpost:(NSString *)name { [_whole signpost:name]; }
 - (uint64_t)logAddress { return [_whole logAddress]; }
+- (uint64_t)checksOf:(id<MTLCommandEncoder>)encoder { return [_whole checksOf:encoder]; }
 // (work queue) its steps', once they run as the command buffer's
 - (BOOL)refreshLate:(NSArray<RDNA4MTLTexture *> *)late { return [_whole refreshLate:late]; }
 - (void)drewInto:(RDNA4MTLTexture *)target { [_whole drewInto:target]; }
@@ -18670,6 +18849,53 @@ static void abortStack(int sig)
 	return [self initNativeWithAcceleratorPort:service];
 }
 
+// Metal puts its validation layer for older compilers over this device (MTLLegacySVDevice): it binds every buffer elsewhere and hands out
+// addresses that only a shader of its own compiler's understands, so programs computed nothing. This device checks itself: in that layer's place
+// what it would have been over, this device or API validation's over it.
+typedef id (*WrapInit)(__attribute__((ns_consumed)) id, SEL, id, id) __attribute__((ns_returns_retained));
+static WrapInit gLegacyInit;
+static id legacyInit(__attribute__((ns_consumed)) id self, SEL cmd, id base, id parent) __attribute__((ns_returns_retained));
+static id legacyInit(__attribute__((ns_consumed)) id self, SEL cmd, id base, id parent)
+{
+	id device = base;
+	while (device && ![device isKindOfClass:[RDNA4MTLDevice class]])
+		device = [device respondsToSelector:@selector(baseObject)] ? [device performSelector:@selector(baseObject)] : nil;
+	if (device)
+		return base;
+	return gLegacyInit(self, cmd, base, parent);
+}
+static void validationInstall(void)
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		if (!validating())
+			return;
+		dlopen("/System/Library/PrivateFrameworks/MetalTools.framework/MetalTools", RTLD_LAZY);
+		Method init = class_getInstanceMethod(NSClassFromString(@"MTLLegacySVDevice"), NSSelectorFromString(@"initWithBaseObject:parent:"));
+		if (init)
+			gLegacyInit = (WrapInit)method_setImplementation(init, (IMP)legacyInit);
+	});
+}
+
+// Shader validation says where in the source an access is: with the lines in a library made from source, as Metal's own layer asks for them
+static MTLCompileOptions *withLines(MTLCompileOptions *options)
+{
+	if (!validating())
+		return options;
+	options = [options copy] ?: [MTLCompileOptions new];
+	NSString *arguments = [options valueForKey:@"additionalCompilerArguments"];
+	[options setValue:[NSString stringWithFormat:@"%@ -debug-info-kind=line-tables-only", arguments ?: @""] forKey:@"additionalCompilerArguments"];
+	return options;
+}
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error
+{
+	return [super newLibraryWithSource:source options:withLines(options) error:error];
+}
+- (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options completionHandler:(MTLNewLibraryCompletionHandler)done
+{
+	[super newLibraryWithSource:source options:withLines(options) completionHandler:done];
+}
+
 - (instancetype)initNativeWithAcceleratorPort:(io_service_t)service
 {
 	self = [super init];
@@ -18686,6 +18912,7 @@ static void abortStack(int sig)
 	glSurfacesInstall();   // (a GL process: before SkyLight binds its window surfaces)
 	superResolutionInstall();
 	argumentEncoderInstall();
+	validationInstall();
 	rdna4RegisterVideoDecoders(service);
 	IOObjectRetain(service);
 	_service = service;
@@ -20800,6 +21027,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	memcpy((uint8_t *)misc + RDNA4_MTLC_STATE_INTO, d->into, sizeof d->into);
 	misc[(0x400 + RDNA4_MTLC_TABLE_PATCHES) / 8] = d->patches;
 	misc[RDNA4_MTLC_STATE_LOG / 8] = d->log;
+	misc[RDNA4_MTLC_STATE_CHECKS / 8] = d->checks;
 	// colour attachment 0 as an image, for shaders that read it (framebuffer fetch: RDNA4_MTLC_TABLE_FRAMEBUFFER). ponytail: a pixel the same
 	// draw covers twice reads its first write, not the value from before the draw (the PV host's reads a staged copy).
 	[beside && beside->at[0] ? beside->at[0] : t descriptor:(uint32_t *)((uint8_t *)misc + 0x800 + RDNA4_MTLC_TABLE_FRAMEBUFFER)];

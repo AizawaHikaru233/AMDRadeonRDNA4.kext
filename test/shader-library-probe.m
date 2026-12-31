@@ -136,7 +136,10 @@ int main(void)
 			}
 			CHECK(r && !wrong, "frexp and ilogb: %d of %d wrong", wrong, N);
 			const uint32_t *v = (const uint32_t *)run(@"kernel void k(device uint4 *o [[buffer(0)]], uint g [[thread_position_in_grid]], uint s [[thread_index_in_simdgroup]], uint n [[threads_per_simdgroup]]) { const uint group = g / n; o[g] = uint4(simd_any(group == 2 && s == 5), simd_all(group != 1 || s != 3), quad_any(g % 16 == 6), quad_all(g % 16 != 9)); }", NULL, NULL, nil, nil);
-			const float *w = run(@"kernel void k(device float *o [[buffer(0)]], uint n [[threads_per_simdgroup]]) { o[0] = n; }", NULL, NULL, nil, nil);   // (its buffer is another: v's stays)
+			uint32_t kept[N * 4] = {};   // (the next run gives the buffer back)
+			if (v)
+				v = memcpy(kept, v, sizeof kept);
+			const float *w = run(@"kernel void k(device float *o [[buffer(0)]], uint n [[threads_per_simdgroup]]) { o[0] = n; }", NULL, NULL, nil, nil);
 			(void)w;
 			wrong = 0;
 			for (int i = 0; v && i < N; i++) {

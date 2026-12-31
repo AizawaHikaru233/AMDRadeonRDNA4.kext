@@ -22,6 +22,7 @@
  * The ray goes into each instance's space unnormalised, so a hit's distance is the world's. An instance whose mask shares no bit with the ray's is skipped.
  * The tree is of the same nodes, over the instances' boxes in the world.
  */
+#include "rdna4mtlc.h"
 #include "rtcurve.h"
 #include "rtquery.h"
 
@@ -40,6 +41,47 @@ INLINE float lesser(float a, float b) { return __builtin_fminf(a, b); }
 INLINE float greater(float a, float b) { return __builtin_fmaxf(a, b); }
 
 typedef struct { float ox, oy, oz, dx, dy, dz; } Ray;
+
+// Shader validation (air2amdgpu.cpp's AccessChecks; rdna4mtlc.h has the layouts)
+typedef unsigned long ulong2 __attribute__((ext_vector_type(2)));
+typedef __attribute__((address_space(1))) struct rdna4_mtlc_checks Checks;
+typedef __attribute__((address_space(1))) const unsigned long gulong;
+
+// {start, end} of the buffer that `at` is in: nothing for a null pointer, everything where it is not known
+ulong2 rdna4_rt_buffer_of(unsigned long block, unsigned long at)
+{
+	const ulong2 everything = { 0, ~0ul };
+	if (!block)
+		return everything;
+	if (at < 4096)
+		return (ulong2){ 0, 0 };
+	const Checks *checks = (const Checks *)*(gulong *)block;
+	gulong *ranges = (gulong *)checks->ranges;
+	unsigned lo = 0, hi = checks->count;   // to the first that starts past it
+	while (lo < hi) {
+		const unsigned mid = (lo + hi) / 2;
+		if (ranges[2 * mid] <= at)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo && at < ranges[2 * lo - 1] ? (ulong2){ ranges[2 * lo - 2], ranges[2 * lo - 1] } : everything;
+}
+
+void rdna4_rt_report(unsigned long block, unsigned function, unsigned site, unsigned long start, unsigned long at)
+{
+	if (!block)
+		return;
+	Checks *checks = (Checks *)*(gulong *)block;
+	if (checks->used >= checks->room)
+		return;
+	const unsigned n = __scoped_atomic_fetch_add(&checks->used, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+	if (n >= checks->room)
+		return;
+	__attribute__((address_space(1))) struct rdna4_mtlc_report *r = (__attribute__((address_space(1))) struct rdna4_mtlc_report *)(checks + 1) + n;
+	r->function = function, r->site = site, r->encoder = ((guint *)block)[2], r->written = 1;
+	r->offset = at - start, r->start = start;
+}
 
 INLINE int finite(float f) { return (word(f) & 0x7fffffff) < 0x7f800000; }
 

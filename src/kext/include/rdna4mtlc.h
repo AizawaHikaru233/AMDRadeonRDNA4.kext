@@ -143,6 +143,20 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
 #define RDNA4_MTLC_LOG_LEVEL 4u
 #define RDNA4_MTLC_LOG_USED 8u
 #define RDNA4_MTLC_LOG_RECORDS 16u
+/* Shader validation (MTL_SHADER_VALIDATION, the native driver's only): beside the log's address the u64 address of the encoder's block, 0: no
+ * checks. The block: {u64 address of the command buffer's checks, u32 the encoder's number, u32 0}; the checks: {u64 address of the ranges, u32
+ * how many, u32 room for reports, u32 reports asked for, more than the room once one did not fit, 3 x u32 0}, then the reports. The ranges: u64
+ * start and end of each buffer the shaders may reach, by their starts, none over another. A kernel's table also has the u32 bytes of its
+ * threadgroup buffers 0-15, at RDNA4_MTLC_KERNEL_TABLE_GROUP_BYTES. */
+#define RDNA4_MTLC_STATE_CHECKS 0xd48u
+#define RDNA4_MTLC_KERNEL_TABLE_CHECKS 0x3f0u
+#define RDNA4_MTLC_KERNEL_TABLE_GROUP_BYTES 0x380u
+struct rdna4_mtlc_checks { uint64_t ranges; uint32_t count, room, used, zero[3]; };
+/* An access that was left out: function and site as in the text below, offset from the start of its buffer (start 0: of nothing) */
+struct rdna4_mtlc_report { uint32_t function, site, encoder, written; uint64_t offset, start; };
+/* In a checked function's translation: this (its zero included), u32 the function's number, u32 bytes, then a line for each site: load or store,
+ * the address space, line, column, function and file, with tabs between them */
+#define RDNA4_MTLC_SITES "RDNA4 the sites"
 /* An indirect command buffer that shaders encode into (Metal's command_buffer): its handle is the address of a header, the u32 count of its
  * commands first, and a record a command after it. A command's record, as u32 (the 64-bit ones two of them): what a shader or the CPU has
  * set of it, everything else 0. Reset clears the first RDNA4_MTLC_ICB_CLEARED, the masks of what is set past them included. */

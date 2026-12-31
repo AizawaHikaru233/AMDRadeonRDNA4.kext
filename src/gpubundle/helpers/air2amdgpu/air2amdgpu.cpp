@@ -36,6 +36,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/UniformityAnalysis.h"
+#include "llvm/Analysis/Utils/Local.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/BinaryFormat/MsgPackDocument.h"
 #include "llvm/Bitcode/BitcodeReader.h"
@@ -3422,6 +3423,21 @@ static std::string legalize(Function &k) {
 			} else {
 				r = fragmentWord(RDNA4_MTLC_STATE_LOG - 0x400u, b.getInt64Ty());   // (the vertex stage's table)
 			}
+		} else if (name == "rdna4_checks") {   // (AccessChecks) the address of the encoder's block, from the stage's table
+			unsigned sizes = 0;
+			if (k.getCallingConv() == CallingConv::AMDGPU_PS)
+				r = fragmentWord(RDNA4_MTLC_STATE_CHECKS - 0x800u, b.getInt64Ty());
+			else if (!k.getFnAttribute("rdna4-size-x-arg").getValueAsString().getAsInteger(10, sizes))
+				r = b.CreateAlignedLoad(b.getInt64Ty(), b.CreateIntToPtr(b.CreateAdd(k.getArg(sizes + 6), b.getInt64(RDNA4_MTLC_KERNEL_TABLE_CHECKS)),
+				                                                         PointerType::get(ctx, 4)), Align(8));
+			else
+				r = fragmentWord(RDNA4_MTLC_STATE_CHECKS - 0x400u, b.getInt64Ty());
+		} else if (name == "rdna4_group_bytes") {   // (AccessChecks) a kernel's: of its threadgroup buffer n
+			unsigned sizes = 0;
+			if (k.getFnAttribute("rdna4-size-x-arg").getValueAsString().getAsInteger(10, sizes))
+				return "a threadgroup buffer outside a kernel";
+			Value *at = b.CreateAdd(k.getArg(sizes + 6), b.CreateZExt(b.CreateShl(c->getArgOperand(0), 2), b.getInt64Ty()));
+			r = b.CreateAlignedLoad(b.getInt32Ty(), b.CreateIntToPtr(b.CreateAdd(at, b.getInt64(RDNA4_MTLC_KERNEL_TABLE_GROUP_BYTES)), PointerType::get(ctx, 4)), Align(4));
 		} else if (name.starts_with("get_sample_position.")) {   // the pass's, as the rasteriser has them (RDNA4_MTLC_TABLE_SAMPLE_POSITIONS)
 			Value *all = k.getCallingConv() == CallingConv::AMDGPU_PS ? fragmentWord(RDNA4_MTLC_TABLE_SAMPLE_POSITIONS, b.getInt64Ty()) : b.getInt64(0);
 			Value *sample = b.CreateShl(b.CreateAnd(c->getArgOperand(0), 7), 3);
@@ -6065,6 +6081,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			const StringRef name = callee ? callee->getName() : StringRef();
 			if (!vertex && name.starts_with("air.") && !name.starts_with("air.atomic") && !name.starts_with("air.write_"))
 				continue;
+			if (name == "rdna4_rt_report")   // (shader validation's own, no reason to run for a hidden pixel)
+				continue;
 			if (call->mayWriteToMemory())
 				for (Value *v : call->args())
 					writesThroughPointer |= v->getType()->isPointerTy() && v->getType()->getPointerAddressSpace() == 1;
@@ -6994,7 +7012,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	if (!vertex) {   // bit 0: its code is for waves of 64 pixels; 1: it never discards one, nor writes memory; 2: run for each sample; 3: exports a sample mask; 4: a stencil;
 		// 5: exports alpha to coverage's alpha to MRTZ; 6: it discards pixels, but writes no memory; 7: [[early_fragment_tests]];
 		// 8: it writes memory or a texture, through a pointer or a handle too
-		const bool stores = f->hasFnAttribute("rdna4-writes") || writesThroughPointer;
+		const bool checked = getenv("RDNA4_AIR2AMDGPU_CHECK");   // (its reports are writes in the code)
+		const bool stores = (f->hasFnAttribute("rdna4-writes") && !checked) || writesThroughPointer;
 		const bool kills = f->hasFnAttribute("rdna4-kills"), aside = ordered || stores || maskMember >= 0;
 		const bool keeps = !kills && !aside && !written && !writesTexture;
 		bool early = false;
@@ -7969,6 +7988,208 @@ static std::string lowerLogs(Module &m) {
 	return "";
 }
 
+// Shader validation (MTL_SHADER_VALIDATION; RDNA4_AIR2AMDGPU_CHECK from the native driver, whose tables have the encoder's block). An access
+// outside its buffer is left out, a load gives 0, and is reported with its place in the source, as Metal's own validation does: its checks are
+// put in by Apple's compiler, which does not make our code. The pointer an access starts from is looked up once in the list of the buffers
+// (rtlib.c); what is made of it, through phis and selects too, keeps that buffer's range. A program's own arrays have theirs in their type; a
+// function's local ones are not checked (nor are they by Metal's).
+// ponytail: an address in no known buffer (a freed one's, an acceleration structure's) is let through, and so are matrix and tensor loads.
+class AccessChecks {
+	Module &m;
+	const DataLayout &dl;
+	Function *const entry;
+	const uint32_t number;
+	unsigned sites = 0;
+	std::string text;
+	DenseMap<const Argument *, unsigned> groupBuffers;
+	DenseMap<Value *, Value *> ranges;
+	DenseMap<Function *, Value *> blocks;
+
+	static Value *under(Value *v) {
+		for (;;)
+			if (auto *g = dyn_cast<GEPOperator>(v))
+				v = g->getPointerOperand();
+			else if (Operator::getOpcode(v) == Instruction::BitCast || Operator::getOpcode(v) == Instruction::AddrSpaceCast)
+				v = cast<Operator>(v)->getOperand(0);
+			else
+				return v;
+	}
+	static BasicBlock::iterator start(Function *f) { return f->getEntryBlock().getFirstNonPHIOrDbgOrAlloca(); }
+	Value *block(Function *f) {
+		Value *&at = blocks[f];
+		if (!at)
+			at = CallInst::Create(m.getOrInsertFunction("air.rdna4_checks", Type::getInt64Ty(m.getContext())), "checks", start(f));
+		return at;
+	}
+	Value *pair(IRBuilder<> &b, Value *from, Value *to) {
+		Value *v = PoisonValue::get(FixedVectorType::get(b.getInt64Ty(), 2));
+		return b.CreateInsertElement(b.CreateInsertElement(v, from, uint64_t(0)), to, 1);
+	}
+	Value *range(Value *p, Function *f) {
+		Value *const v = under(p);
+		if (Value *known = ranges.lookup(v))
+			return known;
+		IRBuilder<> b(m.getContext());
+		if (auto *phi = dyn_cast<PHINode>(v)) {
+			b.SetInsertPoint(phi);
+			PHINode *r = b.CreatePHI(FixedVectorType::get(b.getInt64Ty(), 2), phi->getNumIncomingValues());
+			ranges[v] = r;
+			for (unsigned i = 0; i < phi->getNumIncomingValues(); i++)
+				r->addIncoming(range(phi->getIncomingValue(i), f), phi->getIncomingBlock(i));
+			return r;
+		}
+		if (auto *s = dyn_cast<SelectInst>(v)) {
+			Value *yes = range(s->getTrueValue(), f), *no = range(s->getFalseValue(), f);
+			b.SetInsertPoint(s->getNextNode());
+			return ranges[v] = b.CreateSelect(s->getCondition(), yes, no);
+		}
+		if (isa<GlobalVariable>(v))
+			return ranges[v] = pair(b, b.getInt64(0), b.getInt64(~0ull));
+		auto *made = dyn_cast<Instruction>(v);
+		blocks.count(f) || block(f);
+		if (made)
+			b.SetInsertPoint(made->getNextNode());
+		else
+			b.SetInsertPoint(cast<Instruction>(block(f))->getNextNode());
+		if (v->getType()->getPointerAddressSpace() == 3) {
+			auto *a = dyn_cast<Argument>(v);
+			if (!a || !groupBuffers.count(a))
+				return ranges[v] = pair(b, b.getInt64(0), b.getInt64(~0ull));
+			Value *at = b.CreatePtrToInt(v, b.getInt64Ty());
+			Value *bytes = b.CreateCall(m.getOrInsertFunction("air.rdna4_group_bytes", b.getInt32Ty(), b.getInt32Ty()), {b.getInt32(groupBuffers[a])});
+			Value *off = b.CreateICmpEQ(block(f), b.getInt64(0));   // (a table without the lengths either)
+			return ranges[v] = pair(b, b.CreateSelect(off, b.getInt64(0), at), b.CreateSelect(off, b.getInt64(~0ull), b.CreateAdd(at, b.CreateZExt(bytes, b.getInt64Ty()))));
+		}
+		return ranges[v] = callRtlib(b, "rdna4_rt_buffer_of", FixedVectorType::get(b.getInt64Ty(), 2), {block(f), b.CreatePtrToInt(v, b.getInt64Ty())});
+	}
+	// Whether the `bytes` at p are in what p points into, nullptr: they are; from its start, and p as an address of the same kind
+	Value *inside(IRBuilder<> &b, Value *p, Value *bytes, Value *&from, Value *&at) {
+		Value *const v = under(p);
+		uint64_t size = 0;
+		if (!is_contained({1u, 2u, 3u}, v->getType()->getPointerAddressSpace()))
+			return nullptr;
+		if (auto *g = dyn_cast<GlobalVariable>(v)) {
+			size = dl.getTypeAllocSize(g->getValueType());
+			from = b.getInt64(0), at = b.getInt64(0);
+			for (Value *q = p; q != v; q = cast<Operator>(q)->getOperand(0))
+				if (auto *g = dyn_cast<GEPOperator>(q))
+					at = b.CreateAdd(at, b.CreateSExtOrTrunc(emitGEPOffset(&b, dl, g), b.getInt64Ty()));
+			Value *in = b.CreateAnd(b.CreateICmpULE(at, b.getInt64(size)), b.CreateICmpULE(bytes, b.CreateSub(b.getInt64(size), at)));
+			return isa<ConstantInt>(in) && cast<ConstantInt>(in)->isOne() ? nullptr : in;
+		}
+		Value *const r = range(p, b.GetInsertBlock()->getParent());
+		from = b.CreateExtractElement(r, uint64_t(0));
+		at = b.CreatePtrToInt(p, b.getInt64Ty());
+		Value *const to = b.CreateExtractElement(r, 1);
+		return b.CreateAnd(b.CreateAnd(b.CreateICmpUGE(at, from), b.CreateICmpULE(at, to)), b.CreateICmpULE(bytes, b.CreateSub(to, at)));
+	}
+	uint32_t site(const Instruction &i, const char *what, unsigned space) {
+		const DILocation *at = i.getDebugLoc().get();
+		while (at && at->getInlinedAt() && at->getFilename().contains("/include/metal/"))   // (atomic_fetch_add_explicit's: where it is called)
+			at = at->getInlinedAt();
+		const DISubprogram *in = at ? at->getScope()->getSubprogram() : nullptr;
+		SmallString<128> file(at ? at->getFilename() : "");
+		if (at && !sys::path::is_absolute(file)) {
+			file = at->getDirectory().empty() ? "/" : at->getDirectory();
+			sys::path::append(file, at->getFilename());
+		}
+		text += (Twine(what) + "\t" + (space == 3 ? "threadgroup" : "device") + "\t" + Twine(at ? at->getLine() : 0) + "\t" +
+		         Twine(at ? at->getColumn() : 0) + "\t" + (in ? in->getName() : entry->getName()) + "\t" + file + "\n").str();
+		return sites++;
+	}
+	// i only where all of its accesses are inside, 0 in its place elsewhere
+	struct Access { Value *at; Value *bytes; const char *what; };
+	void guard(Instruction *i, ArrayRef<Access> accesses) {
+		for (const Access &a : accesses) {
+			IRBuilder<> b(i);
+			Value *from = nullptr, *at = nullptr, *in = inside(b, a.at, a.bytes, from, at);
+			if (!in)
+				continue;
+			const uint32_t place = site(*i, a.what, under(a.at)->getType()->getPointerAddressSpace());
+			Instruction *yes = nullptr, *no = nullptr;
+			SplitBlockAndInsertIfThenElse(in, i->getIterator(), &yes, &no);
+			BasicBlock *const after = i->getParent();
+			b.SetInsertPoint(no);
+			callRtlib(b, "rdna4_rt_report", b.getVoidTy(), {block(i->getFunction()), b.getInt32(number), b.getInt32(place), from, at});
+			if (!i->getType()->isVoidTy()) {
+				PHINode *r = PHINode::Create(i->getType(), 2, "", after->begin());
+				i->replaceAllUsesWith(r);
+				r->addIncoming(i, yes->getParent());
+				r->addIncoming(Constant::getNullValue(i->getType()), no->getParent());
+				if (Value *known = ranges.lookup(i))
+					ranges[r] = known;
+			}
+			i->moveBefore(yes->getIterator());
+		}
+	}
+
+public:
+	AccessChecks(Module &m, Function *entry, uint32_t number) : m(m), dl(m.getDataLayout()), entry(entry), number(number) {}
+	std::string run() {
+		if (NamedMDNode *kernels = m.getNamedMetadata("air.kernel"))
+			for (const MDNode *k : kernels->operands())
+				if (k->getNumOperands() >= 3 && mdconst::dyn_extract<Function>(k->getOperand(0)) == entry)
+					for (const MDOperand &one : cast<MDNode>(k->getOperand(2))->operands()) {
+						const auto *a = cast<MDNode>(one);
+						int64_t place = -1, space = 0;
+						for (unsigned i = 1; i + 1 < a->getNumOperands(); i++)
+							if (mdString(a, i) == "air.location_index")
+								place = mdInt(a, i + 1);
+							else if (mdString(a, i) == "air.address_space")
+								space = mdInt(a, i + 1);
+						if (space == 3 && place >= 0 && place < 16 && mdInt(a, 0) < entry->arg_size())
+							groupBuffers[entry->getArg(mdInt(a, 0))] = place;
+					}
+		SetVector<Function *> reached;   // from the entry: a library has other functions
+		reached.insert(entry);
+		for (unsigned n = 0; n < reached.size(); n++)
+			for (Instruction &i : instructions(*reached[n]))
+				for (Value *o : i.operands())
+					if (auto *f = dyn_cast<Function>(o->stripPointerCasts()); f && !f->isDeclaration())
+						reached.insert(f);
+		for (Function *const each : reached) {
+			Function &f = *each;
+			loadsThroughSelects(f);   // (a table chosen as it runs has no address to compare)
+			// nothing here promises that a pointer is good
+			for (Argument &a : f.args())
+				for (Attribute::AttrKind kind : {Attribute::NonNull, Attribute::Dereferenceable, Attribute::DereferenceableOrNull})
+					a.removeAttr(kind);
+			SmallVector<Instruction *, 64> found;
+			for (Instruction &i : instructions(f)) {
+				if (auto *g = dyn_cast<GetElementPtrInst>(&i))
+					g->setNoWrapFlags(GEPNoWrapFlags::none());
+				if (i.mayReadOrWriteMemory())
+					found.push_back(&i);
+			}
+			for (Instruction *i : found) {
+				Type *const i64 = Type::getInt64Ty(m.getContext());
+				auto sized = [&](Type *t) -> Value * { return ConstantInt::get(i64, dl.getTypeStoreSize(t).getFixedValue()); };
+				if (auto *l = dyn_cast<LoadInst>(i)) {
+					l->setMetadata(LLVMContext::MD_nonnull, nullptr), l->setMetadata(LLVMContext::MD_dereferenceable, nullptr);
+					guard(l, {{l->getPointerOperand(), sized(l->getType()), "load"}});
+				} else if (auto *s = dyn_cast<StoreInst>(i)) {
+					guard(s, {{s->getPointerOperand(), sized(s->getValueOperand()->getType()), "store"}});
+				} else if (auto *c = dyn_cast<MemTransferInst>(i)) {
+					Value *n = IRBuilder<>(c).CreateZExtOrTrunc(c->getLength(), i64);
+					guard(c, {{c->getRawDest(), n, "store"}, {c->getRawSource(), n, "load"}});
+				} else if (auto *c = dyn_cast<MemSetInst>(i)) {
+					guard(c, {{c->getRawDest(), IRBuilder<>(c).CreateZExtOrTrunc(c->getLength(), i64), "store"}});
+				} else if (auto *c = dyn_cast<CallInst>(i); c && c->getCalledFunction()) {
+					const StringRef name = c->getCalledFunction()->getName();
+					if (!name.starts_with("air.atomic.global.") && !name.starts_with("air.atomic.local."))
+						continue;
+					const bool wide = name.ends_with("64"), load = name.contains(".load.");
+					guard(c, {{c->getArgOperand(0), ConstantInt::get(i64, wide ? 8 : 4), load ? "load" : "store"}});
+				}
+			}
+		}
+		text.resize((text.size() + 4) & ~size_t(3), '\0');
+		const uint32_t head[2] = {number, static_cast<uint32_t>(text.size())};
+		static_assert(sizeof(RDNA4_MTLC_SITES) == 16);
+		return std::string(RDNA4_MTLC_SITES, sizeof(RDNA4_MTLC_SITES)) + std::string(reinterpret_cast<const char *>(head), sizeof(head)) + text;
+	}
+};
+
 static std::string translate(StringRef input, StringRef requested, Kernel &out) {
 	const bool primitiveId = requested.consume_back(kPrimitiveId);
 	const bool drawsMesh = requested.consume_back(kMeshVertex);   // the vertex function that draws what this mesh function makes
@@ -8004,6 +8225,10 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		if (const std::string why = linkLibraries(*m, libraries, fname); !why.empty())
 			return why;
 	keepInfinities(*m);
+	const bool checked = getenv("RDNA4_AIR2AMDGPU_CHECK") && getenv("RDNA4_DRAW_SCRATCH") && m->getFunction(fname);
+	std::string sites;
+	if (checked)
+		sites = AccessChecks(*m, m->getFunction(fname), static_cast<uint32_t>(xxh3_64bits(bitcode) ^ xxh3_64bits(fname))).run();
 	if (const std::string why = lowerIndirectCommands(*m); !why.empty())
 		return why;
 	if (const std::string why = lowerLogs(*m); !why.empty())
@@ -8011,8 +8236,11 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	Function *air = m->getFunction(fname);
 	for (const char *list : {"air.vertex", "air.fragment"})
 		for (unsigned i = 0; air && m->getNamedMetadata(list) && i < m->getNamedMetadata(list)->getNumOperands(); i++)
-			if (const MDNode *md = m->getNamedMetadata(list)->getOperand(i); mdconst::dyn_extract<Function>(md->getOperand(0)) == air)
-				return translateShader(*m, air, md, list[4] == 'v', out, primitiveId);
+			if (const MDNode *md = m->getNamedMetadata(list)->getOperand(i); mdconst::dyn_extract<Function>(md->getOperand(0)) == air) {
+				const std::string why = translateShader(*m, air, md, list[4] == 'v', out, primitiveId);
+				out.hsaco += why.empty() ? sites : "";   // (after the records, whose readers stop at theirs)
+				return why;
+			}
 	NamedMDNode *kernels = m->getNamedMetadata("air.kernel");
 	const MDNode *args = nullptr;
 	for (unsigned i = 0; kernels && i < kernels->getNumOperands(); i++) {
@@ -8180,7 +8408,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 			params.append({i64, i32, i32, i32, i32});
 	}
 	const std::string name = air->getName().str();
-	const bool known = knownGemm(*m, air, requested, args);
+	const bool known = !checked && knownGemm(*m, air, requested, args);
 	// Whether the matrix units may do its products (matrixUnitsLoop): tried first, and its lane's and SIMD group's numbers made of what
 	// says they are that.
 	// (compiled twice when the units turn out not to fit, so only where there is half or bfloat to widen)
@@ -8421,7 +8649,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	if (linked.retCode || !elf)
 		return "ld.lld failed: " + linkErrors;
 	gLldSpent |= !linked.canRunAgain;
-	out.hsaco = (*elf)->getBuffer().str();
+	out.hsaco = (*elf)->getBuffer().str() + sites;
 	if (textures > 16 || said) {
 		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | said << 16 | (textureHandles ? 1u << 31 : 0)};
 		out.hsaco.append(reinterpret_cast<const char *>(note), sizeof(note));
