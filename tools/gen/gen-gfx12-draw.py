@@ -311,7 +311,9 @@ setreg('PA_SC_WINDOW_OFFSET', 0, '(not written by gfx12 Mesa; not in clearstate_
 for name in ['PA_SC_CENTROID_PRIORITY_0', 'PA_SC_CENTROID_PRIORITY_1', 'PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0', 'PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y0_0', 'PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y1_0', 'PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y1_0', 'PA_SC_SAMPLE_PROPERTIES']:
     setreg(name, 0, 'si_state_msaa.c:71-73,156-170,271-277', '1x: sample 0 at pixel center, MAX_SAMPLE_DIST=0')
 # db render state
-setreg('DB_RENDER_CONTROL', V('DB_RENDER_CONTROL', OREO_MODE=1), 'si_state.c:1714-1717,1847-1848', '(RADV: 0 radv_queue.c:817)', 'OREO_MODE=OMODE_O_THEN_B(1)')
+# Not radeonsi's OMODE_O_THEN_B (1): of draws at one depth into several targets the first was lost at a few pixels, in 5 passes of 10,000
+# (test/depth-tie-probe.m, 2026-12-31)
+setreg('DB_RENDER_CONTROL', V('DB_RENDER_CONTROL', OREO_MODE=0), 'radv_queue.c:817', '(radeonsi: 1 si_state.c:1714-1717)', 'OREO_MODE=OMODE_BLEND(0)')
 setreg('DB_RENDER_OVERRIDE', V('DB_RENDER_OVERRIDE', FORCE_STENCIL_READ=1), 'si_state.c:1849-1855', '', 'FORCE_STENCIL_READ=1')
 setreg('DB_RENDER_OVERRIDE2', V('DB_RENDER_OVERRIDE2', CENTROID_COMPUTATION_MODE=1), 'si_state.c:1856-1858', '', 'CENTROID_COMPUTATION_MODE=1')
 setreg('DB_COUNT_CONTROL', V('DB_COUNT_CONTROL', DISABLE_CONSERVATIVE_ZPASS_COUNTS=1), 'si_state.c:1760-1766,1792-1794,1859-1860', 'occlusion counting off', 'ZPASS_ENABLE=0 DISABLE_CONSERVATIVE_ZPASS_COUNTS=1')

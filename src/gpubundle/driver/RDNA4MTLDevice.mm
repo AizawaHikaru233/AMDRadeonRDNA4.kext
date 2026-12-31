@@ -2759,6 +2759,8 @@ static NSUInteger unitsOf(NSUInteger texels, NSUInteger block) { return (texels 
 - (NSRange)mipImages:(uint32_t[16])t from:(RDNA4MTLTexture *)source;
 - (BOOL)mipInVram:(NSUInteger)level;
 - (BOOL)vramTarget;
+@property (direct) BOOL ownRow;        // a texture buffer over memory of its own (`buffer` is nil)
+@property (readonly, direct) BOOL flat;   // a 2D image, also one that a view calls an array of one
 - (BOOL)tiled;          // a render target in 64KB_2D tiles: no address of a row, its blits go through copyTiled:
 - (void)colourLayers:(uint32_t)count words:(uint32_t[6])w;   // what the colour block is told to draw into `count` slices, this one the first
 - (void)storedImage:(uint32_t[8])t format:(uint32_t)raw select:(uint32_t)sel;   // its T# as another T# format of as many bytes and its DST_SEL
@@ -3597,6 +3599,7 @@ static void trimDirtyRects(std::vector<RDNA4DirtyRect> &rects)
 @implementation RDNA4MTLTexture {
 	MTLPurgeableState _purgeable;
 	BOOL _row;   // a texture buffer, for the rest of this a 2D image
+	BOOL _arrayOfOne;   // a 2D image that a view asked for as an array
 	id<MTLBuffer> _overBuffer;   // made over a buffer (newTextureWithDescriptor:offset:bytesPerRow:): it, the offset and the row pitch given
 	NSUInteger _overOffset, _overRowBytes;
 	uint32_t _swizzle;   // its descriptor's or view's MTLTextureSwizzleChannels, red .. alpha a byte each, and kSwizzleSet; 0: none (pvdraw.hpp viewSel)
@@ -4177,7 +4180,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 		t[7] = (uint32_t)_width;   // for get_width(): the hardware does not read this word
 		return;
 	}
-	if (_nativeMipChain && _levels > 1 && self.textureType == MTLTextureType2D) {
+	if (_nativeMipChain && _levels > 1 && self.flat) {
 		RDNA4MTLTexture *root = self.root;
 		linearImage(t, root->_mipTail.gpu, _fm->gfx, viewSel(_fm->sel, _swizzle), (uint32_t)root.width, (uint32_t)root.height, 1);
 		t[1] |= (uint32_t)(root->_levels - 1) << 12 | (uint32_t)_firstNativeMip << 25;
@@ -4380,6 +4383,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_format = format;
 	_usage = t->_usage, _asked = t->_asked, _plain = t->_plain;
 	_type = threeD ? MTLTextureType3D : layered || t->_samples > 1 ? type : type == MTLTextureType1DArray || type == MTLTextureType1D ? type : MTLTextureType2D;
+	_arrayOfOne = type == MTLTextureType2DArray && _type == MTLTextureType2D;   // (RealityKit takes no view of another type than it asked for)
 	_slices = layered ? MIN(slices.length ?: (slicesOf - s), slicesOf - s) : 0;
 	_layers = layered ? (_type == MTLTextureTypeCube || _type == MTLTextureTypeCubeArray ? MAX(_slices / 6, (NSUInteger)1) : _slices)
 	                  : (rows && _type == MTLTextureType1DArray ? MIN(slices.length ?: t->_layers - s, t->_layers - s) : 1);
@@ -4597,7 +4601,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 - (BOOL)isWriteComplete { return resourceIdle(_device, self.root->_lastUser, self.onSurface, NO); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return swapPurgeable(_purgeable, state, self.parentTexture || self.buffer || self.heap); }
 - (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { return setOwner(token); }
-- (id<MTLBuffer>)buffer { return _overBuffer; }   // (MoltenVK asks)
+- (id<MTLBuffer>)buffer { return self.ownRow ? nil : _overBuffer; }   // (MoltenVK asks)
 - (NSUInteger)bufferOffset { return _overOffset; }
 - (NSUInteger)bufferBytesPerRow { return _overRowBytes; }
 - (void)waitUntilComplete { resourceIdle(_device, self.root->_lastUser, self.onSurface, YES); }
@@ -4867,7 +4871,8 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 
 - (id<MTLDevice>)device { return _device; }
-- (MTLTextureType)textureType { return _row ? MTLTextureTypeTextureBuffer : _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
+- (MTLTextureType)textureType { return _row ? MTLTextureTypeTextureBuffer : _arrayOfOne ? MTLTextureType2DArray : _type == MTLTextureType1D || _type == MTLTextureType1DArray || _type == MTLTextureType3D || _slices || _depthSlices || _samples > 1 ? _type : MTLTextureType2D; }
+- (BOOL)flat { return _arrayOfOne || self.textureType == MTLTextureType2D; }
 - (MTLPixelFormat)pixelFormat { return _format; }
 - (NSUInteger)width { return _width; }
 - (NSUInteger)height { return _height; }
@@ -14062,7 +14067,7 @@ static BOOL tiledTexture(id<MTLTexture> t) { return [(id)t isKindOfClass:[RDNA4M
 static BOOL plainImage(id<MTLTexture> t)
 {
 	RDNA4MTLTexture *r = cardOnly(t);
-	return r && [r vramTarget] && r.block == 1 && r.textureType == MTLTextureType2D && r.mipmapLevelCount == 1 && !r.shadowed && !r.held;
+	return r && [r vramTarget] && r.block == 1 && r.flat && r.mipmapLevelCount == 1 && !r.shadowed && !r.held;
 }
 
 static NSUInteger levelSide(NSUInteger side, NSUInteger level) { return MAX(side >> level, (NSUInteger)1); }
@@ -14215,7 +14220,7 @@ static BOOL canCopyImage(id<MTLTexture> from, NSUInteger fromSlice, NSUInteger f
 	// planes) copied whole into a managed texture was left out here since managed textures are in the card's memory: it stayed zero.
 	const auto reached = [](RDNA4MTLTexture *r) { return cpuOf(r.memory) || [r mipInVram:0] || [r vramTarget]; };
 	const auto surfaceRows = [&](RDNA4MTLTexture *r) {   // (a plane whose copy is in VRAM alone, read from its surface: issue #124)
-		return r.shadowed && !r.memory && !fromLevel && !fromSlice && r.textureType == MTLTextureType2D;
+		return r.shadowed && !r.memory && !fromLevel && !fromSlice && r.flat;
 	};
 	return (reached((RDNA4MTLTexture *)from) || surfaceRows((RDNA4MTLTexture *)from)) && reached((RDNA4MTLTexture *)to);
 }
@@ -22062,7 +22067,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		const TextureFormat *fm = colourFormat(f);
 		const NSUInteger row = fm ? (descriptor.width * fm->bpp + 255) & ~(NSUInteger)255 : 0;
 		RDNA4MTLBuffer *memory = row ? [[RDNA4MTLBuffer alloc] initWithDevice:self length:row options:descriptor.resourceOptions] : nil;
-		return memory ? [[RDNA4MTLTexture alloc] initWithBuffer:memory descriptor:descriptor offset:0 bytesPerRow:row] : nil;
+		RDNA4MTLTexture *t = memory ? [[RDNA4MTLTexture alloc] initWithBuffer:memory descriptor:descriptor offset:0 bytesPerRow:row] : nil;
+		t.ownRow = YES;
+		return t;
 	}
 	RDNA4MTLTexture *t = [[RDNA4MTLTexture alloc] initWithDevice:self descriptor:descriptor place:place];
 	if (!t)
