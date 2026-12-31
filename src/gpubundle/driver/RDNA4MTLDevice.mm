@@ -4385,7 +4385,10 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices
 {
-	return [[RDNA4MTLTexture alloc] initViewOf:self format:format type:type levels:levels slices:slices];
+	RDNA4MTLTexture *v = [[RDNA4MTLTexture alloc] initViewOf:self format:format type:type levels:levels slices:slices];
+	if (v)
+		v->_swizzle = _swizzle;   // (a view given none has its parent's, as on the M5; one given replaces it)
+	return v;
 }
 
 // Textures over one shadowed surface (rows the card cannot walk in place) share its copy: a later one is a view of the first that lives.
@@ -4433,7 +4436,7 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 			RDNA4MTLTexture *v = [[RDNA4MTLTexture alloc] initViewOf:first format:d.pixelFormat type:MTLTextureType2D levels:NSMakeRange(0, 1)
 			                                                  slices:NSMakeRange(0, 1)];
 			if (v)
-				v->_usage = d.usage;
+				v->_usage = d.usage, v->_swizzle = packSwizzle(d.swizzle);
 			return v;
 		}
 		RDNA4MTLTexture *t = [[RDNA4MTLTexture alloc] initWithDevice:device descriptor:d iosurface:surface plane:plane];

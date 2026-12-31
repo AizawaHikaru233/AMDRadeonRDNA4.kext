@@ -11,6 +11,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Pipelines with linked functions are kept in the shader cache too, so an app's next start does not translate them again.
   `test/binary-archive-probe.m`: 0 of 45 cases wrong on the RX 9070 XT, macOS Tahoe 26.6.2. Still refused: functions that import from
   dynamic libraries.
+- **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
+  channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
+  Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,
+  but for the card's own rounding of sRGB (under a tenth of an 8-bit step). `test/swizzle-probe.m` checks it.
 - **`bfloat` to `long` and `ulong`.** A `bfloat` above 2^31 turned into a 64-bit integer stopped at the 32-bit limit. Every value of
   `bfloat` through 74 expressions, precise and fast, compared with an M5: this was the one difference that is not an allowed one.
 - **Shader validation.** With `MTL_SHADER_VALIDATION=1` in an app's environment, a shader's read, write or atomic outside its buffer is

@@ -195,6 +195,30 @@ static NSString *draws(const Format *f) {
 	return nil;
 }
 
+// A view of a swizzled view (0), of a swizzled texture (1): its parent's swizzle when it is given none, else its own alone
+static NSString *views(BOOL own) {
+	NSError *error = nil;
+	id<MTLComputePipelineState> p = [gDevice newComputePipelineStateWithFunction:[gLibrary newFunctionWithName:@"r2"] error:&error];
+	if (!p)
+		return error.localizedDescription;
+	const Format *f = &kFormats[0];
+	const int first[4] = { kGreen, kBlue, kZero, kRed }, second[4] = { kBlue, kOne, kRed, kGreen };
+	id<MTLTexture> v = own ? filled(f, MTLTextureType2D, first) : view(filled(f, MTLTextureType2D, NULL), first);
+	const NSRange one = NSMakeRange(0, 1);
+	id<MTLTexture> all[] = { [v newTextureViewWithPixelFormat:v.pixelFormat], [v newTextureViewWithPixelFormat:v.pixelFormat textureType:MTLTextureType2D levels:one slices:one], view(v, second) };
+	for (int i = 0; i < 3; i++) {
+		id<MTLBuffer> out = [gDevice newBufferWithLength:16 options:MTLResourceStorageModeShared];
+		id<MTLCommandBuffer> b = [gQueue commandBuffer];
+		id<MTLComputeCommandEncoder> e = [b computeCommandEncoder];
+		[e setComputePipelineState:p], [e setTexture:all[i] atIndex:0], [e setBuffer:out offset:0 atIndex:0];
+		[e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)], [e endEncoding];
+		NSString *why = finish(b) ?: compare(f, i < 2 ? first : second, out.contents, 1e-3);
+		if (why)
+			return [NSString stringWithFormat:@"view %d: %@", i, why];
+	}
+	return nil;
+}
+
 static void run(NSString *name, NSString *(^one)(void)) {
 	if (++gCase < gFrom || gCase > gTo)
 		return;
@@ -238,6 +262,8 @@ int main(int argc, char **argv) {
 			}
 		run(@"RGBA8Unorm, sampled by a draw", ^{ return draws(&kFormats[0]); });
 		run(@"R16Snorm, sampled by a draw", ^{ return draws(&kFormats[4]); });
+		run(@"views of a swizzled view", ^{ return views(NO); });
+		run(@"views of a swizzled texture", ^{ return views(YES); });
 		printf("%d of %d cases wrong\n", gWrong, gRun);
 	}
 	return gWrong != 0;
