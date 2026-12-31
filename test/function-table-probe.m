@@ -447,20 +447,25 @@ int main(void)
 			}) && same(out, ^float(uint32_t i) { return i & 1 ? i + 1.0f : -1; }), @"an empty entry is a null pointer");
 		}
 
-		// An archive holds a kernel by its own code. With linked functions it is another translation: not archived, and never a hit
+		// An archive holds a kernel with the functions linked into it: without them, or with others, it is another one and a miss
 		if (ours) {
 			const MTLPipelineOption must = MTLPipelineOptionFailOnBinaryArchiveMiss;
 			NSError *why = nil;
 			id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&why];
-			check(archive && ![archive addComputePipelineFunctionsWithDescriptor:describe(@"pick", @[ @"add", @"sub" ]) error:&why] && why,
-			      @"a kernel with linked functions is not archived");
-			why = nil;
-			MTLComputePipelineDescriptor *d = describe(@"pick", @[]);
-			const BOOL added = [archive addComputePipelineFunctionsWithDescriptor:d error:&why];
+			MTLComputePipelineDescriptor *d = describe(@"pick", @[ @"add", @"sub" ]);
+			BOOL added = [archive addComputePipelineFunctionsWithDescriptor:d error:&why];
 			d.binaryArchives = archive ? @[ archive ] : nil;
 			id<MTLComputePipelineState> p = added ? [device newComputePipelineStateWithDescriptor:d options:must reflection:nil error:&why] : nil;
+			check(p && picks(p, table(p, @[ @"add", @"sub" ]), 0, 2, @[ @"add", @"sub" ]), @"a kernel with linked functions, archived and found");
+			why = nil;
+			d = describe(@"pick", @[]);
+			d.binaryArchives = archive ? @[ archive ] : nil;
+			check(added && ![device newComputePipelineStateWithDescriptor:d options:must reflection:nil error:&why] && why, @"without them: a miss");
+			why = nil;
+			added = [archive addComputePipelineFunctionsWithDescriptor:d error:&why];
+			p = added ? [device newComputePipelineStateWithDescriptor:d options:must reflection:nil error:&why] : nil;
 			check(p && picks(p, emptyTable(p, 2), 0, 2, @[ @"none", @"none" ]), @"the same kernel without them, archived and found");
-			for (NSArray *names in @[ @[ @"add", @"sub" ], @[ @"mul", @"loop" ] ]) {
+			for (NSArray *names in @[ @[ @"sub", @"add" ], @[ @"mul", @"loop" ] ]) {
 				why = nil;
 				d = describe(@"pick", names);
 				d.binaryArchives = archive ? @[ archive ] : nil;

@@ -954,17 +954,19 @@ int main(int argc, char **argv)
 			else
 				printf("skip %d functions that cannot be translated\n", number), skipped++;
 		}
-		if (wanted()) {   // 55: linked by functions or by binaryFunctions alone, neither is archived; without them the function is, and is a miss for those with them
-			NSError *no = nil, *no2 = nil, *miss = nil;
+		if (wanted()) {   // 55: linked by functions or by binaryFunctions alone, or not: each found once it is added
+			NSError *no = nil, *miss = nil;
 			id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&miss];
 			MTLRenderPipelineDescriptor *d = describe(@"full", nil, @"pick", four), *binary = describe(@"full", nil, @"pick", nil), *none = [binary copy];
 			binary.fragmentLinkedFunctions.binaryFunctions = functions(four);
 			if (ours) {
-				BOOL ok = archive && ![archive addRenderPipelineFunctionsWithDescriptor:d error:&no] && no && ![archive addRenderPipelineFunctionsWithDescriptor:binary error:&no2] && no2;
-				ok = ok && [archive addRenderPipelineFunctionsWithDescriptor:none error:&miss];
-				for (MTLRenderPipelineDescriptor *p in @[ d, binary, none ]) {
+				BOOL ok = archive != nil;
+				for (MTLRenderPipelineDescriptor *p in @[ d, none, binary ]) {
+					// (`binary` links the same functions as `d`: one translation)
 					p.binaryArchives = archive ? @[ archive ] : nil;
-					ok = ok && (p == none) == ([device newRenderPipelineStateWithDescriptor:p options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&miss] != nil);
+					ok = ok && (p == binary) == ([device newRenderPipelineStateWithDescriptor:p options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&miss] != nil);
+					ok = ok && [archive addRenderPipelineFunctionsWithDescriptor:p error:&no];
+					ok = ok && [device newRenderPipelineStateWithDescriptor:p options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&no];
 				}
 				check(ok, @"a binary archive with linked functions");
 			} else {

@@ -52,6 +52,34 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 @property (readonly) BOOL rasterizes;
 @end
 
+// An ordinary pipeline's descriptor for a mesh pipeline's draw
+static MTLRenderPipelineDescriptor *meshDrawDescriptor(MTLMeshRenderPipelineDescriptor *d)
+{
+	MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
+	MTLLinkedFunctions *meshLinked = nil, *fragmentLinked = nil;
+	if (@available(macOS 14.0, *)) {
+		meshLinked = d.meshLinkedFunctions, fragmentLinked = d.fragmentLinkedFunctions;
+		r.supportIndirectCommandBuffers = d.supportIndirectCommandBuffers;
+	}
+	if (d.label)   // (nil is asserted against)
+		r.label = d.label;
+	r.vertexFunction = [[RDNA4VertexVariant alloc] initWithFunction:d.meshFunction stage:nil as:@":mesh-vertex"];
+	r.fragmentFunction = d.fragmentFunction;
+	if (meshLinked)
+		r.vertexLinkedFunctions = meshLinked;
+	if (fragmentLinked)
+		r.fragmentLinkedFunctions = fragmentLinked;
+	r.rasterSampleCount = d.rasterSampleCount;
+	r.maxVertexAmplificationCount = d.maxVertexAmplificationCount;
+	r.alphaToCoverageEnabled = d.alphaToCoverageEnabled;
+	r.alphaToOneEnabled = d.alphaToOneEnabled;
+	for (NSUInteger i = 0; i < 8; i++)
+		r.colorAttachments[i] = d.colorAttachments[i];
+	r.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat;
+	r.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
+	return r;
+}
+
 @implementation RDNA4MTLMeshPipeline {
 	NSUInteger _maxGroups, _maxObjectThreads, _maxMeshThreads;
 	MTLSize _meshSize, _objectSize;   // as its descriptor asked, 0: any
@@ -64,16 +92,13 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 	id<MTLFunction> mesh = d.meshFunction, object = d.objectFunction;
 	if (@available(macOS 26.0, *))
 		_meshSize = d.requiredThreadsPerMeshThreadgroup, _objectSize = d.requiredThreadsPerObjectThreadgroup;
-	MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
+	MTLRenderPipelineDescriptor *r = nil;
 	RDNA4MTLComputePipeline *kernel = nil, *objects = nil;
 	RDNA4MeshNote note = {}, objectNote = {};
 	NSUInteger payload = d.payloadMemoryLength;
 	MTLLinkedFunctions *meshLinked = nil, *objectLinked = nil, *fragmentLinked = nil;
-	BOOL commandBuffers = NO;
-	if (@available(macOS 14.0, *)) {
+	if (@available(macOS 14.0, *))
 		meshLinked = d.meshLinkedFunctions, objectLinked = d.objectLinkedFunctions, fragmentLinked = d.fragmentLinkedFunctions;
-		commandBuffers = d.supportIndirectCommandBuffers;
-	}
 
 	if (!mesh || mesh.device != device || (object && object.device != device))
 		refuse(@"it needs a mesh function, and its functions made by this device");
@@ -101,27 +126,10 @@ static_assert(sizeof(RDNA4MeshCount) == 136, "rdna4_mesh_count's layout");
 	if (!why && (meshThreads > kMeshThreads || objectThreads > kMeshThreads))
 		refuse([NSString stringWithFormat:@"%lu threads a threadgroup: %d at most", (unsigned long)MAX(meshThreads, objectThreads), kMeshThreads]);
 	if (!why) {
-		// an ordinary pipeline's descriptor for the draw; translated here first, as RDNA4MTLRenderPipeline draws nothing with a function it
-		// cannot translate where a mesh pipeline should be refused
+		// translated here first, as RDNA4MTLRenderPipeline draws nothing with a function it cannot translate where a mesh pipeline should be refused
 		uint32_t unused;
 		NSData *blob = nil;
-		if (d.label)   // (nil is asserted against)
-			r.label = d.label;
-		r.vertexFunction = [[RDNA4VertexVariant alloc] initWithFunction:mesh stage:nil as:@":mesh-vertex"];
-		r.fragmentFunction = d.fragmentFunction;
-		if (meshLinked)
-			r.vertexLinkedFunctions = meshLinked;
-		if (fragmentLinked)
-			r.fragmentLinkedFunctions = fragmentLinked;
-		r.rasterSampleCount = d.rasterSampleCount;
-		r.supportIndirectCommandBuffers = commandBuffers;
-		r.maxVertexAmplificationCount = d.maxVertexAmplificationCount;
-		r.alphaToCoverageEnabled = d.alphaToCoverageEnabled;
-		r.alphaToOneEnabled = d.alphaToOneEnabled;
-		for (NSUInteger i = 0; i < 8; i++)
-			r.colorAttachments[i] = d.colorAttachments[i];
-		r.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat;
-		r.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
+		r = meshDrawDescriptor(d);
 		if (NSArray *linked = withLibraries(device, r.vertexFunction, linkedFunctions(meshLinked), nil, &why))
 			why = translateFunction(r.vertexFunction, linked, nil, 0, &blob, &unused);
 		if (NSArray *linked = !why && r.fragmentFunction ? withLibraries(device, r.fragmentFunction, linkedFunctions(fragmentLinked), nil, &why) : nil)
@@ -189,9 +197,12 @@ static id meshReflection(RDNA4MTLDevice *device, MTLMeshRenderPipelineDescriptor
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error
 {
+	NSError *miss = nil;
+	if (@available(macOS 15.0, *))
+		miss = archiveMiss(descriptor.binaryArchives, options, archivedStages(descriptor));
 	if (error)
-		*error = nil;
-	RDNA4MTLMeshPipeline *state = [[RDNA4MTLMeshPipeline alloc] initWithDevice:self meshDescriptor:descriptor error:error];
+		*error = miss;
+	RDNA4MTLMeshPipeline *state = miss ? nil : [[RDNA4MTLMeshPipeline alloc] initWithDevice:self meshDescriptor:descriptor error:error];
 	if (reflection)
 		*reflection = state ? meshReflection(self, descriptor, options) : nil;
 	return state;

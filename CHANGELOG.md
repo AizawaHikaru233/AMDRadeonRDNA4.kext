@@ -5,6 +5,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Binary archives take all pipelines.** Pipelines with linked functions, mesh pipelines, visible and intersection functions and stitched
+  libraries go into an `MTLBinaryArchive` and are found in it, where the driver refused them; mesh pipelines, visible functions and
+  stitched libraries now honour the option that fails on a miss. With no archive given at all that option is no error, as on the M5.
+  Pipelines with linked functions are kept in the shader cache too, so an app's next start does not translate them again.
+  `test/binary-archive-probe.m`: 0 of 45 cases wrong on the RX 9070 XT, macOS Tahoe 26.6.2. Still refused: functions that import from
+  dynamic libraries.
 - **`bfloat` to `long` and `ulong`.** A `bfloat` above 2^31 turned into a 64-bit integer stopped at the 32-bit limit. Every value of
   `bfloat` through 74 expressions, precise and fast, compared with an M5: this was the one difference that is not an allowed one.
 - **Shader validation.** With `MTL_SHADER_VALIDATION=1` in an app's environment, a shader's read, write or atomic outside its buffer is
