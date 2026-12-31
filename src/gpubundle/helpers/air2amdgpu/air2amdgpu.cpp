@@ -2410,6 +2410,21 @@ static unsigned gTableArg = 0;
 // WindowServer of the driver before hung the gfx ring, 2026-12-04).
 static bool gHighLevels = false;
 
+// Apple's GPUs keep infinities as they are in fast maths too, and a comparison there knows a NaN: `best < INFINITY` after a search that found
+// nothing is false (LLVM takes the flags' word: true), !(x < 1) of a NaN true. So those promises go; the others stay (x * 0 is 0).
+static void keepInfinities(Module &m) {
+	for (Function &f : m) {
+		f.removeFnAttr("no-infs-fp-math");
+		f.removeFnAttr("no-nans-fp-math");
+		for (Instruction &i : instructions(f))
+			if (isa<FPMathOperator>(i)) {
+				i.setHasNoInfs(false);
+				if (isa<FCmpInst>(i))
+					i.setHasNoNaNs(false);
+			}
+	}
+}
+
 // A 2D texture's sample (air.sample_texture_2d[_array].v4f*) with a bicubic constexpr sampler of state `st`, which the hardware has no filter
 // for: the 4 x 4 texels around the place, each a sample by `st` with the nearest filter (so the address modes are its own), weighted as
 // Catmull and Rom's spline, as an M5 does (which takes the linear filter for 32-bit floats). Such a sampler has no mip filter: level 0.
@@ -5184,8 +5199,6 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	if (!pal && denormsDisable)
 		entry->addFnAttr("denormal-fp-math-f32", "preserve-sign,preserve-sign");
 	if (!pal && fastMathEnable) {
-		entry->addFnAttr("no-nans-fp-math", "true");
-		entry->addFnAttr("no-infs-fp-math", "true");
 		entry->addFnAttr("no-signed-zeros-fp-math", "true");
 		entry->addFnAttr("approx-func-fp-math", "true");
 		entry->addFnAttr("unsafe-fp-math", "true");
@@ -5299,6 +5312,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	FunctionAnalysisManager fam;
 	CGSCCAnalysisManager cam;
 	ModuleAnalysisManager mam;
+	keepInfinities(m);   // (what the translation made has the calls' flags)
 	PassBuilder pb(tm.get());
 	pb.registerModuleAnalyses(mam);
 	pb.registerCGSCCAnalyses(cam);
@@ -7989,6 +8003,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	if (imports || !libraries.empty())
 		if (const std::string why = linkLibraries(*m, libraries, fname); !why.empty())
 			return why;
+	keepInfinities(*m);
 	if (const std::string why = lowerIndirectCommands(*m); !why.empty())
 		return why;
 	if (const std::string why = lowerLogs(*m); !why.empty())

@@ -28,6 +28,9 @@ otherwise). The newest version is on top. How versions and branches work is in `
   known by then the answer came in another order. It asks the same question both times now. 284 of 4.1 million rays through clouds of large
   triangles before, none now; 12,000 random scenes with boxes, instances and intersection functions agree with a CPU's answer but for
   rounding. Costs 1 to 8% of the rays a second, up to 15% for random rays against thousands of instances. `test/ray-missed-probe.m`.
+- **Infinities and NaNs in fast maths.** `best < INFINITY` after a search that found nothing was true, `1 / x == INFINITY` false for a 0,
+  `!(x < 1)` false for a NaN: the compiler took fast maths' word that there are neither. Apple's GPUs keep infinities there too, and so does
+  the card now, at no cost (29 of FSR 3's shaders came out 0.2% shorter). `test/infinities-probe.m` has 68 such lines with an M5's answers.
 - **SIMD-group sums and products where some threads do not run.** `simd_prefix_inclusive_sum`, `simd_prefix_exclusive_sum`, their products,
   `simd_product` and the quad group's prefix products were wrong inside an `if` that leaves threads out: the lanes were added up at fixed
   distances, and one that does not run adds nothing of those before it. They go from each running lane to the next one below now. 1600
