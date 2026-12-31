@@ -19,9 +19,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
   and threadgroup memory are checked too, in kernels, vertex and fragment functions. The translator puts the checks in; Metal's own come
   from Apple's compiler, and until now a program did no work at all with the setting on. Off by default, with no change to a
   shader then. `MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1` prints the reports.
-  - Not checked: textures, a function's own local arrays, and an address in no buffer the app still has. A shader that writes outside its
+  - A null texture, one not bound or an empty place in an argument buffer, sampled, read, written or asked for its size is reported too. As
+    on the M5, coordinates outside a texture are no fault: the read gives 0.
+  - Not checked: a function's own local arrays, and an address in no buffer the app still has. A shader that writes outside its
     buffer no longer does with the setting on, so a crash of the graphics from one can be looked into without another.
-  - `test/shader-validation-probe.m`: 16 faults, each reported with the M5's offset, line and column, 0 wrong on both.
+  - `test/shader-validation-probe.m`: 21 cases, each fault reported with the M5's offset, line and column, 0 wrong on both.
   - On the RX 9070 XT, macOS Tahoe 26.6.2: every other probe gives the same answer with the setting on as without it, save one that runs into
     its own time limit: a very large kernel of Metal Performance Shaders takes 23 s to translate with checks. Restart, sleep and muted suite
     clean with it off; 519 shaders translate to the same code as before.

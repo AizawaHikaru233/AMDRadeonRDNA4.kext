@@ -16254,10 +16254,12 @@ enum { kMostReports = 1024 };
 		log.line = site[2].integerValue, log.column = site[3].integerValue, log.functionName = site[4];
 		log.URL = log.line ? [NSURL fileURLWithPath:site[5] isDirectory:NO] : nil;
 		const MTLFunctionType type = log.function.functionType;
-		log.text = [NSString stringWithFormat:@"Invalid %@ %@ at offset %llu, executing %s function: \"%@\"\nbuffer: %@\nencoder: \"%@\"\n\t* frame #0: %@() - %@:%lu:%lu\n",
-		                                      site[1], site[0], (unsigned long long)report->offset,
-		                                      type == MTLFunctionTypeVertex ? "vertex" : type == MTLFunctionTypeFragment ? "fragment" : "kernel", log.function.name, buffer,
-		                                      log.encoderLabel, site[4], site[5], (unsigned long)log.line, (unsigned long)log.column];
+		const char *kind = type == MTLFunctionTypeVertex ? "vertex" : type == MTLFunctionTypeFragment ? "fragment" : "kernel";
+		NSString *what = [site[0] isEqual:@"texture"] ? [NSString stringWithFormat:@"Null texture access executing %s function: \"%@\"", kind, log.function.name]
+		                                              : [NSString stringWithFormat:@"Invalid %@ %@ at offset %llu, executing %s function: \"%@\"\nbuffer: %@",
+		                                                                           site[1], site[0], (unsigned long long)report->offset, kind, log.function.name, buffer];
+		log.text = [NSString stringWithFormat:@"%@\nencoder: \"%@\"\n\t* frame #0: %@() - %@:%lu:%lu\n", what, log.encoderLabel, site[4], site[5],
+		                                      (unsigned long)log.line, (unsigned long)log.column];
 		[reports addObject:log];
 		RLOG(@"RDNA4MTL: %@", log.text);
 		if (getenv("MTL_SHADER_VALIDATION_REPORT_TO_STDERR"))

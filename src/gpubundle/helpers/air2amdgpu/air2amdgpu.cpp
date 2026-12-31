@@ -7991,7 +7991,7 @@ static std::string lowerLogs(Module &m) {
 }
 
 // Shader validation (MTL_SHADER_VALIDATION; RDNA4_AIR2AMDGPU_CHECK from the native driver, whose tables have the encoder's block). An access
-// outside its buffer is left out, a load gives 0, and is reported with its place in the source, as Metal's own validation does: its checks are
+// outside its buffer or to a null texture is left out, a load gives 0, and it is reported with its place in the source, as Metal does: its checks are
 // put in by Apple's compiler, which does not make our code. The pointer an access starts from is looked up once in the list of the buffers
 // (rtlib.c); what is made of it, through phis and selects too, keeps that buffer's range. A program's own arrays have theirs in their type; a
 // function's local ones are not checked (nor are they by Metal's).
@@ -8099,30 +8099,49 @@ class AccessChecks {
 		         Twine(at ? at->getColumn() : 0) + "\t" + (in ? in->getName() : entry->getName()) + "\t" + file + "\n").str();
 		return sites++;
 	}
-	// i only where all of its accesses are inside, 0 in its place elsewhere
+	// i only where `in` holds, 0 in its place and a report elsewhere
+	void onlyIf(Instruction *i, Value *in, uint32_t place, Value *from, Value *at) {
+		Instruction *yes = nullptr, *no = nullptr;
+		SplitBlockAndInsertIfThenElse(in, i->getIterator(), &yes, &no);
+		BasicBlock *const after = i->getParent();
+		IRBuilder<> b(no);
+		callRtlib(b, "rdna4_rt_report", b.getVoidTy(), {block(i->getFunction()), b.getInt32(number), b.getInt32(place), from, at});
+		if (!i->getType()->isVoidTy()) {
+			PHINode *r = PHINode::Create(i->getType(), 2, "", after->begin());
+			i->replaceAllUsesWith(r);
+			r->addIncoming(i, yes->getParent());
+			r->addIncoming(Constant::getNullValue(i->getType()), no->getParent());
+			if (Value *known = ranges.lookup(i))
+				ranges[r] = known;
+		}
+		i->moveBefore(yes->getIterator());
+	}
+	// i only where all of its accesses are inside
 	struct Access { Value *at; Value *bytes; const char *what; };
 	void guard(Instruction *i, ArrayRef<Access> accesses) {
 		for (const Access &a : accesses) {
 			IRBuilder<> b(i);
 			Value *from = nullptr, *at = nullptr, *in = inside(b, a.at, a.bytes, from, at);
-			if (!in)
-				continue;
-			const uint32_t place = site(*i, a.what, under(a.at)->getType()->getPointerAddressSpace());
-			Instruction *yes = nullptr, *no = nullptr;
-			SplitBlockAndInsertIfThenElse(in, i->getIterator(), &yes, &no);
-			BasicBlock *const after = i->getParent();
-			b.SetInsertPoint(no);
-			callRtlib(b, "rdna4_rt_report", b.getVoidTy(), {block(i->getFunction()), b.getInt32(number), b.getInt32(place), from, at});
-			if (!i->getType()->isVoidTy()) {
-				PHINode *r = PHINode::Create(i->getType(), 2, "", after->begin());
-				i->replaceAllUsesWith(r);
-				r->addIncoming(i, yes->getParent());
-				r->addIncoming(Constant::getNullValue(i->getType()), no->getParent());
-				if (Value *known = ranges.lookup(i))
-					ranges[r] = known;
-			}
-			i->moveBefore(yes->getIterator());
+			if (in)
+				onlyIf(i, in, site(*i, a.what, under(a.at)->getType()->getPointerAddressSpace()), from, at);
 		}
+	}
+	// Whether a call samples, reads, writes or asks something of the texture that is its first argument
+	static bool ofTexture(const Instruction &i) {
+		auto *c = dyn_cast<CallInst>(&i);
+		if (!c || !c->getCalledFunction() || !c->arg_size() || !c->getArgOperand(0)->getType()->isPointerTy())
+			return false;
+		const StringRef name = c->getCalledFunction()->getName();
+		return name.starts_with("air.") && (name.contains("_texture_") || name.contains("_depth_")) && !name.contains("_null_texture");
+	}
+	// c only where its texture is not null: neither a handle of 0 (an argument buffer's), whose T# must not be read, nor an unbound slot
+	void guardTexture(CallInst *c) {
+		const uint32_t place = site(*c, "texture", 1);
+		IRBuilder<> b(c);
+		Value *const t = c->getArgOperand(0), *const none = b.getInt64(0);
+		onlyIf(c, b.CreateICmpNE(b.CreatePtrToInt(t, b.getInt64Ty()), none), place, none, none);
+		b.SetInsertPoint(c);
+		onlyIf(c, b.CreateNot(b.CreateCall(m.getOrInsertFunction("air.is_null_texture_2d", b.getInt1Ty(), t->getType()), {t})), place, none, none);
 	}
 
 public:
@@ -8160,7 +8179,7 @@ public:
 			for (Instruction &i : instructions(f)) {
 				if (auto *g = dyn_cast<GetElementPtrInst>(&i))
 					g->setNoWrapFlags(GEPNoWrapFlags::none());
-				if (i.mayReadOrWriteMemory())
+				if (i.mayReadOrWriteMemory() || ofTexture(i))
 					found.push_back(&i);
 			}
 			for (Instruction *i : found) {
@@ -8176,6 +8195,8 @@ public:
 					guard(c, {{c->getRawDest(), n, "store"}, {c->getRawSource(), n, "load"}});
 				} else if (auto *c = dyn_cast<MemSetInst>(i)) {
 					guard(c, {{c->getRawDest(), IRBuilder<>(c).CreateZExtOrTrunc(c->getLength(), i64), "store"}});
+				} else if (ofTexture(*i)) {
+					guardTexture(cast<CallInst>(i));
 				} else if (auto *c = dyn_cast<CallInst>(i); c && c->getCalledFunction()) {
 					const StringRef name = c->getCalledFunction()->getName();
 					if (!name.starts_with("air.atomic.global.") && !name.starts_with("air.atomic.local."))

@@ -3,7 +3,7 @@
  * AMDRadeonRDNA4
  *
  * Shader validation (MTL_SHADER_VALIDATION=1, which it starts itself again with): accesses outside of buffers are left out, a load gives 0, and
- * the command buffer's logs say what, by how much and where in the source, as on an M5.
+ * the command buffer's logs say what, by how much and where in the source, as on an M5. So are accesses to null textures.
  *   clang -fobjc-arc -framework Metal -framework Foundation test/shader-validation-probe.m -o shader-validation-probe
  *
  * Without the checks its programs would write where they should not: the first reads just past a buffer's end, in the same page, and the others
@@ -46,9 +46,16 @@ vertex V corners(uint i [[vertex_id]], device const float *v [[buffer(0)]], cons
 	return {float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1 + v[i + n])}; }
 fragment float4 colour(V in [[stage_in]], device uint *a [[buffer(0)]], constant uint &n [[buffer(1)]]) {
 	a[uint(in.p.x) + n] = 1; return float4(0, 1, 0, 1); }
+#define OUT device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]]
+struct Tex { texture2d<float> t; };
+kernel void sampled(texture2d<float> t [[texture(0)]], OUT) { o[i] = t.sample(sampler(), float2(0.5)).x + 7; }
+kernel void written(texture2d<float, access::write> t [[texture(0)]], OUT) { t.write(1, uint2(i)); o[i] = 5; }
+kernel void sized(texture2d<float> t [[texture(0)]], OUT) { o[i] = t.get_width() + 7; }
+kernel void inbuffer(constant Tex &a [[buffer(0)]], OUT) { o[i] = a.t.read(uint2(i)).x + 7; }
+kernel void bound(texture2d<float> t [[texture(1)]], OUT) { o[i] = t.read(uint2(i + 99, 0)).x + t.sample(sampler(), 1).x + is_null_texture(t) + 7; }
 )";
 
-typedef struct { const char *name; int offset; const char *what, *function; int line, column; uint32_t o[4]; } Case;   // offset -1: nothing to report
+typedef struct { const char *name; int offset; const char *what, *function; int line, column; uint32_t o[4]; } Case;   // offset -1: nothing to report, -2: a null texture
 static const Case cases[] = {
 	{ "near", 64, "device load", "near", 6, 33, { 7, 7, 7, 7 } },
 	{ "store", 16384, "device store", "store", 7, 39, { 5, 5, 5, 5 } },
@@ -64,6 +71,11 @@ static const Case cases[] = {
 	{ "called", 16384, "device store", "far", 23, 81, { 5, 5, 5, 5 } },
 	{ "fine", -1, "", "", 0, 0, { 5, 5, 5, 5 } },
 	{ "half_of", 16392, "device store", "half_of", 27, 52, { 10, 10, 1, 1 } },
+	{ "sampled", -2, "", "sampled", 35, 72, { 7, 7, 7, 7 } },
+	{ "written", -2, "", "written", 36, 80, { 5, 5, 5, 5 } },
+	{ "sized", -2, "", "sized", 37, 70, { 7, 7, 7, 7 } },
+	{ "inbuffer", -2, "", "inbuffer", 38, 71, { 7, 7, 7, 7 } },
+	{ "bound", -1, "", "", 0, 0, { 7, 7, 7, 7 } },
 };
 
 // Whether the logs have what the case has. The threads' order is not fixed: any of the first four's offset.
@@ -77,8 +89,8 @@ static int check(id<MTLCommandBuffer> b, const Case *c, const char *kernel)
 			printf("    %s\n    enc %s fn %s loc %s %s:%lu:%lu\n", text.UTF8String, log.encoderLabel.UTF8String, log.function.name.UTF8String, at.functionName.UTF8String,
 			       at.URL.absoluteString.UTF8String, (unsigned long)at.line, (unsigned long)at.column);
 		count++;
-		int said = 0;
-		for (int thread = 0; thread < 4; thread++)
+		int said = c->offset == -2 && [text hasPrefix:@"Null texture access executing kernel function: "];
+		for (int thread = 0; c->offset != -2 && thread < 4; thread++)
 			said |= [text hasPrefix:[NSString stringWithFormat:@"Invalid %s at offset %llu, ", c->what, (unsigned long long)(int64_t)(c->offset + 4 * thread)]];
 		right += said && log.type == MTLFunctionLogTypeValidation && [log.encoderLabel isEqual:@"the encoder"] && [log.function.name isEqual:@(kernel)] &&
 		         [at.functionName isEqual:@(c->function)] && at.line == c->line && (!c->column || at.column == c->column) && [at.URL.path hasSuffix:@"program_source"];
@@ -121,6 +133,8 @@ int main(int argc, char **argv)
 				const uint64_t in[2] = { a.gpuAddress, a.gpuAddress };
 				[x useResource:a usage:MTLResourceUsageRead], [x setBytes:in length:sizeof in atIndex:0];
 			}
+			if (!strcmp(c->name, "bound"))
+				[x setTexture:[d newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO]] atIndex:1];
 			if (!strcmp(c->name, "group"))
 				[x setThreadgroupMemoryLength:64 atIndex:0];
 			[x dispatchThreads:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
