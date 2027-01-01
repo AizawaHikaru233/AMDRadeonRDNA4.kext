@@ -483,8 +483,8 @@ walked() { echo "  %n$1 = call i1 @air.next_intersection_query.triangle_data(ptr
 sum='  %y = fadd float %da, %db
   ret float %y
 }'
-kernel apart 3< <(echo "$query"; made a; walked a; made b; walked b; echo "$sum")
-kernel together 3< <(echo "$query"; made a; made b; walked a; walked b; echo "$sum")
+{ echo "$query"; made a; walked a; made b; walked b; echo "$sum"; } | kernel apart 3<&0
+{ echo "$query"; made a; made b; walked a; walked b; echo "$sum"; } | kernel together 3<&0
 export RDNA4_AIR2AMDGPU_RAYSTACK=1
 check apart ok
 check together ok
