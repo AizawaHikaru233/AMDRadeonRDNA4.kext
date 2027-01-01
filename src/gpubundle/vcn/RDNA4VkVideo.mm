@@ -574,9 +574,9 @@ bool copyOut(Session &s, IOSurfaceRef surface, uint32_t x, uint32_t y, uint32_t 
 	}
 	const uint32_t w = width ? std::min(width, s.width) : s.width, h = height ? std::min(height, s.height) : s.height;
 	// The whole picture into the surface itself when its memory could be imported; else through the staging buffer and the CPU.
-	const Target *t = !x && !y ? importTarget(s, surface) : nullptr;
-	const uint32_t dw = std::min<uint32_t>(w, uint32_t(IOSurfaceGetWidthOfPlane(surface, 0))) & ~1u;
-	const uint32_t dh = std::min<uint32_t>(h, uint32_t(IOSurfaceGetHeightOfPlane(surface, 0))) & ~1u;
+	const uint32_t sw = uint32_t(IOSurfaceGetWidthOfPlane(surface, 0)), sh = uint32_t(IOSurfaceGetHeightOfPlane(surface, 0));
+	const Target *t = !((x | y) & 1) && x < sw && y < sh ? importTarget(s, surface) : nullptr;
+	const uint32_t dw = t ? std::min(w, sw - x) : 0, dh = t ? std::min(h, sh - y) : 0;
 	begin(s.copyCmd);
 	barrier(s.copyCmd, s.out, 1, VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
 	        VK_ACCESS_2_TRANSFER_READ_BIT, layer);
@@ -584,8 +584,9 @@ bool copyOut(Session &s, IOSurfaceRef surface, uint32_t x, uint32_t y, uint32_t 
 		const uint32_t row0 = uint32_t(IOSurfaceGetBytesPerRowOfPlane(surface, 0) / bytes);
 		const uint32_t row1 = uint32_t(IOSurfaceGetBytesPerRowOfPlane(surface, 1) / (2 * bytes));   // (texels of a chroma pair)
 		const VkBufferImageCopy regions[2] {
-			{ t->planeOffset[0], row0, 0, { VK_IMAGE_ASPECT_PLANE_0_BIT, 0, layer, 1 }, {}, { dw, dh, 1 } },
-			{ t->planeOffset[1], row1, 0, { VK_IMAGE_ASPECT_PLANE_1_BIT, 0, layer, 1 }, {}, { dw / 2, dh / 2, 1 } },
+			{ t->planeOffset[0] + (VkDeviceSize(y) * row0 + x) * bytes, row0, 0, { VK_IMAGE_ASPECT_PLANE_0_BIT, 0, layer, 1 }, {}, { dw, dh, 1 } },
+			{ t->planeOffset[1] + (VkDeviceSize(y / 2) * row1 + x / 2) * 2 * bytes, row1, 0, { VK_IMAGE_ASPECT_PLANE_1_BIT, 0, layer, 1 }, {},
+			  { (dw + 1) / 2, (dh + 1) / 2, 1 } },
 		};
 		vk.vkCmdCopyImageToBuffer(s.copyCmd, s.out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->buffer.buffer, 2, regions);
 	} else {

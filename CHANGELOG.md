@@ -11,6 +11,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Pipelines with linked functions are kept in the shader cache too, so an app's next start does not translate them again.
   `test/binary-archive-probe.m`: 0 of 45 cases wrong on the RX 9070 XT, macOS Tahoe 26.6.2. Still refused: functions that import from
   dynamic libraries.
+- **HEIC pictures in layers.** A large HEIC is made of 512x512 tiles that are decoded into one surface; the driver took each tile's place from
+  the wrong field and wrote them all at the top left, so the covers in the Games app were black and green (issue 208). Pictures of an odd
+  width or height also lost their last column or row. `test/video/heic-layer.m`: 0 of 10 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, 8 and
+  10 bits; HEVC videos decode to the same bytes as before.
 - **Vision and Core ML networks run on the card.** Apple's Espresso, which runs the networks of Vision and of some Core ML models, asks for its
   shader library by a URL without `file:`; the driver refused that, so every network fell back to the CPU, or failed where an app asked for
   the GPU (Core Image's person segmentation gave black). The path alone counts now, as on an M5, and a library that is not there gives

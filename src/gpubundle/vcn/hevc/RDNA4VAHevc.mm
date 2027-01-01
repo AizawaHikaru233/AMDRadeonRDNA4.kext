@@ -336,10 +336,11 @@ bool decode(Decoder &d, const uint8_t *data, IOSurfaceRef surface) {
 		d.slotUsed[s] = d.slotUsed[s] && inSet[s];
 	d.slotUsed[slot] = true;
 	d.slotPoc[slot] = poc;
-	// The tile's place (decode data +0x38, +0x3c: AMD's DecodePicture takes them when the context is in tile mode, multiples of 16).
-	const uint32_t x = w(data, 0x38), y = w(data, 0x3c);
+	// The tile's place in its picture (HEIC: VideoToolbox's tile sessions decode every tile into one surface): decode data +0x58, in
+	// bytes of a luma row, and +0x5c, in rows. Zero for a video's pictures.
+	const uint32_t x = w(data, 0x58) / d.s.profile->bytes, y = w(data, 0x5c);
 	if ((x || y) && !d.tiles++)
-		LOG("tile at %u,%u (0x40 %u, 0x44 %08x %08x %08x %08x)", x, y, w(data, 0x40), w(data, 0x44), w(data, 0x48), w(data, 0x4c), w(data, 0x50));
+		LOG("tile at %u,%u", x, y);
 	return vkv::copyOut(d.s, surface, x, y);
 }
 
