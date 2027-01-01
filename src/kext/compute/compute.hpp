@@ -1250,6 +1250,7 @@ private:
 		uint32_t gfxFence { 0 };
 		uint32_t gfxFences[kMaxGfxIbOutstanding] {};
 		uint32_t gfxOutstanding { 0 };
+		uint32_t gfxLostFrom { 0 };       // another client's wait ended its work from this fence on (gfxEndOther), and it was not told yet; 0: none
 		uint8_t  gfxQueue { 0 };          // debug.rdna4_gfxq1: the gfx queue it submits to while queue 1 is up (1: not WindowServer or the kext)
 		bool     gfxQueueChosen { false };
 		bool     gfxOnQ1 { false };       // its outstanding gfx IBs are on queue 1 (all of them: a client stays on one queue)
@@ -1593,8 +1594,8 @@ private:
 	bool     gfxEndOther(const RtClient &client, const GfxWaves &waves, uint32_t fence, const char *why);   // end that one's work; true: `fence` came
 	bool     gfxOnlyComputeHangs() const;
 	uint64_t gfxBackAt { 0 };   // when gfxRingRelease last got the pipe back (gfxClientWait)
-	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);   // end one address space's hung work
-	bool gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);
+	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why, bool pump = true);   // end one address space's hung work
+	bool gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why, bool pump = false);
 	void     gfxLogWaves(const char *why);   // where the shader waves are, at a gfx hang
 	void     dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t vmid);   // one stuck wave's registers and code
 	bool     clientRead(int slot, uint64_t va, void *out, uint32_t bytes);   // a client's memory by its GPU VA (caller holds rtLock)

@@ -496,7 +496,7 @@ struct N48nBackend {
 			s.mesDwords = 0;
 			return false;
 		}
-		if (!c.gfxRingRelease(s.vmid, c.poolDw(static_cast<uint32_t>(s.fencePage)), s.ringSequence, "vulkan client"))
+		if (!c.gfxRingRelease(s.vmid, c.poolDw(static_cast<uint32_t>(s.fencePage)), s.ringSequence, "vulkan client", false))   // (gfxPump called this)
 			c.gfxClientWedge("vulkan client");
 		return false;
 	}

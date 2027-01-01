@@ -4241,6 +4241,7 @@ void RDNA4Compute::gfxClientReset() {
 	for (uint32_t i = 0; i < activeClientHighWater; i++) {
 		RtClient &c = clients[i];
 		c.gfxOutstanding = 0;
+		c.gfxLostFrom = 0;
 		// The numbers go on: a client kept across a sleep remembers how far the card had come. Started at 1 again, everything it submitted
 		// counted as done at once, and it wrote over command streams the card was still reading (every wake since 0.5.10).
 		if (c.gfxFenceCpu)
@@ -4394,7 +4395,8 @@ bool RDNA4Compute::clientRead(int slot, uint64_t va, void *out, uint32_t bytes) 
 
 // A draw whose shader does not end: a trap to every wave of its address space, whose handler (src/kext/shaders/trap.s) ends the wave, again
 // and again while the draw starts new ones, for up to 2 s. True once the lost work's fence came through.
-bool RDNA4Compute::gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why) {
+// `pump`: that fence may be of an IB that is held still (gfxHeld: WindowServer's queue takes one at a time), which has to go in for it to come.
+bool RDNA4Compute::gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why, bool pump) {
 	// SQ_CMD: CMD 5 (trap), MODE 1 (every wave), CHECK_VMID, DATA the trap's number
 	const uint32_t trap = 5u | 1u << 4 | 1u << 7 | 1u << 8 | vmid << 28, index = rdGc(GrbmGfxIndex);
 	const uint32_t before = rdGc(GrbmStatus);
@@ -4404,6 +4406,8 @@ bool RDNA4Compute::gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWor
 	for (; ms < 2000 && !fenceReached(*fenceWord, fence); ms++) {
 		wr(IpDiscovery::HwGc, SqCmd, trap);
 		IOSleep(1);
+		if (pump)
+			gfxPump();
 	}
 	wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
 	const bool back = fenceReached(*fenceWord, fence);
@@ -4430,7 +4434,7 @@ bool RDNA4Compute::gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWor
  * amdgpu has only the MES or a reset of the whole GPU for it.
  * ponytail: every client in that address space loses its waves; with rdna4-vmshared=2, where address spaces are lent
  * per job, the caller has none to name and the ring is given up as before. */
-bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why) {
+bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why, bool pump) {
 	if (vmid < 1 || vmid > 15)
 		return false;
 	RLOG("gfx: %s: work in address space %u did not finish (fence %u of %u): hub fault 0x%08x at 0x%llx, GRBM 0x%08x, CP_STAT 0x%08x; "
@@ -4450,14 +4454,17 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 		     (st >> 9) & 0x1ff, (st >> 18) & 1 ? "write" : "read", gcFaultVa());
 	}
 
-	bool back = trapOn && !gfxOnlyComputeHangs() && gfxTrapWaves(vmid, fenceWord, fence, why);
+	bool back = trapOn && !gfxOnlyComputeHangs() && gfxTrapWaves(vmid, fenceWord, fence, why, pump);
 	for (uint32_t attempt = 1; attempt <= 2 && !back; attempt++) {
 		const uint32_t index = rdGc(GrbmGfxIndex);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
 		wr(IpDiscovery::HwGc, CpVmidReset, 1u << vmid);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
-		for (uint32_t ms = 0; ms < 200 && !(back = fenceReached(*fenceWord, fence)); ms++)
+		for (uint32_t ms = 0; ms < 200 && !(back = fenceReached(*fenceWord, fence)); ms++) {
 			IOSleep(1);
+			if (pump)
+				gfxPump();
+		}
 		wr(IpDiscovery::HwGc, CpVmidReset, 0);
 		RLOG("gfx: %s: CP_VMID_RESET 0x%08x, attempt %u: the lost work's fence %s; GRBM 0x%08x, CP_STAT 0x%08x", why, 1u << vmid, attempt,
 		     back ? "came through" : "did not come", rdGc(GrbmStatus), rdGc(CpStat));
@@ -4496,13 +4503,21 @@ bool RDNA4Compute::gfxEndOther(const RtClient &c, const GfxWaves &waves, uint32_
 	const int slot = vmClientSlotByPasid(waves.otherPasid);
 	RLOG("gfx: %s: vmid %u only waits behind address space %u = PASID %u, pid %d (%s): that one's work is ended", why, c.vmid, waves.otherVmid,
 	     waves.otherPasid, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
-	if (slot < 0 || clients[slot].mesSlot < 0)
+	if (slot < 0)
+		return gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why);
+	// The fences of what is ended come like any other's. Set before they do, so that its next wait for one of them fails (gfxLostTold).
+	RtClient &other = clients[slot];
+	gfxClientRetire(other);
+	if (other.gfxOutstanding && !other.gfxIsKernel && !other.gfxLostFrom)
+		__atomic_store_n(&other.gfxLostFrom, other.gfxFences[0], __ATOMIC_RELEASE);
+	if (other.mesSlot < 0)
 		return gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why);
 	if ((trapOn || gfxOnlyComputeHangs()) && gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why))
 		return true;   // (its queue stays with MES)
 	gfxLogWaves(why);
-	gfxClientRetire(clients[slot]);
-	gfxClientLose(clients[slot], why);
+	__atomic_store_n(&other.gfxLostFrom, 0u, __ATOMIC_RELEASE);   // (its fences do not come now: its own wait runs out)
+	gfxClientRetire(other);
+	gfxClientLose(other, why);
 	for (uint32_t ms = 0; ms < 200 && !fenceReached(*c.gfxFenceCpu, fence); ms++)
 		IOSleep(1);
 	return fenceReached(*c.gfxFenceCpu, fence);
@@ -5083,14 +5098,22 @@ bool RDNA4Compute::rtFenceDone(const void *owner, uint32_t fence) {
 	return c && c->fenceCpu && fenceReached(*c->fenceCpu, fence);
 }
 
+// Whether work up to `fence`, which came, was ended by another client's wait and `c` has not heard of it: true once.
+static bool gfxLostTold(uint32_t *lostFrom, uint32_t fence) {
+	uint32_t from = __atomic_load_n(lostFrom, __ATOMIC_ACQUIRE);
+	return from && fenceReached(fence, from) && __atomic_compare_exchange_n(lostFrom, &from, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 IOReturn RDNA4Compute::rtWaitGfxFence(const void *owner, uint32_t fence, uint32_t timeoutMs, uint64_t &ns) {
 	// The first 2 ms polled without the lock: held, it kept every other client from submitting meanwhile (WindowServer's frames waited
 	// behind the paravirtual host's waits and the other way round, the cursor and the VBL events late, 2026-11-20). The caller's own fence
 	// page stays while its call runs (a client is closed after its calls).
 	volatile uint32_t *own = nullptr;
+	uint32_t *lostFrom = nullptr;
 	{
 		Locked g(rtLock);
 		RtClient *c = ownerStateLocked(owner) == kIOReturnSuccess && vmEnabled ? vmClientFor(owner) : nullptr;
+		lostFrom = c ? &c->gfxLostFrom : nullptr;
 		own = c && gfxMode && !gfxWedged && timeoutMs <= RDNA4_MAX_TIMEOUT_MS && static_cast<int32_t>(fence - c->gfxFence) <= 0 ? c->gfxFenceCpu
 		                                                                                                                      : nullptr;
 	}
@@ -5101,7 +5124,7 @@ IOReturn RDNA4Compute::rtWaitGfxFence(const void *owner, uint32_t fence, uint32_
 	for (; own && polls < 218; polls++) {
 		if (fenceReached(*own, fence)) {
 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-			return kIOReturnSuccess;
+			return gfxLostTold(lostFrom, fence) ? kIOReturnTimeout : kIOReturnSuccess;
 		}
 		IODelay(polls < 20 ? 1 : 10);
 	}
@@ -5124,13 +5147,14 @@ IOReturn RDNA4Compute::rtWaitGfxFence(const void *owner, uint32_t fence, uint32_
 		return kIOReturnNotResponding;
 	waitAborted = false;
 	if (gfxClientWait(*c, fence, timeoutMs ? timeoutMs : 1000, ns, "IB wait", true, own ? polls : 0))
-		return kIOReturnSuccess;
+		return gfxLostTold(&c->gfxLostFrom, fence) ? kIOReturnTimeout : kIOReturnSuccess;
 	if (c->owner != owner)
 		return kIOReturnNotOpen;
 	if (waitAborted) {                               // P7
 		waitAborted = false;
 		return kIOReturnAborted;
 	}
+	(void)gfxLostTold(&c->gfxLostFrom, fence);       // (told now)
 	return kIOReturnTimeout;
 }
 

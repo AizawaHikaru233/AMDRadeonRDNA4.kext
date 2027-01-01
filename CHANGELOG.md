@@ -5,6 +5,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **A draw that never ends is always reported to its app.** The kext ends it after 2 s, whoever waits for it longest. When that was the desktop
+  and not the app itself, the app was told that the draw had finished; its next wait now fails, once. And the desktop's frames that
+  wait in the kext (its queue takes one at a time) now go on while the draw is being ended: the kext waited for the newest of them, which could not
+  come, and gave up the desktop's queue with what was in it. `test/late-wait.c` makes the case happen each time.
 - **Less used parts of Metal 3 compared with an M5**, with random scenes, files, videos and pictures drawn on both: vertex amplification, layered
   drawing, several viewports, own sample positions, multisample resolves, tessellation, mesh and object shaders, Metal's fast file loading, video
   pixel conversion, SceneKit's particles. Two faults found, both fixed:
