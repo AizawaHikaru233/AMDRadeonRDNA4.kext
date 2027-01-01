@@ -13,6 +13,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
   - Textures loaded as `GL_BGRA` with `GL_UNSIGNED_INT_8_8_8_8` were black.
   Of 500 random scenes without textures 85 had wrong pictures, now none. `test/gl-rules-probe.c`: 4 of 8 wrong before on the RX 9070 XT,
   macOS Tahoe 26.6.2, none now.
+- **OpenGL: geometry shaders, conditional rendering, wide lines and coloured borders.** Found the same way, with the old OpenGL 2.1 and with
+  4.1's other stages. Geometry shaders drew nothing: Apple's GL renderer runs them as compute kernels whose layout of inputs did not reach
+  the compiler service, which crashed, and crashed again when the shader wrote `gl_PrimitiveID` (the driver now writes that function itself).
+  `glBeginConditionalRender` hung the program. `glLineWidth` was ignored, `glPolygonMode(GL_POINT)` filled the polygons, `GL_CLAMP` and
+  `GL_CLAMP_TO_BORDER` with a colour of the program's own had a transparent or black border, and an opaque black border was blue on
+  textures of some channel orders (Metal's too). `textureQueryLod`, `calculate_unclamped_lod` in Metal, said 0 where the coordinates do not
+  change, where Apple's GPUs say -128. `test/gl-rules-probe.c` has them all: 0 wrong on the card and on the M5.
 - **Rasterization rate maps.** An app can make one and draw with it. The card draws everything at the full rate, which Metal allows: the picture
   is at least as fine as asked, and nothing is saved. `test/rate-map-probe.m`: 0 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and an M5.
 - **Binary archives take all pipelines.** Pipelines with linked functions, mesh pipelines, visible and intersection functions and stitched

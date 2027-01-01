@@ -660,10 +660,13 @@ static inline bool readVertexDescriptor(const uint8_t *pb, uint32_t len, uint32_
 // (the paravirtual host's and the native Metal device's) A view's swizzle over its format's DST_SEL (x bits 0-2 .. w 9-11): Metal's zero 0, one 1, red 2 .. alpha 5 per channel.
 // 0: none; kSwizzleSet beside the channels tells one of four zeros from that.
 constexpr uint32_t kSwizzleSet = 1u << 31;
+// With it BC_SWIZZLE (word 3's bits 25-27): the format's own order, for the sampler's border colour (Mesa's ac_border_color_swizzle).
 inline uint32_t viewSel(uint32_t sel, uint32_t swizzle) {
+	const uint32_t x = sel & 7, y = sel >> 3 & 7, z = sel >> 6 & 7, w = sel >> 9 & 7;
+	const uint32_t border = w == 4 ? (z == 5 ? 2 : 3) : x == 4 ? (y == 5 ? 0 : 1) : y == 4 ? 5 : z == 4 ? 4 : 0;
+	uint32_t out = border << 25;
 	if (!swizzle)
-		return sel;
-	uint32_t out = 0;
+		return sel | out;
 	for (uint32_t c = 0; c < 4; c++) {
 		const uint32_t s = swizzle >> (8 * c) & 0x7f;
 		out |= (s == 0 ? 0 : s == 1 ? 1 : s <= 5 ? sel >> (3 * (s - 2)) & 7 : sel >> (3 * c) & 7) << (3 * c);

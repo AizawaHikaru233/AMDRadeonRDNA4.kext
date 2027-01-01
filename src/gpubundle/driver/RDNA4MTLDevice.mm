@@ -426,6 +426,7 @@ struct RDNA4AsyncLane {
 // translated shader loads as it loads a bound one's (air2amdgpu.cpp). handle 0: a new slot (0 back: none left); `words` written into it.
 - (uint64_t)handle:(uint64_t)handle words:(const uint32_t *)words count:(unsigned)count;
 - (void)freeHandle:(uint64_t)handle;
+- (uint32_t)borderColour:(const uint32_t[4])colour;   // an S#'s word 3 for a border of this colour
 - (void)spareImage:(uint32_t[8])t;   // the T# of an unbound texture slot: one texel of the zeroed spare buffer
 - (uint64_t)spareHandle;              // a T# slot holding that T# (an unbound texture handle)
 - (BOOL)dropStandIns;
@@ -1131,6 +1132,7 @@ kern_return_t importCallers(rdna4_t *gpu, void *cpu, uint64_t bytes, rdna4_buffe
 }   // namespace
 
 static void deviceIdle(RDNA4MTLDevice *device);   // (below: the device's work queue declared first)
+static dispatch_group_t workOf(id<MTLCommandBuffer> buffer);   // left when the card's work is done
 
 // Whether the card is done with a resource, as Apple's GL-on-Metal renderer asks before the CPU writes it (glTexSubImage2D: -isWriteComplete):
 // the last command buffer that used it (usedBy:, at encoding) complete, not waited for unless `wait`. deviceIdle waited for all of the
@@ -1160,7 +1162,8 @@ static BOOL resourceIdle(RDNA4MTLDevice *device, id<MTLCommandBuffer> last, BOOL
 	if (!wait)
 		return NO;
 
-	[last waitUntilCompleted];
+	// (not for the handlers: GL-on-Metal waits with a lock held that its handler takes, and glBeginConditionalRender hung, 2027-01-01)
+	dispatch_group_wait(workOf(last), DISPATCH_TIME_FOREVER);
 
 	return YES;
 }
@@ -2691,7 +2694,6 @@ static const TextureFormat *colourFormat(MTLPixelFormat f)
 		                                 { MTLPixelFormatBGRG422, 82, 6 | 5 << 3 | 4 << 6 | 1 << 9, 2 },
 		                                 // ARGB8Unorm, Apple's own: OpenGL's GL_BGRA with GL_UNSIGNED_INT_8_8_8_8 on Intel Macs (its sRGB form
 		                                 // OpenGL converts itself, as long as 85 is refused: the card's curve is for the first three bytes)
-		                                 // ponytail: an opaque black border reads blue, the S#'s alpha being the last byte
 		                                 { 84, 42, 5 | 6 << 3 | 7 << 6 | 4 << 9, 4 },
 		                                 // extended range, in the card's memory as RGBA16Float (RDNA4XR.h)
 		                                 { MTLPixelFormatBGRA10_XR, 57, 4 | 5 << 3 | 6 << 6 | 7 << 9, 8 },
@@ -6602,6 +6604,57 @@ static NSData *glState(id<MTLFunction> function)
 	return [state isKindOfClass:[NSData class]] ? state : nil;
 }
 
+// The vertex function that draws what a GL geometry shader made, as AIR: each attribute is the geometry shader's output of the same number.
+// Apple's compiler makes it of the geometry shader, but crashes when that writes gl_PrimitiveID (it describes that output without a type,
+// and then reads the type). nil: another function, or an output this does not know: Apple's compiler does it. ponytail: outputs found by
+// their names in GL's own bytecode (Tahoe 26.6.2's), no clip distances.
+static const char kPassthrough[] = "; RDNA4: geometry shader's output";
+static NSData *geometryPassthrough(MTLRenderPipelineDescriptor *desc)
+{
+	id f = desc.vertexFunction;
+	NSData *ir = [[f name] isEqualToString:@"__main"] && [f respondsToSelector:@selector(bitcodeData)] ? [f performSelector:@selector(bitcodeData)] : nil;
+	static const char output[] = "\x1c" "air.geometry_output\0\x1c", number[] = "air.primitive_id";
+	const char *at = (const char *)ir.bytes, *const end = at + ir.length;
+	std::string types, arguments, values, outputs, inputs;
+	bool numbered = false;
+	unsigned count = 0;
+	while (at && (at = (const char *)memmem(at, end - at, output, sizeof output - 1))) {
+		at += sizeof output - 1;
+		const std::string name(at, strnlen(at, end - at)), k = std::to_string(count);
+		const MTLVertexFormat format = desc.vertexDescriptor.attributes[count].format;
+		const unsigned first = (unsigned)(format >= MTLVertexFormatUInt ? MTLVertexFormatUInt : format >= MTLVertexFormatInt ? MTLVertexFormatInt
+		                                                                                                                      : MTLVertexFormatFloat);
+		if (format < MTLVertexFormatFloat || format > MTLVertexFormatUInt4 || count++ == 31)
+			return nil;
+		const std::string n = std::to_string(format - first + 1), kind = first == MTLVertexFormatFloat ? "float" : first == MTLVertexFormatInt ? "int" : "uint";
+		const std::string scalar = first == MTLVertexFormatFloat ? "float" : "i32", type = n == "1" ? scalar : "<" + n + " x " + scalar + ">";
+		const std::string typed = "!\"air.arg_type_name\", !\"" + kind + (n == "1" ? "" : n) + "\"}\n", comma = count > 1 ? ", " : "";
+		types += comma + type, arguments += comma + type + " %a" + k;
+		outputs += "!" + std::to_string(100 + count) + " = !{";
+		if (name == number)
+			numbered = true, outputs += "!\"air.vertex_output\", !\":primitive-id\", ";
+		else if (!name.compare(0, 5, "user("))
+			outputs += "!\"air.vertex_output\", !\"" + name + "\", ";
+		else if (name == "air.position" || name == "air.point_size" || name == "air.render_target_array_index" || name == "air.viewport_array_index")
+			outputs += "!\"" + name + "\", ";
+		else
+			return nil;
+		outputs += typed;
+		inputs += "!" + std::to_string(200 + count) + " = !{i32 " + k + ", !\"air.vertex_input\", !\"air.location_index\", i32 " + k + ", i32 1, " + typed;
+		values += "  %v" + std::to_string(count) + " = insertvalue %out " + (count > 1 ? "%v" + k : "undef") + ", " + type + " %a" + k + ", " + k + "\n";
+	}
+	if (!numbered)
+		return nil;
+	std::string lists[2];
+	for (unsigned i = 1; i <= count; i++)
+		for (int l = 0; l < 2; l++)
+			lists[l] += (i > 1 ? ", !" : "!") + std::to_string(100 * (l + 1) + i);
+	const std::string text = std::string(kPassthrough) + "\ntarget triple = \"air64-apple-macosx10.15.0\"\n%out = type { " + types + " }\ndefine %out @__main(" + arguments +
+	                         ") {\n" + values + "  ret %out %v" + std::to_string(count) + "\n}\n!air.vertex = !{!0}\n!0 = !{ptr @__main, !1, !2}\n!1 = !{" + lists[0] +
+	                         "}\n!2 = !{" + lists[1] + "}\n" + outputs + inputs;
+	return [NSData dataWithBytes:text.data() length:text.size()];
+}
+
 // A GL pipeline's serialized data for stage k (0 vertex, 1 fragment), as Metal sends it with a function's compile request; nil for other
 // functions. The vertex stage's without its vertex descriptor (bits 1 and 2 of word 2, and the descriptor after the 12-byte header): with
 // it, the service builds Metal's vertex fetch into the program and renames its entry, and this driver fetches vertices itself.
@@ -6613,6 +6666,8 @@ static NSData *glStageData(MTLRenderPipelineDescriptor *desc, int k)
 	SEL vertex = sel_registerName("newSerializedVertexDataWithFlags:options:error:"), fragment = sel_registerName("newSerializedFragmentDataWithFlags:options:");
 	if (!glState(k ? desc.fragmentFunction : desc.vertexFunction) || ![desc respondsToSelector:vertex] || ![desc respondsToSelector:fragment])
 		return nil;
+	if (NSData *own = k ? nil : geometryPassthrough(desc))
+		return own;
 	NSError *e = nil;
 	NSData *d = k ? ((NewFragment)objc_msgSend)(desc, fragment, 0, 0) : ((NewVertex)objc_msgSend)(desc, vertex, 0, 0, &e);
 	if (![d isKindOfClass:[NSData class]])   // (a dispatch_data: an NSData)
@@ -6623,6 +6678,30 @@ static NSData *glStageData(MTLRenderPipelineDescriptor *desc, int k)
 		return nil;
 	const uint32_t header[3] = { 0, 0, ((const uint32_t *)d.bytes)[2] & ~6u };
 	return [NSData dataWithBytes:header length:sizeof header];
+}
+
+// The same for a compute pipeline's kernel. One with a [[stage_in]] (Apple's GL renderer runs a geometry or tessellation stage's vertices so)
+// needs its descriptor: without it the compiler service crashes. With it the service builds the fetch in, and the whole has another name
+// (nameInAir; a header of 12 bytes alone: no attributes, and the name stays).
+static NSData *glKernelData(id<MTLFunction> function, MTLStageInputOutputDescriptor *stageIn)
+{
+	if (!glState(function))
+		return nil;
+	MTLComputePipelineDescriptor *desc = [MTLComputePipelineDescriptor new];
+	SEL whole = sel_registerName("newSerializedComputeDataWithFlags:options:");
+	if (!stageIn || ![desc respondsToSelector:whole])
+		return [NSData data];
+	desc.computeFunction = function;
+	desc.stageInputDescriptor = stageIn;
+	typedef id (*NewData)(id, SEL, unsigned long long, unsigned long long) __attribute__((ns_returns_retained));
+	NSData *d = ((NewData)objc_msgSend)(desc, whole, 0, 0);
+	return [d isKindOfClass:[NSData class]] ? d : [NSData data];   // (a dispatch_data: an NSData)
+}
+
+// What a function is called in its bitcode (functionAir)
+static NSString *nameInAir(id<MTLFunction> function, NSData *stage)
+{
+	return stage.length > 12 && function.functionType == MTLFunctionTypeKernel ? @"air.vertexFetchFunction" : function.name;
 }
 
 // Metal asks the function's device for this compiler when it initializes a stitchable function's
@@ -6679,6 +6758,10 @@ static NSArray *glProgram(id<MTLFunction> function, NSData *stage)
 	NSData *state = stage ? glState(function) : nil;
 	if (!state)
 		return nil;
+	if (stage.length > sizeof kPassthrough && !memcmp(stage.bytes, kPassthrough, sizeof kPassthrough - 1)) {   // (the whole function: geometryPassthrough)
+		gGlPrograms = true;
+		return @[ stage, NSNull.null ];
+	}
 	if (stage.length)
 		gGlPrograms = true;
 	else
@@ -7260,7 +7343,7 @@ static NSData *runTranslator(const char *const *argv, std::vector<std::string> &
 static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFunction>> *linked, NSData *stage, unsigned alpha, NSData **blob, uint32_t *buffers,
                                      unsigned colours)
 {
-	NSString *tool = translatorTool();
+	NSString *tool = translatorTool(), *const name = nameInAir(function, stage);
 	// (a short stand-in for long names in file names: Core Image's stitched kernels' run to hundreds of characters, past a file name's 255)
 	NSString *stem = function.name.length < 100 ? function.name : [NSString stringWithFormat:@"h%lx", (unsigned long)function.name.hash];
 	// numbered: threads translating the same function at once removed each other's files (VideoToolbox's transfer kernel in System
@@ -7281,7 +7364,7 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		if ([air writeToFile:scratch atomically:NO])
 			input = scratch;
 		else if (!linked.count)
-			return translateByKext(device.gpu, air, function.name, blob, buffers);
+			return translateByKext(device.gpu, air, name, blob, buffers);
 	}
 	if (!input && !air) {
 		// (diagnostic) what such a function has instead: Core Image's (2026-11-21, icons without their layers on our accelerator)
@@ -7307,14 +7390,14 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		if (!box)
 			return rdna4Error([NSString stringWithFormat:@"%@: a linked function (%@) without AIR", function.name, [linked valueForKey:@"name"]], 0);
 		if (![box writeToFile:path atomically:NO])
-			return translateByKext(device.gpu, box, function.name, blob, buffers);
+			return translateByKext(device.gpu, box, name, blob, buffers);
 		input = scratch = path;
 		air = box;
 	}
 	// posix_spawn and waitpid, not NSTask: -waitUntilExit runs the calling thread's run loop while it waits, and on an app's main thread
 	// that ran the app's own sources, which came back into OpenGL under the context's lock (kitty hung for good, 2026-11-21)
 	// (no "levels-high": this driver records levels of textures 0-15 only, so a shader that reads textures 16-30 samples level 0)
-	const char *argv[] = { tool.fileSystemRepresentation, input.fileSystemRepresentation, function.name.UTF8String, out.fileSystemRepresentation,
+	const char *argv[] = { tool.fileSystemRepresentation, input.fileSystemRepresentation, name.UTF8String, out.fileSystemRepresentation,
 		                   NULL };
 	const unsigned env = translatorEnv(stage, alpha, device.gpu, colours);
 	const std::string together = std::to_string(MAX(env >> 16, 1u));
@@ -8028,8 +8111,9 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 {
 	if (!_device.gpu)
 		return rdna4Error(@"the kext's runtime client is not open (root only)", 0);
-	NSData *elf = nil;
-	NSError *why = translateFunction(function, linked, glState(function) ? [NSData data] : nil, _large ? kLargeGroups : 0, &elf, &_buffers);
+	NSData *elf = nil, *const stage = glKernelData(function, _stageIn);
+	NSString *const name = nameInAir(function, stage);
+	NSError *why = translateFunction(function, linked, stage, _large ? kLargeGroups : 0, &elf, &_buffers);
 	if (why)
 		return why;
 	if (const char *dir = diagEnv("RDNA4_DUMP_KERNELS"))   // (a debugging aid: each translated compute kernel's code object, by name)
@@ -8051,7 +8135,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 	}
 	// the kernel's symbol: its name cut at 63 bytes (air2amdgpu.cpp; RDNA4_MAX_NAME)
 	_elf = elf;
-	_symbol = function.name.length > 63 ? [function.name substringToIndex:63] : function.name;
+	_symbol = name.length > 63 ? [name substringToIndex:63] : name;
 	const char *sym = _symbol.UTF8String;
 	{
 		std::lock_guard<std::mutex> hold(gRingCodeLock);
@@ -8235,6 +8319,7 @@ typedef struct {
 // One draw as recorded: everything the device needs to run it.
 enum { kStageTextures = 16 };   // a stage's table holds samplers 0-15 and the textures that have levels (src/kext/include/rdna4mtlc.h)
 enum { kTextures = RDNA4_MTLC_TEXTURES };   // and textures 0-30 as T#s
+constexpr uint32_t kFillPoints = 2;   // MTLTriangleFillMode's, Apple's own: OpenGL's glPolygonMode(GL_POINT)
 enum { kMaxTextures = RDNA4_MTLC_MAX_TEXTURES, kHandleTextures = kMaxTextures - kTextures };   // 31-127 through handles (src/kext/include/rdna4mtlc.h)
 
 typedef struct {
@@ -8246,7 +8331,8 @@ typedef struct {
 	float depthRange[2];                // the viewport's znear and zfar (Quake II's view weapon: 0 to 0.3)
 	uint32_t openGLClip;                // the pipeline's: OpenGL's clip space depth, -w..w
 	uint32_t faceCull;                  // PA_SU_SC_MODE_CNTL's bits: CULL_FRONT 1, CULL_BACK 2, FACE 4 (clockwise is the front)
-	uint32_t lines, depthClamp;         // triangles as their edges (MTLTriangleFillModeLines); depths clamped, not clipped (MTLDepthClipModeClamp)
+	uint32_t fill, depthClamp;          // triangles as their edges or corners (MTLTriangleFillModeLines, kFillPoints); depths clamped, not clipped (MTLDepthClipModeClamp)
+	float lineWidth;                    // in pixels
 	float depthBias[3];                 // the constant, the slope's scale, the clamp (the first two 0: none)
 	float depthMin, depthMax;           // the depth bounds test, where the stored depth has to be (both 0: no test)
 	uint32_t depthUnorm16;              // the depth attachment is Depth16Unorm (stored as floats): the bias's unit is 2^-16
@@ -9686,9 +9772,14 @@ RDNA4_ANSWER_MISSING
 
 // ---- sampler and depth-stencil states
 
+@protocol RDNA4CustomBorder   // (MTLSamplerDescriptor's, Apple's own)
+@property (readonly) uint32_t customBorderColorValue_0, customBorderColorValue_1, customBorderColorValue_2, customBorderColorValue_3;
+@end
+
 @interface RDNA4MTLSamplerState : NSObject <MTLSamplerState>
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device descriptor:(MTLSamplerDescriptor *)d;
 @property (readonly) const uint32_t *words;   // its S# (SQ_IMG_SAMP_WORD0-3)
+- (void)plainWords:(uint32_t[4])words;
 - (instancetype)initWithSampler:(RDNA4MTLSamplerState *)s lodMinClamp:(float)lo lodMaxClamp:(float)hi;   // the same with other LOD clamps
 @end
 
@@ -9718,7 +9809,7 @@ static uint32_t lodClamps(float lo, float hi)   // word 1: MIN_LOD [12:0], MAX_L
 {
 	if (!(self = [super init]))
 		return nil;
-	static const uint32_t clamp[8] = { 2, 3, 0, 1, 6, 6, 2, 2 };   // edge, mirror-clamp-to-edge, repeat, mirror, zero, border
+	static const uint32_t clamp[8] = { 2, 3, 0, 1, 6, 6, 4, 2 };   // edge, mirror-clamp-to-edge, repeat, mirror, zero, border, half border (GL_CLAMP)
 	_device = device;
 	_s[0] = clamp[d.sAddressMode & 7] | clamp[d.tAddressMode & 7] << 3 | clamp[d.rAddressMode & 7] << 6 | (d.normalizedCoordinates ? 0 : 1u << 15) |
 	        ((uint32_t)d.compareFunction & 7) << 12;   // DEPTH_COMPARE_FUNC: SQ_TEX_DEPTH_COMPARE has MTLCompareFunction's order (sample_compare)
@@ -9734,19 +9825,30 @@ static uint32_t lodClamps(float lo, float hi)   // word 1: MIN_LOD [12:0], MAX_L
 		_s[2] |= (uint32_t)(int)(MAX(-32.f, MIN(d.lodBias, 31.f)) * 256) & 0x3fff;
 	}
 	// BORDER_COLOR_TYPE: transparent black, opaque black, opaque white, as MTLSamplerBorderColor; clamp to zero is the border's too, always the first
-	const BOOL border = d.sAddressMode == MTLSamplerAddressModeClampToBorderColor || d.tAddressMode == MTLSamplerAddressModeClampToBorderColor ||
-	                    d.rAddressMode == MTLSamplerAddressModeClampToBorderColor;
+	// (3, Apple's own: the descriptor's four values, GL-on-Metal's GL_TEXTURE_BORDER_COLOR, from the device's table)
+	const auto toBorder = [](MTLSamplerAddressMode m) { return m == MTLSamplerAddressModeClampToBorderColor || m == (MTLSamplerAddressMode)6; };
+	const BOOL border = toBorder(d.sAddressMode) || toBorder(d.tAddressMode) || toBorder(d.rAddressMode);
 	_s[3] = border ? (uint32_t)(d.borderColor & 3) << 30 : 0;
+	if (_s[3] >> 30 == 3) {
+		MTLSamplerDescriptor<RDNA4CustomBorder> *const own = (id)d;
+		const uint32_t colour[4] = { own.customBorderColorValue_0, own.customBorderColorValue_1, own.customBorderColorValue_2, own.customBorderColorValue_3 };
+		_s[3] = [device borderColour:colour];
+	}
 	return self;
 }
 
 - (const uint32_t *)words { return _s; }
+// For kernels, and by handle. ponytail: an own border colour is transparent black there; TA_CS_BC_BASE_ADDR is not set (GL's draws alone ask)
+- (void)plainWords:(uint32_t[4])words { memcpy(words, _s, sizeof _s), words[3] = _s[3] >> 30 == 3 ? 0 : _s[3]; }
 - (id<MTLDevice>)device { return _device; }
 - (MTLResourceID)gpuResourceID
 {
 	@synchronized(self) {
-		if (!_handle)
-			_handle = [_device handle:0 words:_s count:4];
+		if (!_handle) {
+			uint32_t words[4];
+			[self plainWords:words];
+			_handle = [_device handle:0 words:words count:4];
+		}
 	}
 	return (MTLResourceID){ ._impl = _handle ?: [_device spareHandle] };
 }
@@ -10141,6 +10243,7 @@ struct DispatchStep {
 // encoding, a client's pixels came out transparent (Safari's page showed the desktop through, 2026-11-20).
 - (NSArray<RDNA4MTLTexture *> *)refreshShadows:(NSArray<RDNA4MTLTexture *> *)shadowed;
 - (BOOL)refreshLate:(NSArray<RDNA4MTLTexture *> *)late;   // those, when the step runs (work queue), once a command buffer each; YES if any copied
+@property (readonly) dispatch_group_t worked;   // left when the card's work is done; _done when the app's handlers are too
 - (void)uses:(id<MTLResource>)resource;   // (encoding) a texture or buffer of this device it reads or writes (resourceIdle)
 - (NSMutableArray<RDNA4MTLTexture *> *)residentSurfaces;   // (encoding) the IOSurface textures of its and its queue's residency sets, nil: none
 - (void)reaches:(id)resource write:(BOOL)write;   // (encoding, RDNA4_ASYNC) memory of it another command buffer may not write meanwhile
@@ -10162,6 +10265,7 @@ struct DispatchStep {
 - (void)waitForDrawsAt:(NSUInteger)step;   // (encoding) a wait for the draws before it (waitForDraws) recorded ahead of `step`
 @end
 // (encoding) Timestamps: one now; those a pass descriptor asks for at the encoder's start, and at its end (endSamples, from endEncoding)
+static dispatch_group_t workOf(id<MTLCommandBuffer> buffer) { return ((RDNA4MTLCommandBuffer *)buffer).worked; }
 @interface RDNA4MTLCommandBuffer (Counters)
 - (void)sampleInto:(id<MTLCounterSampleBuffer>)buffer at:(NSUInteger)index when:(RDNA4ClockAt)when;
 - (void)renderSamples:(MTLRenderPassDescriptor *)pass;
@@ -10259,7 +10363,8 @@ struct IndirectCommand {
 	MTLRegion region = {};   // of the [[stage_in]]
 	BOOL barrier = NO, ownRegion = NO;
 	// (macOS 26) state of its own; not set: the encoder's
-	BOOL ownDepthState = NO, ownCull = NO, ownWinding = NO, ownBias = NO, ownClamp = NO, ownLines = NO, depthClamp = NO, lines = NO;
+	BOOL ownDepthState = NO, ownCull = NO, ownWinding = NO, ownBias = NO, ownClamp = NO, ownFill = NO, depthClamp = NO;
+	MTLTriangleFillMode fill = MTLTriangleFillModeFill;
 	float depthBias[3] = {};
 	id<MTLDepthStencilState> depthState;
 	MTLCullMode cull = MTLCullModeNone;
@@ -10291,8 +10396,8 @@ static void putRecord(uint32_t *r, const IndirectCommand &c)
 		own(RDNA4_MTLC_ICB_WINDING, (uint32_t)c.winding);
 	if (c.ownClamp)
 		own(RDNA4_MTLC_ICB_CLIP, c.depthClamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip);
-	if (c.ownLines)
-		own(RDNA4_MTLC_ICB_FILL, c.lines ? MTLTriangleFillModeLines : MTLTriangleFillModeFill);
+	if (c.ownFill)
+		own(RDNA4_MTLC_ICB_FILL, (uint32_t)c.fill);
 	if (c.ownBias) {
 		own(RDNA4_MTLC_ICB_BIAS, 0);
 		memcpy(r + RDNA4_MTLC_ICB_BIAS, c.depthBias, sizeof c.depthBias);
@@ -10367,7 +10472,7 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 	c.ownCull = own(RDNA4_MTLC_ICB_CULL), c.cull = (MTLCullMode)r[RDNA4_MTLC_ICB_CULL];
 	c.ownWinding = own(RDNA4_MTLC_ICB_WINDING), c.winding = (MTLWinding)r[RDNA4_MTLC_ICB_WINDING];
 	c.ownClamp = own(RDNA4_MTLC_ICB_CLIP), c.depthClamp = r[RDNA4_MTLC_ICB_CLIP] == MTLDepthClipModeClamp;
-	c.ownLines = own(RDNA4_MTLC_ICB_FILL), c.lines = r[RDNA4_MTLC_ICB_FILL] == MTLTriangleFillModeLines;
+	c.ownFill = own(RDNA4_MTLC_ICB_FILL), c.fill = (MTLTriangleFillMode)r[RDNA4_MTLC_ICB_FILL];
 	c.ownBias = own(RDNA4_MTLC_ICB_BIAS);
 	memcpy(c.depthBias, r + RDNA4_MTLC_ICB_BIAS, sizeof c.depthBias);
 	c.barrier = r[RDNA4_MTLC_ICB_BARRIER] != 0;
@@ -10530,7 +10635,7 @@ static IndirectCommand ofRecord(const uint32_t *r, BOOL inheritsBuffers)
 	[self changed];
 }
 - (void)setDepthClipMode:(MTLDepthClipMode)mode { c.ownClamp = YES, c.depthClamp = mode == MTLDepthClipModeClamp, [self changed]; }
-- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { c.ownLines = YES, c.lines = mode == MTLTriangleFillModeLines, [self changed]; }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { c.ownFill = YES, c.fill = mode, [self changed]; }
 
 - (void)setStageInRegion:(MTLRegion)region { c.ownRegion = YES, c.region = region, [self changed]; }
 // For kernels no pipeline of this device is made from: imageblocks.
@@ -11288,7 +11393,7 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 					anyTexture = YES;
 				}
 				if (i < 16 && [(id)_samplers[i] isKindOfClass:[RDNA4MTLSamplerState class]]) {
-					memcpy(table + RDNA4_MTLC_TABLE_SAMPLERS + 16 * i, ((RDNA4MTLSamplerState *)_samplers[i]).words, 16);
+					[(RDNA4MTLSamplerState *)_samplers[i] plainWords:(uint32_t *)(table + RDNA4_MTLC_TABLE_SAMPLERS + 16 * i)];
 					anyTexture = YES;
 				}
 			}
@@ -12045,7 +12150,9 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	BOOL _provokingLast;   // (setProvokingVertexMode:)
 	MTLCullMode _cull;
 	MTLWinding _winding;   // (0: clockwise, Metal's default)
-	BOOL _lines, _depthClamp;   // (setTriangleFillMode:, setDepthClipMode:)
+	MTLTriangleFillMode _fill;
+	float _lineWidth;   // (0: one pixel)
+	BOOL _depthClamp;   // (setDepthClipMode:)
 	enum : uint32_t { kRestartStrips, kRestartOff, kRestartOn } _restart;   // (setPrimitiveRestartEnabled:index:)
 	uint32_t _restartIndex;
 	float _depthBias[3];
@@ -12757,7 +12864,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		return [device drainGfx] ?: countOnCpu(device, results, *counted);
 	}];
 }
-- (void)setLineWidth:(float)width {}                    // ponytail: lines are one pixel wide
+- (void)setLineWidth:(float)width { _lineWidth = width; }   // (Apple's own: OpenGL's glLineWidth, up to maxLineWidth)
 
 // (see RDNA4MTLFence) The wait at the start of the pass, before its clears, wherever it is encoded: Metal lets a driver wait there. One does
 // for every fence and stage.
@@ -12807,7 +12914,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 - (void)bound:(RDNA4Draw *)d pipeline:(RDNA4MTLRenderPipeline *)p indices:(id<MTLBuffer>)ib offset:(NSUInteger)io type:(MTLIndexType)it
 {
 	uint32_t a, m;
-	if (![p positionFrom:&a matrix:&m] || !d->count || d->count > 256 || d->instances != 1 || !d->type)   // (a point reaches past its vertex)
+	if (![p positionFrom:&a matrix:&m] || !d->count || d->count > 256 || d->instances != 1 || !d->type || d->fill == kFillPoints || d->lineWidth > 1)   // (a point reaches past its vertex)
 		return;
 	const uint32_t *rec = p.attributes + 4 * a, bi = rec[2] & 0xff, kind = rec[2] >> 8 & 15, comps = rec[2] >> 12 & 7;
 	if (kind || comps < 2 || comps > 4 || (rec[2] >> 16 & 0xff) != MTLVertexStepFunctionPerVertex || bi >= kTableBuffers)
@@ -12984,7 +13091,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 }
 - (void)setCullMode:(MTLCullMode)mode { _cull = mode; }
 - (void)setFrontFacingWinding:(MTLWinding)winding { _winding = winding; }
-- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { _lines = mode == MTLTriangleFillModeLines; }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { _fill = mode; }
 // OpenGL's primitive restart (GL-on-Metal; Metal keeps the calls to itself): any kind of primitive, behind an index of the app's choice
 - (void)setPrimitiveRestartEnabled:(BOOL)on index:(NSUInteger)index {
 	_restart = on ? kRestartOn : kRestartOff;
@@ -13052,7 +13159,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		d.depthRange[0] = (float)_viewport.znear, d.depthRange[1] = (float)_viewport.zfar;
 		d.openGLClip = _pipeline && _pipeline.openGLClip;
 		d.faceCull = (_cull == MTLCullModeFront ? 1 : _cull == MTLCullModeBack ? 2 : 0) | (_winding == MTLWindingClockwise ? 4 : 0);
-		d.lines = _lines, d.depthClamp = _depthClamp, d.depthUnorm16 = _depth.pixelFormat == MTLPixelFormatDepth16Unorm;
+		d.fill = (uint32_t)_fill, d.lineWidth = _lineWidth ?: 1, d.depthClamp = _depthClamp, d.depthUnorm16 = _depth.pixelFormat == MTLPixelFormatDepth16Unorm;
 		memcpy(d.depthBias, _depthBias, sizeof d.depthBias);
 		d.depthMin = _depthMin, d.depthMax = _depthMax;
 		d.scissor[0] = (uint32_t)_scissor.x, d.scissor[1] = (uint32_t)_scissor.y;
@@ -13704,7 +13811,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 	later->_viewCount = _viewCount;
 	memcpy(later->_viewMaps, _viewMaps, sizeof _viewMaps);
 	later->_wholeLayers = _wholeLayers;
-	later->_provokingLast = _provokingLast, later->_cull = _cull, later->_winding = _winding, later->_lines = _lines, later->_depthClamp = _depthClamp;
+	later->_provokingLast = _provokingLast, later->_cull = _cull, later->_winding = _winding, later->_fill = _fill, later->_lineWidth = _lineWidth, later->_depthClamp = _depthClamp;
 	memcpy(later->_depthBias, _depthBias, sizeof _depthBias);
 	later->_depthMin = _depthMin, later->_depthMax = _depthMax;
 	memcpy(later->_blendColour, _blendColour, sizeof _blendColour);
@@ -13738,7 +13845,8 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 	RDNA4MTLDepthStencilState *const depthState = _depthState;
 	const MTLCullMode cull = _cull;
 	const MTLWinding winding = _winding;
-	const BOOL lines = _lines, depthClamp = _depthClamp;
+	const MTLTriangleFillMode fill = _fill;
+	const BOOL depthClamp = _depthClamp;
 	float depthBias[3];
 	memcpy(depthBias, _depthBias, sizeof depthBias);
 	for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
@@ -13768,7 +13876,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			[self setDepthStencilState:c.ownDepthState ? c.depthState : depthState];
 			_cull = c.ownCull ? c.cull : cull;
 			_winding = c.ownWinding ? c.winding : winding;
-			_lines = c.ownLines ? c.lines : lines, _depthClamp = c.ownClamp ? c.depthClamp : depthClamp;
+			_fill = c.ownFill ? c.fill : fill, _depthClamp = c.ownClamp ? c.depthClamp : depthClamp;
 			memcpy(_depthBias, c.ownBias ? c.depthBias : depthBias, sizeof _depthBias);
 			if (mesh)
 				[self meshCommand:c inherits:icb.inheritsBuffers];
@@ -13785,7 +13893,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 		}
 		_commandBuffer.onlyIf = nil;
 	}
-	_pipeline = pipeline, _depthState = depthState, _cull = cull, _winding = winding, _lines = lines, _depthClamp = depthClamp;
+	_pipeline = pipeline, _depthState = depthState, _cull = cull, _winding = winding, _fill = fill, _depthClamp = depthClamp;
 	memcpy(_depthBias, depthBias, sizeof _depthBias);
 	memcpy(_addresses, was.addresses, sizeof _addresses);
 	memcpy((void *)_bound, (void *)was.bound, sizeof _bound);
@@ -15439,7 +15547,7 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 	NSError *_splitError;                 // (work queue) what a step before the last of them failed with
 	NSMutableArray *_signals, *_waits;   // encodeSignalEvent: {event, value}: signalled once the work has run; encodeWaitForEvent: waited
 	                                     // for before it runs (its queue's gate)
-	dispatch_group_t _scheduledGroup, _done;
+	dispatch_group_t _scheduledGroup, _worked, _done;
 	uint64_t _inFlightId;
 	BOOL _writesSurface;   // a pass, copy or kernel of it may write an IOSurface's texture (writesTo:)
 	NSMutableIndexSet *_surfacesWritten;   // their surface ids (handoverCommitted)
@@ -15725,6 +15833,7 @@ static void letGoLater(NSMutableArray<RDNA4Op> *__strong &ops)
 		_waits = [NSMutableArray array];
 		_scheduledGroup = dispatch_group_create();
 		_createdUs = nowUs();
+		_worked = dispatch_group_create();
 		_done = dispatch_group_create();
 	}
 	return self;
@@ -16219,6 +16328,7 @@ static int64_t earlyBacklog(void)
 	[self waitUntilScheduled];
 }
 - (void)waitUntilCompleted { if (_status >= MTLCommandBufferStatusCommitted) dispatch_group_wait(_done, DISPATCH_TIME_FOREVER); }
+- (dispatch_group_t)worked { return _worked; }
 // (CACurrentMediaTime's clock, as Metal's. ponytail: the work queue's run, so building the packets counts too: an upper bound of the GPU's)
 - (CFTimeInterval)GPUStartTime { return _startedUs / 1e6; }
 - (CFTimeInterval)GPUEndTime { return _doneUs / 1e6; }
@@ -16532,6 +16642,7 @@ enum { kMostReports = 1024 };
 	dispatch_group_enter(_scheduledGroup);
 	gUnscheduled++;
 	gUndone++;
+	dispatch_group_enter(_worked);
 	dispatch_group_enter(_done);
 	_inFlightId = noteCommittedCb();
 	if (_surfacesWritten) {
@@ -16577,6 +16688,7 @@ enum { kMostReports = 1024 };
 		eventSignal(s[0], [s[1] unsignedLongLongValue]);
 	[_signals removeAllObjects];
 	_status = _error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
+	dispatch_group_leave(_worked);
 
 	if (--gUndone <= 0) {
 		std::lock_guard<std::mutex> hold(gScheduledLock);
@@ -18419,7 +18531,7 @@ static std::vector<ArchivedStage> archivedStages(MTLComputePipelineDescriptor *d
 	id<MTLFunction> f = d.computeFunction;
 	if (!f)
 		return {};
-	return { { f, linkedFunctions(d.linkedFunctions), glState(f) ? [NSData data] : nil, 0, 0 } };
+	return { { f, linkedFunctions(d.linkedFunctions), glKernelData(f, d.stageInputDescriptor), 0, 0 } };
 }
 static std::vector<ArchivedStage> archivedStages(MTLRenderPipelineDescriptor *d)
 {
@@ -18924,6 +19036,9 @@ static HandleSlab *handleSlab(std::vector<HandleSlab> &slabs, uint64_t handle)
 	std::multimap<uint32_t, uint64_t> _codeFree;  // freed pieces: bytes, GPU address
 	os_unfair_lock _codeLock;
 	std::vector<HandleSlab> _handles; // (handle:words:count:)
+	id<MTLBuffer> _borders;            // the samplers' own border colours, 16 bytes each (TA_BC_BASE_ADDR)
+	std::atomic<uint64_t> _bordersGpu;
+	uint32_t _borderCount;
 	uint64_t _spareHandle;            // (spareHandle)
 	id<MTLBuffer> _defaultComputeTable;
 	io_service_t _service;
@@ -20273,6 +20388,25 @@ enum : uint64_t { kKernelCopyBytes = 64 << 10 };
 	}
 }
 
+// ponytail: a colour stays for good, and the 4097th is transparent black (BORDER_COLOR_PTR has 12 bits)
+- (uint32_t)borderColour:(const uint32_t[4])colour
+{
+	enum : uint32_t { kColours = 4096, kFromTable = 3u << 30 };
+	@synchronized(self) {
+		if (!_borders && (_borders = [self newBufferWithLength:kColours * 16 options:MTLResourceStorageModeShared]))
+			_bordersGpu = _borders.gpuAddress;
+		uint8_t *const table = (uint8_t *)cpuOf(_borders);
+		uint32_t i = 0;
+		while (i < _borderCount && memcmp(table + 16 * i, colour, 16))
+			i++;
+		if (!table || i == kColours)
+			return 0;
+		if (i == _borderCount)
+			memcpy(table + 16 * i, colour, 16), _borderCount++;
+		return kFromTable | i << 18;
+	}
+}
+
 - (void)freeHandle:(uint64_t)handle
 {
 	if (!handle)
@@ -20968,9 +21102,10 @@ static PixelRect pixelsOf(const float v[4], const uint32_t scissor[4], uint32_t 
 // rasterizer's fixed point of 1/256 of a pixel reaches), and where one is dropped unseen (`discard`: half its width further out for a line,
 // any size for a point). x, y. RADV's ac_compute_guardband with no PA_SU_HARDWARE_SCREEN_OFFSET; of several viewports, the narrowest band.
 struct GuardBand { float clip[2], discard[2]; };
+static BOOL drawsPoints(const RDNA4Draw *d) { return !d->type || (d->type > 2 && d->fill == kFillPoints); }
 static GuardBand guardBand(const RDNA4Draw *d)
 {
-	const float beyond = d->type == 0 ? 8191.875f : d->type <= 2 || d->lines ? 1 : 0;
+	const float beyond = drawsPoints(d) ? 8191.875f : d->type <= 2 || d->fill ? fmaxf(d->lineWidth, 1) : 0;
 	const uint32_t n = d->several ? d->several->viewports : 0;
 	GuardBand band;
 	for (int k = 0; k < 2; k++) {
@@ -21176,7 +21311,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	// PA_SU_SC_MODE_CNTL: the culled faces and the winding; as lines POLY_MODE with both sides' PTYPE lines, else triangles; both sides'
 	// POLY_OFFSET_ENABLE for a depth bias (RADV's radv_emit_raster_state); PROVOKING_VTX_LAST
 	const BOOL depthBias = d->depthGpu && (d->depthBias[0] != 0 || d->depthBias[1] != 0);
-	const uint32_t rasterMode = d->faceCull | (d->lines ? 1u << 3 | 1u << 5 | 1u << 8 : 2u << 5 | 2u << 8) | (depthBias ? 3u << 11 : 0) |
+	const uint64_t borders = _bordersGpu;
+	const uint32_t rasterMode = d->faceCull | (d->fill == MTLTriangleFillModeLines ? 1u << 3 | 1u << 5 | 1u << 8 : d->fill == kFillPoints ? 1u << 3 : 2u << 5 | 2u << 8) | (depthBias ? 3u << 11 : 0) |
 	                            (d->provokingLast ? 1u << 19 : 0);
 	// PA_CL_CLIP_CNTL: DX_LINEAR_ATTR_CLIP_ENA, DX_CLIP_SPACE_DEF (Metal's depth 0..w, OpenGL's -w..w; without a depth attachment too),
 	// ZCLIP_NEAR_DISABLE and ZCLIP_FAR_DISABLE where depths are clamped (to PA_SC_VPORT_ZMIN_0 and ZMAX_0, by the depth block),
@@ -21206,6 +21342,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		{ 0x79, 0x242, kPrimitive[d->type][0] }, { 0x79, 0x266, kPrimitive[d->type][1] },     // VGT_PRIMITIVE_TYPE, VGT_GS_OUT_PRIM_TYPE
 		// SPI_SHADER_GS_OUT_CONFIG_PS: VS_EXPORT_COUNT, NUM_INTERP, or NO_PC_EXPORT; PRIM_EXPORT_COUNT and NUM_PRIM_INTERP the primitive's id
 		{ 0x76, 0x31, p.primitiveId ? (MAX(outs, 1u) - 1) | 1u << 5 | (ins - 1) << 11 | 1u << 17 : outs ? (outs - 1) | ins << 11 : 0x400u },
+		{ 0x69, 0x20, (uint32_t)(borders >> 8) }, { 0x69, 0x21, (uint32_t)(borders >> 40) },   // TA_BC_BASE_ADDR, _HI
+		{ 0x69, 0x282, (uint32_t)fminf(fmaxf(d->lineWidth * 8, 0), 65535) },   // PA_SU_LINE_CNTL: half the width, in 1/16 of a pixel
 		{ 0x69, 0x207, rasterMode }, { 0x69, 0x204, clipMode },          // PA_SU_SC_MODE_CNTL, PA_CL_CLIP_CNTL
 		{ 0x69, 0x1e0, blend[2] ? both.control : 0 },                   // CB_BLEND0_CONTROL
 		{ 0x69, 0x1d8, dualSource ? 0u : blend[2] ? both.opt : 0x06000600u },   // SX_MRT0_BLEND_OPT: else BLEND_DISABLED; NONE for dual source
@@ -21364,10 +21502,10 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		const uint32_t exports = 1 + (pointSize | indices) + (clips + 3) / 4;
 		PUT(0xc0016900u), PUT(0x193), PUT(0x4444u & ((1u << 4 * exports) - 1));
 		PUT(0xc0016900u), PUT(0x206);
-		PUT(0x60000000u | (pointSize ? 1u << 21 | (d->type ? 0 : 1u << 16) : 0) |
+		PUT(0x60000000u | (pointSize ? 1u << 21 | (drawsPoints(d) ? 1u << 16 : 0) : 0) |
 		    (indices ? 1u << 21 | 1u << 24 | (several && several->layers ? 1u << 18 : 0) | (several && several->viewports ? 1u << 19 : 0) : 0) |
 		    (clips ? 1u << 24 | (clips > 4 ? 3u : 1u) << 22 | clipMask << 8 | clipMask : 0));
-		if (pointSize && !d->type)
+		if (pointSize && drawsPoints(d))
 			PUT(0xc0016900u), PUT(0x281), PUT(0x40000000u);
 	}
 	if (several && several->layers) {   // the slices of the colour and depth attachments, from the first layer's on
@@ -21952,6 +22090,8 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 // Without it Apple's GL-on-Metal renderer refuses kitty's cell arrays and draws each of its ~3000 instances alone (2026-11-21).
 - (BOOL)supportsUnalignedVertexFetch { return YES; }
 - (BOOL)supportsBlackOrWhiteSamplerBorderColors { return YES; }
+- (BOOL)supportsCustomBorderColor { return YES; }
+- (BOOL)supportsSamplerAddressModeClampToHalfBorder { return YES; }   // (GL_CLAMP: GL-on-Metal's shader did it otherwise, not right)
 - (BOOL)supportsBufferPrefetchStatistics { return NO; }
 - (BOOL)supportsBufferWithIOSurface { return NO; }
 - (BOOL)supportsBufferlessClientStorageTexture { return YES; }
@@ -22328,7 +22468,7 @@ static NSObject<OS_dispatch_data> *argumentData(RDNA4MTLDevice *device, id<MTLFu
 // Metal's own reflection object of a compute pipeline, as its device classes make it. descriptor: for the buffers of [[stage_in]], nil: none
 static id computeReflection(RDNA4MTLDevice *device, id<MTLFunction> function, MTLComputePipelineDescriptor *descriptor, MTLPipelineOption options)
 {
-	NSData *d = glState(function) ? glReflection(function, [NSData data]) : nil;
+	NSData *stage = glKernelData(function, descriptor.stageInputDescriptor), *d = stage ? glReflection(function, stage) : nil;
 	NSObject<OS_dispatch_data> *data = d ? dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT) : nil;
 	if (!data && (options & (MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo)))
 		data = argumentData(device, function, options);

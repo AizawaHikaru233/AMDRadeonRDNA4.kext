@@ -1555,6 +1555,19 @@ static SmallVector<Value *, 2> cubeSlope(IRBuilder<> &b, Value *dir, Value *d) {
 	return {b.CreateFMul(b.CreateFSub(ds, b.CreateFMul(grow, s)), scale), b.CreateFMul(b.CreateFSub(dt, b.CreateFMul(grow, t)), scale)};
 }
 
+// A fine derivative inside the pixel quad (lanes 0 1 / 2 3 in raster order): x = lane | 1 - lane & ~1, y = lane | 2 - lane & ~2, through DPP
+// quad_perm in whole-quad mode
+static Value *quadSlope(IRBuilder<> &b, Value *x, bool dy) {
+	Type *t = x->getType(), *i32 = b.getInt32Ty(), *f32 = b.getFloatTy();
+	Value *f = b.CreateBitCast(t->isHalfTy() ? b.CreateFPExt(x, f32) : x, i32);
+	auto lane = [&](uint32_t perm) {
+		return b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_update_dpp, {i32}, {PoisonValue::get(i32), f, b.getInt32(perm), b.getInt32(15), b.getInt32(15), b.getFalse()}), f32);
+	};
+	Value *d = b.CreateFSub(lane(dy ? 0xee : 0xf5), lane(dy ? 0x44 : 0xa0));   // quad_perm (2,3,2,3)-(0,1,0,1), (1,1,3,3)-(0,0,2,2)
+	d = b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {f32}, {d});
+	return t->isHalfTy() ? b.CreateFPTrunc(d, t) : d;
+}
+
 // Any call on a texture whose T# is the hardware's own (the native driver's: its mip chains, 1D images, arrays and cubes), by the pattern all
 // of AIR's texture calls follow, as the image intrinsic of that name: what the cases in translate() written for one call each leave.
 // `name`: without "air."; operands: texture, [sampler], [i32: a depth texture's], coordinates, [cube face of a read or write], [array slice],
@@ -1834,6 +1847,13 @@ static bool imageCall(IRBuilder<> &b, CallInst *c, StringRef name, bool quads, f
 		if (!id)
 			return false;
 		r = b.CreateIntrinsic(what == Lod || (depth && what == Sample) ? ft : v4f, id, args);
+		if (what == Lod && unclamped) {   // the hardware says 0 for coordinates that are the same in the whole quad (Mesa: lower_lod_zero_width)
+			Value *still = b.getTrue();
+			for (unsigned i = 0; i < comps; i++)
+				for (const bool dy : {false, true})
+					still = b.CreateAnd(still, b.CreateFCmpOEQ(quadSlope(b, element(xy, i), dy), ConstantFP::get(ft, 0)));
+			r = b.CreateSelect(still, ConstantFP::get(ft, -128), r);   // (as Apple's GPUs)
+		}
 		if (what == Lod)
 			return true;
 	}
@@ -3875,32 +3895,17 @@ static std::string legalize(Function &k) {
 			if (auto *t = dyn_cast<FixedVectorType>(v->getType()); t && t->getNumElements() == 3)
 				v = b.CreateShuffleVector(v, op == "any" ? Constant::getNullValue(t) : Constant::getAllOnesValue(t), ArrayRef<int>{0, 1, 2, 3});
 			r = b.CreateIntrinsic(op == "any" ? Intrinsic::vector_reduce_or : Intrinsic::vector_reduce_and, {v->getType()}, {v});
-		} else if (op == "dfdx" || op == "dfdy" || op == "fwidth") {
-			// Fine derivatives inside the pixel quad (lanes 0 1 / 2 3 in raster order): x = lane | 1 - lane & ~1, y = lane | 2 - lane & ~2,
-			// each component through DPP quad_perm in whole-quad mode; fwidth = |dfdx| + |dfdy|.
-			auto quadDiff = [&](Value *x, bool dy) {
-				Type *t = x->getType();
-				Value *f = t->isHalfTy() ? b.CreateFPExt(x, b.getFloatTy()) : x;
-				auto lane = [&](uint32_t perm) {
-					return b.CreateBitCast(b.CreateIntrinsic(Intrinsic::amdgcn_update_dpp, {b.getInt32Ty()},
-					                                          {PoisonValue::get(b.getInt32Ty()), b.CreateBitCast(f, b.getInt32Ty()), b.getInt32(perm),
-					                                           b.getInt32(15), b.getInt32(15), b.getFalse()}),
-					                       b.getFloatTy());
-				};
-				Value *d = b.CreateFSub(lane(dy ? 0xee : 0xf5), lane(dy ? 0x44 : 0xa0));   // quad_perm (2,3,2,3)-(0,1,0,1), (1,1,3,3)-(0,0,2,2)
-				d = b.CreateIntrinsic(Intrinsic::amdgcn_wqm, {b.getFloatTy()}, {d});
-				return t->isHalfTy() ? b.CreateFPTrunc(d, t) : d;
-			};
+		} else if (op == "dfdx" || op == "dfdy" || op == "fwidth") {   // each component; fwidth = |dfdx| + |dfdy|
 			Value *x = c->getArgOperand(0);
 			auto *vt = dyn_cast<FixedVectorType>(x->getType());
 			r = vt ? PoisonValue::get(vt) : nullptr;
 			for (unsigned k = 0; k < (vt ? vt->getNumElements() : 1); k++) {
 				Value *e = vt ? b.CreateExtractElement(x, k) : x, *v;
 				if (op == "fwidth")
-					v = b.CreateFAdd(b.CreateIntrinsic(Intrinsic::fabs, {e->getType()}, {quadDiff(e, false)}),
-					                 b.CreateIntrinsic(Intrinsic::fabs, {e->getType()}, {quadDiff(e, true)}));
+					v = b.CreateFAdd(b.CreateIntrinsic(Intrinsic::fabs, {e->getType()}, {quadSlope(b, e, false)}),
+					                 b.CreateIntrinsic(Intrinsic::fabs, {e->getType()}, {quadSlope(b, e, true)}));
 				else
-					v = quadDiff(e, op == "dfdy");
+					v = quadSlope(b, e, op == "dfdy");
 				r = vt ? b.CreateInsertElement(r, v, k) : v;
 			}
 		} else if (op == "mix") {   // (x, y, a): x + (y - x) * a
