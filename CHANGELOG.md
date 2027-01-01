@@ -10,6 +10,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
   surface for the card, for WindowServer only; no program gets an address of it, or a texture, and screenshots leave the protected part out. Whether
   a service's video then plays is up to its own keys, in which the driver has no part. Needs the kext and the driver bundle of the same build. `test/protected-layer-probe.m` shows an empty protected surface: the session was gone at once before on the RX 9070 XT, macOS Tahoe
   26.6.2, and stays now.
+- **An app that reads its own IOSurface gets what was just drawn.** The driver keeps an app's large surfaces in the card's memory, where the desktop
+  reads them, and wrote them back into the surface's own memory only once the app was idle. An app that drew a frame, waited and read it with the
+  CPU (a video export, for one), or with `glReadPixels`, got the frame of before, or black. The frame is now there once the app has waited, and at once
+  in a surface the desktop doesn't show. What an app only shows on the screen stays in the card's memory, as fast as before. Needs the kext and the driver bundle of
+  the same build. `test/surface-readback-probe.m`: every frame wrong before on the RX 9070 XT, none now.
 - **A draw that never ends is always reported to its app.** The kext ends it after 2 s, whoever waits for it longest. When that was the desktop
   and not the app itself, the app was told that the draw had finished; its next wait now fails, once. And the desktop's frames that
   wait in the kext (its queue takes one at a time) now go on while the draw is being ended: the kext waited for the newest of them, which could not

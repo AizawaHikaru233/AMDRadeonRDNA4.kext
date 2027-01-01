@@ -182,6 +182,13 @@ kern_return_t rdna4_map_source(rdna4_t *dev, uint32_t surface, uint32_t seed, rd
 	return kr;
 }
 
+int rdna4_source_read(rdna4_t *dev, uint32_t surface) {
+	const uint64_t in[1] = { surface };
+	uint64_t o[1] = { 0 };
+	uint32_t n = 1;
+	return IOConnectCallScalarMethod(dev->conn, kRDNA4MethodSourceRead, in, 1, o, &n) || o[0];
+}
+
 uint64_t rdna4_source_token(rdna4_t *dev, uint32_t surface, uint32_t seed) {
 	const uint64_t in[2] = { surface, seed };
 	uint64_t token = 0;

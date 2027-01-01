@@ -93,6 +93,8 @@ kern_return_t rdna4_present_source(rdna4_t *dev, uint32_t surface, const rdna4_b
 kern_return_t rdna4_share_source(rdna4_t *dev, uint32_t surface, const rdna4_buffer_t *vram, const rdna4_buffer_t *import, uint32_t seed);
 kern_return_t rdna4_map_source(rdna4_t *dev, uint32_t surface, uint32_t seed, rdna4_buffer_t *out, uint64_t *token);
 uint64_t rdna4_source_token(rdna4_t *dev, uint32_t surface, uint32_t seed);
+/* Whether WindowServer has read this process's shared source of IOSurface `surface` in the last 2 s; yes from a kext that cannot say. */
+int rdna4_source_read(rdna4_t *dev, uint32_t surface);
 kern_return_t rdna4_write(rdna4_t *dev, const rdna4_buffer_t *buf, uint64_t offset,
                           const void *src, uint64_t bytes);
 kern_return_t rdna4_read(rdna4_t *dev, const rdna4_buffer_t *buf, uint64_t offset,

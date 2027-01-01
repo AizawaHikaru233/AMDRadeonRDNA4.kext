@@ -125,6 +125,9 @@ enum {
 	/* IOSurface ID, bytes -> handle, GPU VA: the surface's memory mapped as ImportHost maps it, for a surface the CPU has no address of (one
 	 * made with IOSurfaceProtectionOptions: the display's while protected video is on it). WindowServer only, and nobody gets an address. */
 	kRDNA4MethodImportSurface,
+	/* IOSurface ID -> 1 if WindowServer has read the caller's shared source of it (ShareSource) in the last 2 s, 0: nobody but the caller and
+	 * whoever reads the surface's memory has use for it. */
+	kRDNA4MethodSourceRead,
 	kRDNA4MethodCount
 };
 

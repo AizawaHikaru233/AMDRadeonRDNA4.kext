@@ -1188,8 +1188,9 @@ RDNA4PvHost *gDisplayHost { nullptr };   // our own accelerator's (RDNA4PvHost::
 
 // Frames the native device keeps in VRAM (pvPresentSource): surface sid presented from the client's buffer, mapped into the host's GPU
 // address space when it is first presented (on the host's thread), the mapping dropped there too once the source is (dead).
-struct PresentSource { uint32_t sid; const void *client; uint64_t clientHandle, handle, gpu, bytes, mc; bool dead; uint32_t seed; bool app; };   // mc: its VRAM (rdna4-presentasync)
-// (app: an app's own drawable in its VRAM (pvShareSource), which WindowServer reads from there (pvMapSource) while the surface's seed is `seed`)
+struct PresentSource { uint32_t sid; const void *client; uint64_t clientHandle, handle, gpu, bytes, mc; bool dead; uint32_t seed; bool app; uint64_t readNs; };   // mc: its VRAM (rdna4-presentasync)
+// (app: an app's own drawable in its VRAM (pvShareSource), which WindowServer reads from there (pvMapSource) while the surface's seed is `seed`;
+// readNs: when it last asked for it, 0 never, kept when the app shares the surface's next frame)
 // (32 were too few for three 3840x2160 displays: WindowServer's frames past them were refused, written back from VRAM and copied from
 // host memory, 2.4 to 3.9 ms a frame and not 0.6: which surfaces got a place differed from boot to boot, 2026-11-29)
 // (256 were too few too once apps shared their drawables (pvShareSource, the native device's appHeld): a Chromium app's window surfaces,
@@ -11407,7 +11408,7 @@ IOReturn pvPresentSource(const void *client, uint32_t sid, uint64_t handle)
 			retireSourceLocked(idx);
 		idx = next;
 	}
-	if (handle && allocSourceLocked({sid, client, handle, 0, 0, 0, 0, false, 0, false}) >= 0)
+	if (handle && allocSourceLocked({sid, client, handle, 0, 0, 0, 0, false, 0, false, 0}) >= 0)
 		r = kIOReturnSuccess;
 	IOLockUnlock(gSourceLock);
 
@@ -11451,13 +11452,16 @@ IOReturn pvShareSource(const void *client, uint32_t sid, uint64_t handle, uint64
 			IOLockUnlock(gSourceLock);
 			return kIOReturnExclusiveAccess;
 		}
+	uint64_t readNs = 0;
 	for (int16_t idx = gSourceBuckets[bucket]; idx >= 0;) {   // the caller's before gone
 		const int16_t next = gSourceHashNext[idx];
-		if (gSources[idx].sid == sid && gSources[idx].client == client)
+		if (gSources[idx].sid == sid && gSources[idx].client == client) {
+			readNs = readNs > gSources[idx].readNs ? readNs : gSources[idx].readNs;
 			retireSourceLocked(idx);
+		}
 		idx = next;
 	}
-	if (handle && allocSourceLocked({sid, client, handle, 0, 0, 0, 0, false, seed, true}) >= 0)
+	if (handle && allocSourceLocked({sid, client, handle, 0, 0, 0, 0, false, seed, true, readNs}) >= 0)
 		r = kIOReturnSuccess;
 	IOLockUnlock(gSourceLock);
 
@@ -11470,8 +11474,9 @@ static uint64_t appSourceLocked(const void *client, uint32_t sid, uint32_t seed,
 {
 	ensureSourcesInitLocked();
 	for (int16_t idx = gSourceBuckets[sourceBucket(sid)]; idx >= 0; idx = gSourceHashNext[idx]) {
-		const PresentSource &p = gSources[idx];
+		PresentSource &p = gSources[idx];
 		if (p.sid == sid && p.app && !p.dead && p.seed == seed && p.client != client) {
+			p.readNs = nowNs();
 			if (owner)
 				*owner = p.client;
 			if (clientHandle)
@@ -11480,6 +11485,21 @@ static uint64_t appSourceLocked(const void *client, uint32_t sid, uint32_t seed,
 		}
 	}
 	return 0;
+}
+
+bool pvSourceRead(const void *client, uint32_t sid)
+{
+	const uint64_t now = nowNs();
+	bool read = false;
+
+	IOLockLock(gSourceLock);
+	ensureSourcesInitLocked();
+	for (int16_t idx = gSourceBuckets[sourceBucket(sid)]; idx >= 0; idx = gSourceHashNext[idx]) {
+		const PresentSource &p = gSources[idx];
+		read |= p.sid == sid && p.client == client && p.app && p.readNs && now - p.readNs < 2000000000ull;
+	}
+	IOLockUnlock(gSourceLock);
+	return read;
 }
 
 uint64_t pvSourceToken(const void *client, uint32_t sid, uint32_t seed)

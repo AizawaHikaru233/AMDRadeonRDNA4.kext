@@ -2644,6 +2644,8 @@ static uint32_t targetInfo(MTLPixelFormat f) { return colourInfo(xr::is((uint32_
 @property (readonly) IOSurfaceRef surface;
 @property (readonly) BOOL drawn;       // (work queue) bytes drawn in VRAM are not written back yet
 @property (readonly) BOOL presented;   // the kext presents it from VRAM (WindowServer's), or WindowServer reads it there (an app's)
+@property BOOL drawable;                // (an app's) a CAMetalLayer's: made to be shown
+@property (readonly) BOOL windowServerReads;   // (an app's) shown from the VRAM copy just now, or a drawable: nobody waits for the surface's memory
 @property (readonly) BOOL coreDisplayOwn;   // a surface only CoreDisplay itself uses: written back when idle only
 - (void)cpuTouched;                   // the CPU may have written the surface: filled again before the next use
 @end
@@ -4988,9 +4990,9 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 }
 - (void)holdAsDrawable
 {
-	if (_held || !appHeld() || !_surface || _surfaceRows || !_memory || (_fm->bpp != 4 && _fm->bpp != 8) || _memory.length < (1u << 20))
-		return;
-	_held = heldFor(_surface, YES, _device, _memory);
+	if (!_held && appHeld() && _surface && !_surfaceRows && _memory && (_fm->bpp == 4 || _fm->bpp == 8) && _memory.length >= (1u << 20))
+		_held = heldFor(_surface, YES, _device, _memory);
+	_held.drawable = YES;
 }
 - (void)heldRows:(uint32_t)y0 to:(uint32_t)y1 width:(uint32_t)x1
 {
@@ -8680,7 +8682,9 @@ static BOOL coreDisplayOwn(IOSurfaceRef surface)
 	BOOL _presented;   // the kext presents the surface's frames from _vram (rdna4_present_source; an app's: shares them, rdna4_share_source)
 	uint32_t _presentedSeed;
 	BOOL _coreDisplayOwn;   // (coreDisplayOwn)
+	uint64_t _readUntilUs;   // (windowServerReads) no need to ask the kext again before
 }
+@synthesize drawable = _drawable;
 
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device surface:(IOSurfaceRef)surface host:(RDNA4MTLBuffer *)host
 {
@@ -8712,6 +8716,18 @@ static BOOL coreDisplayOwn(IOSurfaceRef surface)
 - (IOSurfaceRef)surface { return _surface; }
 - (BOOL)presented { return _presented; }
 - (BOOL)coreDisplayOwn { return _coreDisplayOwn; }
+- (BOOL)windowServerReads
+{
+	if (!_presented)
+		return NO;
+	const uint64_t now = nowUs();
+	if (_drawable || now < _readUntilUs)
+		return YES;
+	if (!rdna4_source_read(_device.gpu, IOSurfaceGetID(_surface)))
+		return NO;
+	_readUntilUs = now + 500000;
+	return YES;
+}
 
 // The kext presents the surface's frames from the VRAM copy, or from the surface's memory again.
 - (void)present:(BOOL)on
@@ -16348,7 +16364,16 @@ static int64_t earlyBacklog(void)
 	const StatTime timed { kStatCommitWaitUs };
 	[self waitUntilScheduled];
 }
-- (void)waitUntilCompleted { if (_status >= MTLCommandBufferStatusCommitted) dispatch_group_wait(_done, DISPATCH_TIME_FOREVER); }
+- (void)waitUntilCompleted
+{
+	if (_status < MTLCommandBufferStatusCommitted)
+		return;
+	dispatch_group_wait(_done, DISPATCH_TIME_FOREVER);
+	// (an app) it waited, so it may read what it drew: a surface WindowServer shows from VRAM is not written back at the end (finish)
+	for (RDNA4Held *held in heldOn() ? nil : _writtenHeld)
+		if (held.drawn)
+			heldReadBack(held, held.device);
+}
 - (dispatch_group_t)worked { return _worked; }
 // (CACurrentMediaTime's clock, as Metal's. ponytail: the work queue's run, so building the packets counts too: an upper bound of the GPU's)
 - (CFTimeInterval)GPUStartTime { return _startedUs / 1e6; }
@@ -17076,7 +17101,7 @@ static void eventOrSignaller(RDNA4AsyncLane *lane, async4::Lane on, id event, ui
 		const BOOL shadowsDrawn = self->_drawnShadows.count > 0 && !shadowsOnCard;
 		BOOL unsharedDrawn = NO;
 		for (RDNA4Held *h in heldOn() ? @[] : self->_writtenHeld.allObjects)
-			unsharedDrawn = unsharedDrawn || !h.presented;
+			unsharedDrawn = unsharedDrawn || !h.windowServerReads;
 		const BOOL heldBack = heldOn() ? heldDrawnElsewhere() : unsharedDrawn;
 		static const BOOL windowServer = !strcmp(getprogname(), "WindowServer");
 		const BOOL unheldSurface = windowServer && self->_writesUnheld;
@@ -17094,7 +17119,9 @@ static void eventOrSignaller(RDNA4AsyncLane *lane, async4::Lane on, id event, ui
 		// RDNA4_DRAWABLEOVERLAP=0 drains for them as before.
 		// An app's too, when it drew into a held surface WindowServer cannot read in VRAM (its share refused: the kext's table of shared
 		// sources was full of a Chromium app's window surfaces, each kept 5 s): written back now, not at the idle write-back, or WindowServer
-		// composed the surface's old pixels between current frames and the window flickered (2026-12-04).
+		// composed the surface's old pixels between current frames and the window flickered (2026-12-04). And when WindowServer does not read
+		// the surface at all: the app drew it for itself or another process (a video export's frames), which reads the surface's memory once
+		// this ends, and got the frames of before or none (test/surface-readback-probe.m, 2027-01-01).
 		static const BOOL drawablesOverlap = !getenv("RDNA4_DRAWABLEOVERLAP") || atoi(getenv("RDNA4_DRAWABLEOVERLAP"));
 		const BOOL canOverlap = !shadowsDrawn && (drawablesOverlap || !self->_drawables.count) && !heldBack && !unheldSurface && !gClPrograms.load();
 		void (^finish)(NSError *) = ^(NSError *drained) {
