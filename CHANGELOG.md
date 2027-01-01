@@ -11,6 +11,53 @@ otherwise). The newest version is on top. How versions and branches work is in `
   Pipelines with linked functions are kept in the shader cache too, so an app's next start does not translate them again.
   `test/binary-archive-probe.m`: 0 of 45 cases wrong on the RX 9070 XT, macOS Tahoe 26.6.2. Still refused: functions that import from
   dynamic libraries.
+- **Vision and Core ML networks run on the card.** Apple's Espresso, which runs the networks of Vision and of some Core ML models, asks for its
+  shader library by a URL without `file:`; the driver refused that, so every network fell back to the CPU, or failed where an app asked for
+  the GPU (Core Image's person segmentation gave black). The path alone counts now, as on an M5, and a library that is not there gives
+  Metal's own error code. Person segmentation, saliency, classification, feature prints, poses, faces, barcodes, documents and instance masks
+  all ran on the RX 9070 XT. `test/capabilities-libraries-probe.m` checks the URLs.
+- **Metal Performance Shaders' convolutions on AMD cards.** 3,000 random MPSGraph convolutions (plain, transposed, gradients to data and
+  weights; NCHW and NHWC; float and half) compared with the CPU found three faults, all fixed, and none is wrong now
+  (`test/mps-conv-random-probe.m`):
+  - Apple's Winograd kernel for AMD cards steps back from its buffer with a 32-bit index below zero. It was read as unsigned, 8 GB past the
+    buffer, which could stop the graphics ring until a restart (Vision's barcode detection did).
+  - Gradients of depthwise convolutions came out as zeros. LLVM warns as it compiles that kernel, and the driver took the warning for the
+    translator's answer and ran the kernel without its buffers. Any shader with such a warning was affected.
+  - 3x3 depthwise convolutions of pictures 33 to 64 wide had two wrong columns: Apple's framework counts on SIMD groups of 64 there.
+- **MPSGraph's sorts no longer hang the card.** A sort's prefix sum is built from linked functions of which a later one calls an earlier
+  one; that call stayed unresolved, the pipeline was refused, and the sort ran without it until the graphics ring stopped.
+- **Attention and vector-matrix products in Metal Performance Shaders give the right numbers.** On an AMD card these kernels count on SIMD
+  groups of 64 lanes and ran in groups of 32: attention came out different every time, and a vector longer than 128 lost part of its row.
+  They run in waves of 64 now (`test/mpsgraph-probe.m`; 4,780 random operations of 55 kinds agree with an M5).
+- **RealityKit draws.** Every scene came out as one flat grey: RealityKit takes its picture to the tone mapping as a view of a 2D texture as an
+  array of one, and refused ours, which was right but called itself 2D. A view has the type it was asked for now, as on an M5. 300 random
+  scenes (materials, lights, shadows, environments, text; with and without multisampling) compared with an M5: the same but for single pixels
+  at edges. `test/texture-view-type-probe.m` checks views, and texture buffers made without a buffer.
+- **SwiftUI's gradients in text and shapes.** Text or a shape filled with a mesh gradient, or blended with one, came out as a solid block. SwiftUI's
+  renderer reads its coverage target in the draw that clears it, and zeroes the stencil that draw tests; we drew once for each target, and
+  the second draw found the stencil already zero. A draw reads a copy of every target it writes now and goes into all of them at once. 600
+  random views compared with an M5: the same but for texels at edges. `test/own-targets-probe.m`: 1 of 2 wrong before, 0 now.
+- **What textures say of themselves.** A view of a buffer's texture names the buffer, its offset and row length; a view's `rootResource` is the
+  texture it was made from; a texture with swizzled channels no longer claims it can be written or drawn into; and whatever comes from a heap
+  is tracked as the heap is. 4,000 random textures, views, buffers and heaps compared with an M5: the same but for lossy compression and the
+  CPU's view of private buffers, which are an Apple GPU's.
+- **BGR10_XR's two spare bits** are ones in what is drawn or written, and stay what they were in a copy, as on an M5. They were zeros: read as
+  BGR10A2 the picture was transparent.
+- **The first of two surfaces at one depth stays.** Where draws at the same depth went into several colour targets at once, as in a game's
+  deferred lighting, a few pixels of a later draw could replace the first one's, in about 5 passes of 10,000. The card's order of exports is
+  now the one Mesa's Vulkan driver uses, at the same speed. `test/depth-tie-probe.m`: 3 to 7 of 10,000 passes wrong before, 0 of 70,000 now.
+- **SpriteKit's effect nodes.** An `SKEffectNode` with a Core Image filter showed a white rectangle over what lies below it. SpriteKit makes
+  its textures with no usage given, and Core Image takes no picture from a texture that says it cannot be read. Such a texture says now that
+  it can be used in every way, as an M5's does. 300 random scenes compared with an M5: the same but for single texels at edges.
+- **Colours are no longer drawn a little dark.** A fragment shader's colour goes to a target of 8 or 10 bits by way of 16-bit floats, which
+  cut it short: 0.04 of a step too dark on average in 8 bits and 0.17 in 10 bits, up to a whole step there. It is rounded to the nearest
+  now. A target of 16-bit floats still gets it cut short, as on an M5. `test/colour-rounding-probe.m` measures it.
+- **Purgeable memory remembers its state.** `setPurgeableState:` of a buffer, a texture or a heap answers with the state it had, as on an M5,
+  where it said "not volatile" always. The memory itself is never taken back. `test/purgeable-probe.m` checks it.
+- Compared with an M5 without a fault found: Core Animation (600 random layer trees, 480 with its 15 blend modes), SceneKit (240 scenes),
+  3,100 image filters and matrix operations of Metal Performance Shaders, 2,400 of its neural network layers, histograms and ray
+  intersectors, 1,200 textures loaded by MetalKit and Model I/O, 1,200 video pictures through
+  CoreVideo's texture cache, and Core Image's 247 filters.
 - **Views of swizzled textures.** A texture view made from a texture or view with a channel swizzle, and given none of its own, showed the
   channels unswizzled; it has its parent's now, as on an M5. Textures that share an IOSurface keep the swizzle they were asked for.
   Found with 1,600 random views (format, type, levels, slices, swizzle; read, sampled, written, copied) compared with an M5: the rest agree,

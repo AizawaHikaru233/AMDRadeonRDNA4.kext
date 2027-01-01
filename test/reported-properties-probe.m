@@ -1,5 +1,5 @@
 // reported-properties-probe: what Metal's objects say of themselves: a resource's hazard tracking, cache mode and options (asked for, by default,
-// from a heap), a pipeline's most threads a threadgroup, an argument buffer's length, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
+// from a heap), a texture's usage, a pipeline's most threads a threadgroup, an argument buffer's length, and the reflection of a kernel's [[stage_in]] buffers and of a mesh pipeline's
 // functions. Right on an M5 too. Exit 1 when something is reported wrong.
 //
 //   clang -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -framework Metal -framework Foundation test/reported-properties-probe.m -o reported-properties-probe
@@ -53,6 +53,12 @@ int main(void)
 		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
 		td.storageMode = MTLStorageModePrivate;
 		resource(@"a texture", [d newTextureWithDescriptor:td], 0, MTLStorageModePrivate, Tracked);
+		// A texture of unknown usage can be used in every way, and says so (Core Image makes no picture of one that is not to be read)
+		const MTLTextureUsage asked = td.usage;
+		td.usage = MTLTextureUsageUnknown;
+		is(@"unknown usage", [d newTextureWithDescriptor:td].usage,
+		   MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
+		td.usage = asked;
 		td.hazardTrackingMode = Untracked;
 		id<MTLTexture> untracked = [d newTextureWithDescriptor:td];
 		resource(@"an untracked texture", untracked, 0, MTLStorageModePrivate, Untracked);
@@ -72,6 +78,9 @@ int main(void)
 			resource(of, (id<MTLResource>)heap, 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 			resource([of stringByAppendingString:@"'s buffer"], [heap newBufferWithLength:4096 options:MTLResourceStorageModePrivate], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 			resource([of stringByAppendingString:@"'s texture"], [heap newTextureWithDescriptor:td], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
+			// (its mode, whatever is asked for)
+			const MTLResourceOptions other = MTLResourceStorageModePrivate | (tracked ? MTLResourceHazardTrackingModeUntracked : MTLResourceHazardTrackingModeTracked);
+			resource([of stringByAppendingString:@"'s buffer asked otherwise"], [heap newBufferWithLength:4096 options:other], 0, MTLStorageModePrivate, tracked ? Tracked : Untracked);
 		}
 
 		MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
@@ -115,6 +124,25 @@ int main(void)
 		names(@"an object function", mr.objectBindings, @"pay n");
 		names(@"a mesh function", mr.meshBindings, @"pay corners");
 		names(@"a mesh pipeline's fragment function", mr.fragmentBindings, @"colour");
+
+		// Views: made of their texture, over its buffer; a swizzled one is to read only
+		MTLTextureDescriptor *bt = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:32 height:8 mipmapped:NO];
+		bt.usage = MTLTextureUsageShaderRead;
+		id<MTLBuffer> under = [d newBufferWithLength:65536 options:MTLResourceStorageModePrivate];
+		bt.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> over = [under newTextureWithDescriptor:bt offset:512 bytesPerRow:256];
+		id<MTLTexture> view = [over newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm], view2 = [view newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+		is(@"a buffer's texture is made of the buffer", over.rootResource == under, 1);
+		is(@"its view is made of it", view.rootResource == over && view.parentTexture == over, 1);
+		is(@"a view of the view of the view", view2.rootResource == view && view2.parentTexture == view, 1);
+		is(@"a view is over the buffer", view2.buffer == under, 1);
+		is(@"at its offset", view2.bufferOffset, 512);
+		is(@"with its rows", view2.bufferBytesPerRow, 256);
+		bt.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+		id<MTLTexture> all4 = [d newTextureWithDescriptor:bt];
+		is(@"a texture's usage", all4.usage, 23);
+		is(@"a swizzled view's usage", [all4 newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)
+		                                                           swizzle:MTLTextureSwizzleChannelsMake(5, 4, 3, 2)].usage, 17);
 	}
 	printf("%d of %d wrong\n", bad, all);
 	return bad != 0;

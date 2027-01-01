@@ -201,6 +201,8 @@ enum {
 /* A literal in a fragment shader's code for the host to patch: with bit n set, colour export n goes out as four halves (FP16_ABGR); as it
  * is, every one as four floats (32_ABGR) */
 #define RDNA4_MTLC_HALF_EXPORTS 0xc01a0100u
+// As that, bit n: the halves of export n rounded to the nearest one, not cut short: for a normalised target
+#define RDNA4_MTLC_EVEN_EXPORTS 0xc01a0200u
 /* s_wait_event as a fragment shader with raster order groups has it, waiting for nothing; a host that orders the draw's waves sets
  * RDNA4_MTLC_WAIT_EXPORT_READY in it (the dword its record "ROGS" names) */
 #define RDNA4_MTLC_WAIT_EVENT 0xbf8b0000u

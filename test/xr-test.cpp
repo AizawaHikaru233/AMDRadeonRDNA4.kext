@@ -30,14 +30,20 @@ int main() {
 	const uint16_t far[4] = { 0x7c00 /* inf */, 0xfc00, 0x7e00 /* NaN */, 0x3c00 };
 	uint32_t p;
 	xr::fromHalves(554, far, &p, 1);
-	check(p == (1023u << 20 | 0u << 10 | 384u), "infinities clamped, NaN as 0");
+	check(p == (3u << 30 | 1023u << 20 | 0u << 10 | 384u), "infinities clamped, NaN as 0");
 
 	const uint32_t w30 = 3u << 30 | 894u << 20 | 384u << 10 | 129u;   // red 1, green 0, blue -0.5, the unused bits set
 	uint16_t h[4];
 	xr::toHalves(554, &w30, h, 1);
 	check(h[0] == 0x3c00 && h[1] == 0 && h[2] == 0xb800 && h[3] == 0x3c00, "BGR10_XR: red highest, alpha 1");
 	xr::fromHalves(554, h, &p, 1);
-	check(p == (w30 & 0x3fffffffu), "and back");
+	check(p == w30, "and back, the unused bits set");
+	for (uint32_t bits = 0; bits < 4; bits++) {
+		const uint32_t from = bits << 30 | (w30 & 0x3fffffff);
+		xr::toHalves(554, &from, h, 1);
+		xr::fromHalves(554, h, &p, 1);
+		check(p == from, "a copy keeps the unused bits");
+	}
 	const uint16_t w40[4] = { 129 << 6, 384 << 6, 894 << 6, 639 << 6 };
 	uint16_t q[4];
 	xr::toHalves(552, w40, h, 1);
