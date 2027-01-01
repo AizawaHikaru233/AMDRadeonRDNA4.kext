@@ -23677,10 +23677,12 @@ static void antiLagPace(id<MTLCommandBuffer> presenting)
 
 // ---- MetalFX's spatial scaler on our device: AMD FSR 1 (docs/fsr3-metalfx-plan.md, step 2)
 //
-// MetalFX says it supports our device, but its own spatial scaler comes back nil on it (its passes are Apple-GPU code), so a game asking
-// for one (Quake II's Metal port, MetalQuake) gets none. Asked for with our device, -[MTLFXSpatialScalerDescriptor newSpatialScalerWithDevice:]
+// MetalFX's own spatial scaler came back nil on our device (2026-11; on macOS 26.6.2 in 2027-01 it works, without FSR's larger ratios), so a
+// game asking for one (Quake II's Metal port, MetalQuake) got none. Asked for with our device, -[MTLFXSpatialScalerDescriptor newSpatialScalerWithDevice:]
 // gives an RDNA4FXSpatialScaler instead: FSR 1's EASU and RCAS on the card (upscale:width:height:into:hdr:), recorded as a step of the
 // app's command buffer. MetalFX is found by name, not linked: it is loaded only in the processes that use it.
+
+id<MTLLibrary> rdna4FsrLibrary(id<MTLDevice> device);   // (RDNA4FXTemporal.mm)
 
 @interface RDNA4FXSpatialScaler : NSObject <MTLFXSpatialScaler>
 - (instancetype)initWithDescriptor:(MTLFXSpatialScalerDescriptor *)d device:(RDNA4MTLDevice *)device;
@@ -23688,6 +23690,10 @@ static void antiLagPace(id<MTLCommandBuffer> presenting)
 
 @implementation RDNA4FXSpatialScaler {
 	RDNA4MTLDevice *_device;
+	// Formats that FSR's kernels do not read and write, or two different ones: through RGBA16Float (fsr3.metal)
+	id<MTLComputePipelineState> _copy;
+	id<MTLRenderPipelineState> _draw;
+	RDNA4MTLTexture *_between[2];
 }
 @synthesize inputContentWidth = _inputContentWidth, inputContentHeight = _inputContentHeight, colorTexture = _colorTexture,
             outputTexture = _outputTexture, colorTextureFormat = _colorTextureFormat, outputTextureFormat = _outputTextureFormat,
@@ -23707,7 +23713,26 @@ static void antiLagPace(id<MTLCommandBuffer> presenting)
 }
 
 - (MTLTextureUsage)colorTextureUsage { return MTLTextureUsageShaderRead; }
-- (MTLTextureUsage)outputTextureUsage { return MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget; }
+- (MTLTextureUsage)outputTextureUsage { return MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; }   // (Apple's: sRGB formats have no write)
+
+- (BOOL)convert
+{
+	id<MTLLibrary> const library = rdna4FsrLibrary(_device);
+	id<MTLFunction> const copy = [library newFunctionWithName:@"fx_copy"];
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [library newFunctionWithName:@"fx_all"];
+	d.fragmentFunction = [library newFunctionWithName:@"fx_texel"];
+	d.colorAttachments[0].pixelFormat = _outputTextureFormat;
+	_copy = copy ? [_device newComputePipelineStateWithFunction:copy error:nil] : nil;
+	_draw = d.vertexFunction && d.fragmentFunction ? [_device newRenderPipelineStateWithDescriptor:d error:nil] : nil;
+	MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:_inputWidth height:_inputHeight mipmapped:NO];
+	t.storageMode = MTLStorageModePrivate;
+	t.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+	_between[0] = (RDNA4MTLTexture *)[_device newTextureWithDescriptor:t];
+	t.width = _outputWidth, t.height = _outputHeight;
+	_between[1] = (RDNA4MTLTexture *)[_device newTextureWithDescriptor:t];
+	return _copy && _draw && _between[0] && _between[1];
+}
 
 - (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
 {
@@ -23718,8 +23743,27 @@ static void antiLagPace(id<MTLCommandBuffer> presenting)
 		return;
 	}
 	const uint32_t w = (uint32_t)MIN(_inputContentWidth ?: src.width, src.width), h = (uint32_t)MIN(_inputContentHeight ?: src.height, src.height);
-	[(RDNA4MTLCommandBuffer *)commandBuffer recordUpscale:src width:w height:h into:dst
-	                                                  hdr:_colorProcessingMode == MTLFXSpatialScalerColorProcessingModeHDR];
+	const BOOL hdr = _colorProcessingMode == MTLFXSpatialScalerColorProcessingModeHDR;
+	if (!_copy) {
+		[(RDNA4MTLCommandBuffer *)commandBuffer recordUpscale:src width:w height:h into:dst hdr:hdr];
+		return;
+	}
+	id<MTLComputeCommandEncoder> const in = [commandBuffer computeCommandEncoder];
+	[in setComputePipelineState:_copy];
+	[in setTexture:src atIndex:0];
+	[in setTexture:_between[0] atIndex:1];
+	[in dispatchThreads:MTLSizeMake(MIN(w, _inputWidth), MIN(h, _inputHeight), 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+	[in endEncoding];
+	[(RDNA4MTLCommandBuffer *)commandBuffer recordUpscale:_between[0] width:(uint32_t)MIN(w, _inputWidth) height:(uint32_t)MIN(h, _inputHeight) into:_between[1] hdr:hdr];
+	MTLRenderPassDescriptor *const pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = dst;
+	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> const out = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+	[out setRenderPipelineState:_draw];
+	[out setFragmentTexture:_between[1] atIndex:0];
+	[out drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[out endEncoding];
 }
 
 @end
@@ -23741,8 +23785,10 @@ __attribute__((ns_returns_retained)) static id fxNewSpatialScaler(MTLFXSpatialSc
 {
 	if (![(id)device isKindOfClass:[RDNA4MTLDevice class]] || !metalFXWanted())
 		return gRealNewSpatialScaler(d, sel, device);
-	if (fsrPixelFormat(d.colorTextureFormat) < 0 || d.colorTextureFormat != d.outputTextureFormat || !d.inputWidth || !d.inputHeight ||
-	    !d.outputWidth || !d.outputHeight) {
+	const auto srgb = [](MTLPixelFormat f) { return f == MTLPixelFormatRGBA8Unorm_sRGB || f == MTLPixelFormatBGRA8Unorm_sRGB; };
+	RDNA4FXSpatialScaler *const scaler = d.inputWidth && d.inputHeight && d.outputWidth && d.outputHeight && srgb(d.colorTextureFormat) == srgb(d.outputTextureFormat)
+	                                         ? [[RDNA4FXSpatialScaler alloc] initWithDescriptor:d device:(RDNA4MTLDevice *)device] : nil;
+	if (!scaler || ((fsrPixelFormat(d.colorTextureFormat) < 0 || d.colorTextureFormat != d.outputTextureFormat) && ![scaler convert])) {
 		RLOG(@"RDNA4MTL: MetalFX spatial scaler of format %lu into %lu: not one FSR takes", (unsigned long)d.colorTextureFormat,
 		     (unsigned long)d.outputTextureFormat);
 		return nil;
@@ -23750,7 +23796,7 @@ __attribute__((ns_returns_retained)) static id fxNewSpatialScaler(MTLFXSpatialSc
 	RLOG(@"RDNA4MTL: MetalFX spatial scaler: AMD FSR 1, %lux%lu to %lux%lu, format %lu%s", (unsigned long)d.inputWidth,
 	     (unsigned long)d.inputHeight, (unsigned long)d.outputWidth, (unsigned long)d.outputHeight, (unsigned long)d.colorTextureFormat,
 	     d.colorProcessingMode == MTLFXSpatialScalerColorProcessingModeHDR ? " (HDR)" : "");
-	return [[RDNA4FXSpatialScaler alloc] initWithDescriptor:d device:(RDNA4MTLDevice *)device];
+	return scaler;
 }
 
 // The temporal one: FSR 3.1's upscaler (RDNA4FXTemporal.mm)
@@ -23762,6 +23808,13 @@ __attribute__((ns_returns_retained)) static id fxNewTemporalScaler(MTLFXTemporal
 	if (![(id)device isKindOfClass:[RDNA4MTLDevice class]] || !metalFXWanted())
 		return gRealNewTemporalScaler(d, sel, device);
 	return rdna4NewTemporalScaler(d, device);
+}
+
+// How much larger the temporal scaler's output may be: 3 times, as on Apple's GPUs (MetalFX says 2 for AMD's, its own scaler's limit)
+static float (*gRealMaxScale)(id, SEL, id);
+static float fxMaxScale(id c, SEL sel, id<MTLDevice> device)
+{
+	return [(id)device isKindOfClass:[RDNA4MTLDevice class]] && metalFXWanted() ? 3 : gRealMaxScale(c, sel, device);
 }
 
 static void metalFXInstall(void)
@@ -23776,4 +23829,6 @@ static void metalFXInstall(void)
 		return;
 	gRealNewSpatialScaler = (NewScalerFn)method_setImplementation(m, (IMP)fxNewSpatialScaler);
 	gRealNewTemporalScaler = (NewScalerFn)method_setImplementation(mt, (IMP)fxNewTemporalScaler);
+	if (Method most = class_getClassMethod(t, sel_registerName("supportedInputContentMaxScaleForDevice:")))
+		gRealMaxScale = (float (*)(id, SEL, id))method_setImplementation(most, (IMP)fxMaxScale);
 }

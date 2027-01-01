@@ -48,12 +48,12 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 	id<MTLDevice> _device;
 	id<MTLLibrary> _library;
 	id<MTLComputePipelineState> _passes[4][kPasses];   // [hdr * 2 + inverted depth]
-	id<MTLComputePipelineState> _clearTexture, _clearWords;
+	id<MTLComputePipelineState> _clearTexture, _clearWords, _expose;
 	id<MTLSamplerState> _linearClamp;
 	BOOL _hdr, _autoExposure;
 	// FSR's resources (fsr3upscalerCreate), sized for the descriptor's input (render) and output (upscale) sizes
 	id<MTLTexture> _accumulation[2], _luma[2], _intermediate, _shadingChange, _newLocks, _upscaled[2], _spdMips, _spdMip[6],
-	    _farthestDepthMip1, _lumaHistory[2], _dilatedReactiveMasks, _defaultReactivity, _defaultExposure, _frameInfo, _dilatedDepth,
+	    _farthestDepthMip1, _lumaHistory[2], _dilatedReactiveMasks, _defaultReactivity, _defaultExposure, _ownExposure, _frameInfo, _dilatedDepth,
 	    _dilatedMotion, _reconstructedDepth, _spdAtomic;
 	id<MTLBuffer> _reconstructedDepthWords, _spdAtomicWords;
 	NSUInteger _reconstructedDepthCount;
@@ -106,10 +106,14 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 		_reactiveMaskTextureFormat = d.reactiveMaskTextureFormat;
 	_inputWidth = _inputContentWidth = d.inputWidth, _inputHeight = _inputContentHeight = d.inputHeight;
 	_outputWidth = d.outputWidth, _outputHeight = d.outputHeight;
-	_inputContentMinScale = d.inputContentPropertiesEnabled ? d.inputContentMinScale : 1.0f;
-	_inputContentMaxScale = d.inputContentPropertiesEnabled ? d.inputContentMaxScale : 3.0f;
+	// What an app finds in a new scaler, as an M5 has it (an app that leaves them alone relies on them): motion from the last place to this
+	// one in parts of the picture, reversed depth, reset (the first frame)
+	const float scale = (float)d.outputWidth / d.inputWidth;
+	_inputContentMinScale = d.inputContentPropertiesEnabled ? d.inputContentMinScale : scale;
+	_inputContentMaxScale = d.inputContentPropertiesEnabled ? d.inputContentMaxScale : scale;
+	_motionVectorScaleX = -(float)d.inputWidth, _motionVectorScaleY = -(float)d.inputHeight;
+	_depthReversed = _reset = YES;
 	_autoExposure = d.autoExposureEnabled;
-	_motionVectorScaleX = _motionVectorScaleY = 1.0f;
 	_preExposure = 1.0f;
 	// HDR (FSR's reversible tonemap inside) for colour that may go above 1: the float formats
 	switch (_colorTextureFormat) {
@@ -125,6 +129,7 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 
 	_clearTexture = [self pipeline:@"fsr3_clear_texture"];
 	_clearWords = [self pipeline:@"fsr3_clear_words"];
+	_expose = [self pipeline:@"fsr3_exposure"];
 	MTLSamplerDescriptor *s = [MTLSamplerDescriptor new];
 	s.minFilter = s.magFilter = MTLSamplerMinMagFilterLinear;
 	s.mipFilter = MTLSamplerMipFilterLinear;
@@ -150,6 +155,7 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 	_dilatedReactiveMasks = [self texture:MTLPixelFormatRGBA8Unorm width:rw height:rh levels:1];
 	_defaultReactivity = [self texture:MTLPixelFormatR8Unorm width:1 height:1 levels:1];
 	_defaultExposure = [self texture:MTLPixelFormatRG32Float width:1 height:1 levels:1];
+	_ownExposure = [self texture:MTLPixelFormatRG32Float width:1 height:1 levels:1];
 	_frameInfo = [self texture:MTLPixelFormatRGBA32Float width:1 height:1 levels:1];
 	_dilatedDepth = [self texture:MTLPixelFormatR32Float width:rw height:rh levels:1];
 	_dilatedMotion = [self texture:MTLPixelFormatRG16Float width:rw height:rh levels:1];
@@ -162,7 +168,7 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 	_c.velocityFactor = 1.0f, _c.reactivenessScale = 1.0f, _c.shadingChangeScale = 1.0f;
 	_c.accumulationAddedPerFrame = 1.0f / 3.0f, _c.minDisocclusionAccumulation = -1.0f / 3.0f;
 	_first = YES;
-	if (!_clearTexture || !_clearWords || !_reconstructedDepth || !_spdAtomic || !_spdMip[5])
+	if (!_clearTexture || !_clearWords || !_expose || !_reconstructedDepth || !_spdAtomic || !_spdMip[5])
 		return nil;
 	return self;
 }
@@ -226,7 +232,9 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 	id<MTLTexture> upscaledIn = _upscaled[odd], upscaledOut = _upscaled[!odd];
 	id<MTLTexture> historyIn = _lumaHistory[odd], historyOut = _lumaHistory[!odd];
 	id<MTLTexture> currentLuma = _luma[odd], previousLuma = _luma[!odd];
-	id<MTLTexture> exposure = _autoExposure ? _frameInfo : _exposureTexture ?: _defaultExposure;
+	id<MTLTexture> const given = _exposureTexture ?: _defaultExposure;
+	const float preExposure = _preExposure != 0.0f ? _preExposure : 1.0f;
+	id<MTLTexture> exposure = _autoExposure ? _frameInfo : preExposure != 1.0f ? _ownExposure : given;
 	id<MTLTexture> reactive = _reactiveMaskTexture ?: _defaultReactivity;
 
 	// the constants (as the SDK's, with the camera MetalFX does not give fixed)
@@ -251,7 +259,6 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 	c.previousFrameUpscaleSize[0] = c.upscaleSize[0], c.previousFrameUpscaleSize[1] = c.upscaleSize[1];
 	c.upscaleSize[0] = uw, c.upscaleSize[1] = uh;
 	c.downscaleFactor[0] = (float)rw / uw, c.downscaleFactor[1] = (float)rh / uh;
-	const float preExposure = _preExposure != 0.0f ? _preExposure : 1.0f;
 	c.deltaPreExposure = _previousPreExposure > 0.0f ? preExposure / _previousPreExposure : 1.0f;
 	_previousPreExposure = preExposure;
 	c.motionVectorScale[0] = _motionVectorScaleX / rw, c.motionVectorScale[1] = _motionVectorScaleY / rh;
@@ -279,6 +286,13 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 		[self clear:e texture:_newLocks to:zero];
 		[self clear:e texture:_defaultReactivity to:zero];
 		[self clear:e texture:_defaultExposure to:zero];
+	}
+	if (exposure == _ownExposure) {
+		[e setComputePipelineState:_expose];
+		[e setTexture:given atIndex:0];
+		[e setTexture:_ownExposure atIndex:1];
+		[e setBytes:&preExposure length:sizeof preExposure atIndex:0];
+		[e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
 	}
 	if (reset) {
 		[self clear:e texture:accumulationIn to:zero];
@@ -334,8 +348,8 @@ static const float kNear = 0.1f, kFar = 1000.0f, kFovY = 1.2f;   // ponytail: Me
 
 @end
 
-// The descriptor's method on our device (RDNA4MTLDevice.mm's hook): the scaler, or nil when the bundle's FSR library is missing
-__attribute__((ns_returns_retained)) id rdna4NewTemporalScaler(MTLFXTemporalScalerDescriptor *d, id<MTLDevice> device)
+// The bundle's fsr3.metallib (the spatial scaler's conversions are in it too), nil without
+id<MTLLibrary> rdna4FsrLibrary(id<MTLDevice> device)
 {
 	static id<MTLLibrary> library;
 	static dispatch_once_t once;
@@ -343,6 +357,13 @@ __attribute__((ns_returns_retained)) id rdna4NewTemporalScaler(MTLFXTemporalScal
 		NSString *path = [[NSBundle bundleForClass:[RDNA4FXTemporalScaler class]] pathForResource:@"fsr3" ofType:@"metallib"];
 		library = path ? [device newLibraryWithURL:[NSURL fileURLWithPath:path] error:nil] : nil;
 	});
+	return library;
+}
+
+// The descriptor's method on our device (RDNA4MTLDevice.mm's hook): the scaler, or nil when the bundle's FSR library is missing
+__attribute__((ns_returns_retained)) id rdna4NewTemporalScaler(MTLFXTemporalScalerDescriptor *d, id<MTLDevice> device)
+{
+	id<MTLLibrary> const library = rdna4FsrLibrary(device);
 	if (!library || !d.inputWidth || !d.inputHeight || !d.outputWidth || !d.outputHeight) {
 		RLOG(@"RDNA4MTL: MetalFX temporal scaler: no fsr3.metallib in the bundle, or a size of 0: none");
 		return nil;

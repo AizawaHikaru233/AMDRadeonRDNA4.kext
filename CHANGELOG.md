@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **MetalFX compared with an M5.** Both upscale the same moving scene; the picture is as near to the true one on the card (AMD FSR) as on the M5, a
+  little nearer in motion, less near in a still scene (35.3 dB against 38.0). What was different and is not now: a new temporal scaler's settings (motion
+  scale, reversed depth, reset), which a game may rely on without setting them; `preExposure`, which did nothing; the spatial scaler refused two different formats,
+  and all but 8-bit, 10-bit and half-float ones; the largest scale was given as 2, FSR does 3. Frame interpolation and the denoising scaler
+  are still not there, and the driver says so. `test/metalfx-probe.m`: 0 of 6 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and on the M5.
+- **Core ML compared with an M5.** The 204 models that come with macOS Tahoe 26.6.2, each with three random inputs, on the card and on the processor: 2 of
+  189 runs on the card differ, both of an object detection model; on the M5 36 of 180, most of them of the same one. No change was needed.
 - **OpenGL: four faults found by drawing random scenes here and on an M5.**
   - A derivative next to a discarded pixel was wrong (GLSL's `discard` ends the pixel; the rest of its 2x2 block had no value to compare with).
   - Primitive restart took only the highest index, and only in strips. Any index and any kind of primitive work now.
