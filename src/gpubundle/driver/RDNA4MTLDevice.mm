@@ -2689,6 +2689,10 @@ static const TextureFormat *colourFormat(MTLPixelFormat f)
 {
 	static const TextureFormat own[] = { { MTLPixelFormatGBGR422, 86, 6 | 5 << 3 | 4 << 6 | 1 << 9, 2 },
 		                                 { MTLPixelFormatBGRG422, 82, 6 | 5 << 3 | 4 << 6 | 1 << 9, 2 },
+		                                 // ARGB8Unorm, Apple's own: OpenGL's GL_BGRA with GL_UNSIGNED_INT_8_8_8_8 on Intel Macs (its sRGB form
+		                                 // OpenGL converts itself, as long as 85 is refused: the card's curve is for the first three bytes)
+		                                 // ponytail: an opaque black border reads blue, the S#'s alpha being the last byte
+		                                 { 84, 42, 5 | 6 << 3 | 7 << 6 | 4 << 9, 4 },
 		                                 // extended range, in the card's memory as RGBA16Float (RDNA4XR.h)
 		                                 { MTLPixelFormatBGRA10_XR, 57, 4 | 5 << 3 | 6 << 6 | 7 << 9, 8 },
 		                                 { MTLPixelFormatBGRA10_XR_sRGB, 57, 4 | 5 << 3 | 6 << 6 | 7 << 9, 8 },
@@ -8259,6 +8263,7 @@ typedef struct {
 	float blendColour[4];
 	uint64_t indexGpu;                  // an indexed draw's indices (0: not indexed), 16- or 32-bit
 	uint32_t indexBytes;
+	uint32_t restart, restartIndex;     // an indexed draw's primitives begin anew behind this index
 	uint32_t indexRoom;                 // (argsGpu) how many indices there are from indexGpu to the end of their buffer
 	uint64_t argsGpu;                   // an indirect draw whose arguments the card reads, there (0: they are in count .. baseInstance)
 	uint64_t depthGpu;                  // the pass's Depth32Float attachment (0: none), its size, the state's test and write
@@ -12041,6 +12046,8 @@ static BOOL depthBlockTakes(RDNA4MTLTexture *z, RDNA4MTLTexture *s)
 	MTLCullMode _cull;
 	MTLWinding _winding;   // (0: clockwise, Metal's default)
 	BOOL _lines, _depthClamp;   // (setTriangleFillMode:, setDepthClipMode:)
+	enum : uint32_t { kRestartStrips, kRestartOff, kRestartOn } _restart;   // (setPrimitiveRestartEnabled:index:)
+	uint32_t _restartIndex;
 	float _depthBias[3];
 	float _depthMin, _depthMax;   // (setDepthTestMinBound:maxBound:, as a draw takes them)
 	float _blendColour[4];
@@ -12978,6 +12985,12 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 - (void)setCullMode:(MTLCullMode)mode { _cull = mode; }
 - (void)setFrontFacingWinding:(MTLWinding)winding { _winding = winding; }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)mode { _lines = mode == MTLTriangleFillModeLines; }
+// OpenGL's primitive restart (GL-on-Metal; Metal keeps the calls to itself): any kind of primitive, behind an index of the app's choice
+- (void)setPrimitiveRestartEnabled:(BOOL)on index:(NSUInteger)index {
+	_restart = on ? kRestartOn : kRestartOff;
+	_restartIndex = (uint32_t)MIN(index, (NSUInteger)UINT32_MAX);
+}
+- (void)setPrimitiveRestartEnabled:(BOOL)on { [self setPrimitiveRestartEnabled:on index:UINT32_MAX]; }
 // AMD's Metal driver's private call, which Apple's GL-on-Metal renderer makes on AMD's device (see the device's className): GL's provoking
 // vertex, 1 the last (GL_LAST_VERTEX_CONVENTION, GL's default), 0 the first (Metal's).
 - (void)setProvokingVertexMode:(NSUInteger)mode { _provokingLast = mode == 1; }
@@ -13132,6 +13145,10 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			[_commandBuffer hold:indexBuffer];
 		} else if (_indexAddress) {
 			d.indexGpu = _indexAddress, d.indexBytes = indexType == MTLIndexTypeUInt32 ? 4 : 2, d.indexRoom = d.count;
+		}
+		if (d.indexGpu) {   // Metal's: strips alone, behind the highest index
+			d.restart = _restart == kRestartStrips ? d.type == 2 || d.type == 4 : _restart == kRestartOn;
+			d.restartIndex = MIN(_restart == kRestartOn ? _restartIndex : UINT32_MAX, d.indexBytes == 4 ? 0xffffffffu : 0xffffu);
 		}
 		if (_depthState && (_depth || _stencil)) {
 			RDNA4MTLTexture *z = _depth ?: _stencil;
@@ -13682,6 +13699,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 	memcpy(later->_samplerWords, _samplerWords, sizeof _samplerWords);
 	later->_depthLayers = _depthLayers, later->_stencilLayers = _stencilLayers, later->_depth = _depth, later->_stencil = _stencil;
 	later->_depthState = _depthState, later->_stencilRef = _stencilRef;
+	later->_restart = _restart, later->_restartIndex = _restartIndex;
 	later->_viewport = _viewport, later->_scissor = _scissor, later->_viewports = _viewports, later->_scissors = _scissors;
 	later->_viewCount = _viewCount;
 	memcpy(later->_viewMaps, _viewMaps, sizeof _viewMaps);
@@ -21407,9 +21425,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	}
 	if (d->indexGpu) {   // VGT_INDEX_TYPE (SET_UCONFIG_REG_INDEX, as RADV)
 		PUT(0xc0017a00u), PUT(0x243 | 2u << 28), PUT(d->indexBytes == 4 ? 1 : 0);
-		if (d->type == 2 || d->type == 4) {   // Metal's primitive restart for indexed strips (the PV host's): GE_MULTI_PRIM_IB_RESET_EN, the index
+		if (d->restart) {   // GE_MULTI_PRIM_IB_RESET_EN, the index (any kind of primitive, as RADV)
 			PUT(0xc0017900u), PUT(0x24b), PUT(5);
-			PUT(0xc0016900u), PUT(0x103), PUT(d->indexBytes == 4 ? 0xffffffffu : 0xffffu);
+			PUT(0xc0016900u), PUT(0x103), PUT(d->restartIndex);
 		}
 	}
 	if (alphaMask)   // DB_ALPHA_TO_MASK: ALPHA_TO_MASK_ENABLE, the quad's pixels dithered (OFFSET0-3 3, 1, 0, 2, OFFSET_ROUND; RADV's), for this draw alone
@@ -21460,7 +21478,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 		for (uint64_t a : addresses)
 			key[keyLen++] = (uint32_t)a, key[keyLen++] = (uint32_t)(a >> 32);
 		key[keyLen++] = outs;
-		key[keyLen++] = (d->indexGpu ? 1u : 0u) | d->indexBytes << 8;
+		key[keyLen++] = (d->indexGpu ? 1u : 0u) | d->restart << 1 | d->indexBytes << 8;
 		for (size_t i = 0; i < sizeof patch / sizeof patch[0]; i++)
 			key[keyLen++] = patch[i].value;
 		memcpy(key + keyLen, seq, seqState * 4);
@@ -21469,7 +21487,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	const BOOL cont = contShape && _contValid && _contSeq == _queuedSeq && _batchCount && keyLen == _contKeyLen && !memcmp(key, _contKey, keyLen * 4);
 	uint32_t total = 0;
 	BOOL stripped = NO, contSaved = NO;
-	const BOOL primResetStrip = d->indexGpu && (d->type == 2 || d->type == 4);
+	const BOOL primReset = d->indexGpu && d->restart;
 	if (cont) {
 		total = m - seqState;
 		memcpy(ib, seq + seqState, total * 4);
@@ -21637,7 +21655,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	if (!overlap || overlapMode == 0)
 		_batchRingsSet = YES;
 	_batchPreambleSet = YES;
-	_batchPrimResetDirty = primResetStrip ? YES : (stripped ? _batchPrimResetDirty : NO);
+	_batchPrimResetDirty = primReset ? YES : (stripped ? _batchPrimResetDirty : NO);
 	_hwHizEnabled = d->hizGpu != 0;
 	_lastSlot = slot;
 	_drawsInFlight = YES;
@@ -21970,7 +21988,7 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 - (BOOL)supportsPacked32TextureBufferWrites { return YES; }
 - (BOOL)supportsPartialRenderMemoryBarrier { return YES; }
 - (BOOL)supportsPlacementHeaps { return NO; }
-- (BOOL)supportsPrimitiveRestartOverride { return NO; }
+- (BOOL)supportsPrimitiveRestartOverride { return YES; }
 - (BOOL)supportsShaderBarycentricCoordinates { return YES; }
 - (BOOL)supportsPullModelInterpolation { return YES; }
 - (BOOL)areBarycentricCoordsSupported { return YES; }

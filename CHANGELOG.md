@@ -5,6 +5,16 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **OpenGL: four faults found by drawing random scenes here and on an M5.**
+  - A derivative next to a discarded pixel was wrong (GLSL's `discard` ends the pixel; the rest of its 2x2 block had no value to compare with).
+  - Primitive restart took only the highest index, and only in strips. Any index and any kind of primitive work now.
+  - `textureLod` blended mipmaps when the texture's filter uses none, and always used the magnification filter. The card now samples the
+    level itself, in Metal too, and such draws no longer need a table of every level.
+  - Textures loaded as `GL_BGRA` with `GL_UNSIGNED_INT_8_8_8_8` were black.
+  Of 500 random scenes without textures 85 had wrong pictures, now none. `test/gl-rules-probe.c`: 4 of 8 wrong before on the RX 9070 XT,
+  macOS Tahoe 26.6.2, none now.
+- **Rasterization rate maps.** An app can make one and draw with it. The card draws everything at the full rate, which Metal allows: the picture
+  is at least as fine as asked, and nothing is saved. `test/rate-map-probe.m`: 0 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, and an M5.
 - **Binary archives take all pipelines.** Pipelines with linked functions, mesh pipelines, visible and intersection functions and stitched
   libraries go into an `MTLBinaryArchive` and are found in it, where the driver refused them; mesh pipelines, visible functions and
   stitched libraries now honour the option that fails on a miss. With no archive given at all that option is no error, as on the M5.

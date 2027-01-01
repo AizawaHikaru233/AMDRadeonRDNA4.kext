@@ -32,6 +32,7 @@
 #include "lld/Common/Driver.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -5639,6 +5640,35 @@ struct Kernel {
 	uint32_t texturesWritten;   // bit i: texture index i is written (or read and written)
 };
 
+// OpenGL's `discard` ends its pixel: `if (c) { discard_fragment(); unreachable }`. The pixel goes on along the other branch instead, as after
+// Metal's discard: the rest of its quad takes derivatives there, which need this pixel's values. (Not in a loop, which its discard may be the
+// only way out of.)
+static void goOnAfterDiscard(BasicBlock &bb) {
+	for (BasicBlock *from : SmallVector<BasicBlock *, 4>(predecessors(&bb))) {
+		auto *branch = dyn_cast<CondBrInst>(from->getTerminator());
+		if (!branch || branch->getSuccessor(0) == branch->getSuccessor(1))
+			continue;
+		const unsigned side = branch->getSuccessor(1) == &bb;
+		BasicBlock *on = branch->getSuccessor(!side);
+		if (isPotentiallyReachable(on, from))
+			continue;
+		ValueToValueMapTy map;
+		BasicBlock *own = CloneBasicBlock(&bb, map, ".discard", bb.getParent());
+		for (PHINode &phi : make_early_inc_range(bb.phis())) {
+			map[&phi] = phi.getIncomingValueForBlock(from);
+			cast<PHINode>(own->front()).eraseFromParent();
+		}
+		for (Instruction &i : *own)
+			RemapInstruction(&i, map, RF_NoModuleLevelChanges | RF_IgnoreMissingLocals);
+		own->getTerminator()->eraseFromParent();
+		UncondBrInst::Create(on, own);
+		for (PHINode &phi : on->phis())
+			phi.addIncoming(phi.getIncomingValueForBlock(from), own);
+		bb.removePredecessor(from);
+		branch->setSuccessor(side, own);
+	}
+}
+
 // A discard's path made to return, before the shader is inlined into its entry, so that the entry's one `done` export comes after every
 // discard. Left `unreachable`, the export sat on the other branch: a wave whose lanes all died on this path had exported `done` already,
 // and the discard's early exit exported `done` again, an illegal instruction that stops the wave for good and hung the gfx ring (OpenMW's
@@ -5655,6 +5685,7 @@ static void returnAfterDiscards(Module &m) {
 			});
 			if (!discards)
 				continue;
+			goOnAfterDiscard(bb);
 			Type *type = f.getReturnType();
 			ReturnInst::Create(m.getContext(), type->isVoidTy() ? nullptr : PoisonValue::get(type), end->getIterator());
 			end->eraseFromParent();
@@ -6998,7 +7029,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	bool localArrays = false;
 	// Levels through the host's level table for textures 0-30; a shader that reads textures through handles (31-127, or an array across
 	// the ranges) has no level T#s for them: it samples every explicit LOD at its texture's level 0, as kernels do (before, refused).
-	gLevelTables = !(texturesRead & RDNA4_MTLC_TXRD_HANDLES) && (gHighLevels || !(texturesRead >> 16));
+	// (the native driver's T# has every level: the card samples the LOD itself, with the sampler's own filters)
+	gLevelTables = !getenv("RDNA4_DRAW_SCRATCH") && !(texturesRead & RDNA4_MTLC_TXRD_HANDLES) && (gHighLevels || !(texturesRead >> 16));
 	gTableArg = kTable;
 	// The null-load guard on every vertex stage, and on fragment stages up to a size: it adds instructions to each load, and a fragment shader
 	// of WindowServer's (Xgc) grew from 489944 to 546520 bytes with it, past the 523264 the pixel shader's slot holds
