@@ -21119,9 +21119,9 @@ static uint32_t binnerControl(uint32_t colourBytes, uint32_t depthBytes)
 	const struct { uint32_t opcode, reg, value; } patch[] = {
 		// SPI_SHADER_PGM_RSRC1, RSRC2 of the GS and PS; RSRC2's USER_SGPR: 4 for the vertex stage (and ES_VGPR_COMP_CNT 1: InstanceID
 		// in v4), 2 for the fragment stage (air2amdgpu.cpp)
-		// (GS_VGPR_COMP_CNT 1: the primitive's number in v1)
-		{ 0x76, 0x8a, vs[3] | (p.primitiveId ? 1u << 29 : 0) }, { 0x76, 0x8b, (vs[4] & ~0x3003eu) | 4u << 1 | 1u << 16 },
-		{ 0x76, 0x0a, ps[3] }, { 0x76, 0x0b, (ps[4] & ~0x3003eu) | 2u << 1 },
+		// (GS_VGPR_COMP_CNT 1: the primitive's number in v1); TRAP_PRESENT: the kext's trap handler takes a wave that touches unmapped memory
+		{ 0x76, 0x8a, vs[3] | (p.primitiveId ? 1u << 29 : 0) }, { 0x76, 0x8b, (vs[4] & ~0x3003eu) | 4u << 1 | 1u << 6 | 1u << 16 },
+		{ 0x76, 0x0a, ps[3] }, { 0x76, 0x0b, (ps[4] & ~0x3003eu) | 2u << 1 | 1u << 6 },
 		// PA_SC_MODE_CNTL_1: WALK_SIZE into a linear target, else WALK_FENCE_ENABLE (radeonsi's any_dst_linear), twice the rate
 		// PS_ITER_SAMPLE for a shader that runs once a sample
 		{ 0x69, 0x293, ((linear ? 0x060201b5u : 0x060201bcu) & (d->hizGpu ? ~4u : ~0u)) | (perSample ? 1u << 16 : 0) },

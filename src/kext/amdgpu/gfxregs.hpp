@@ -443,6 +443,9 @@ constexpr Reg ComputeThreadMgmtSe4{ 0, 0x1bcb };   // SE4..SE7 (0x1bcb..0x1bce)
 constexpr Reg ComputeUserData0    { 0, 0x1be0 };
 constexpr Reg ShMemConfig         { 1, 0x09e4 };   // per VMID (GRBM_GFX_CNTL.VMID)
 constexpr Reg ShMemBases          { 1, 0x09e3 };   // SH_MEM_BASES (gc_12_0_0_offset.h:9259; 0x09e5 is SQ_DEBUG): PRIVATE_BASE [15:0], SHARED_BASE [31:16]
+constexpr Reg SqShaderTbaLo       { 1, 0x09e6 };   // per VMID: the shader trap handler's address >> 8
+constexpr Reg SqShaderTbaHi       { 1, 0x09e7 };   // its bits 40 on [7:0], TRAP_EN 31
+constexpr Reg SpiGdbgPerVmidCntl  { 0, 0x1f72 };   // per VMID: TRAP_EN 3 (gfx_v12_0_init_compute_vmid)
 // DEFAULT_SH_MEM_CONFIG: 64-bit addressing, unaligned access, prefetch 3.
 constexpr uint32_t kShMemConfigDefault = (3u << 2) | (3u << 14);
 // gfx_v12_0_init_compute_vmid: SHARED_BASE = LDS_APP_BASE 1, PRIVATE_BASE = SCRATCH_APP_BASE 2

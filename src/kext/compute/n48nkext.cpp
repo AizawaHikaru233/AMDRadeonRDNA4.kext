@@ -70,7 +70,7 @@ constexpr uint32_t kHubpSurfaceAddress = 0x060a, kHubpSurfaceAddressHigh = 0x060
 constexpr uint64_t kCopyTestVa = 0x1000;
 // A Vulkan session's MES queue (debug.rdna4_n48nmes): its pages at the top of the low half of the session's address space, which N48N keeps
 // out of the client's reach (kVaKextFirst); RADV puts its buffers in the high half. The fence page after them.
-constexpr uint64_t kN48nMesVa = N48N::kVaKextFirst, kN48nFenceVa = kN48nMesVa + 0x100000;
+constexpr uint64_t kN48nMesVa = N48N::kVaKextFirst, kN48nFenceVa = kN48nMesVa + 0x100000, kN48nTrapVa = kN48nMesVa + 0x200000;
 static_assert(kCopyTestVa + kPage <= N48N::kVaFirst, "the copy test's page is outside the client's range");
 
 struct Locked {
@@ -386,6 +386,7 @@ struct N48nBackend {
 			c.grbmSelect(0, 0, 0, s.vmid);     // the address space's shader memory setup, as gfx_v12_0_init_compute_vmid has it
 			c.wr(IpDiscovery::HwGc, ShMemConfig, kShMemConfigDefault);
 			c.wr(IpDiscovery::HwGc, ShMemBases, kShMemBasesDefault);
+			c.trapSet(s.vmid, kN48nTrapVa);
 			c.grbmSelect(0, 0, 0, 0);
 		}
 		uint32_t pkt[8];
@@ -776,7 +777,7 @@ bool RDNA4Compute::n48nMesOn(N48nState &s) {
 	N48nBackend::flush(&s);
 	char name[16] = {};
 	proc_selfname(name, sizeof(name));
-	const MesQueueFor q { &s, n48nPasid(s), root, kN48nMesVa, n48nMes >= 2, 0 /* AMD_PRIORITY_LEVEL_LOW */, false, name };
+	const MesQueueFor q { &s, n48nPasid(s), root, kN48nMesVa, n48nMes >= 2, 0 /* AMD_PRIORITY_LEVEL_LOW */, false, name, kN48nTrapVa };
 	if (!mesQueueAddSlotLocked(q, slot))
 		return false;
 	s.mesSlot = static_cast<int8_t>(slot);
@@ -803,6 +804,8 @@ void RDNA4Compute::n48nReleaseVmid(N48nState *s) {
 	if (vmShared == 2) {
 		uint32_t first = 0;
 		vmPool.forget(reinterpret_cast<uintptr_t>(s), true, first);
+		trapSet(s->vmid, kTrapVa);   // (as vmSharedEnsure leaves it for the runtime's clients)
+		grbmSelect(0, 0, 0, 0);
 	} else {
 		vmidUsed[s->vmid] = false;
 	}
@@ -834,6 +837,8 @@ IOReturn RDNA4Compute::n48nOpen(const void *owner, task_t task) {
 	for (; slot < kN48nSessions && n48n[slot]; slot++) {}
 	if (slot == kN48nSessions)
 		return kIOReturnExclusiveAccess;
+	if (trapOn && !vmSharedEnsure())   // (the trap handler's page is written there)
+		return kIOReturnNotReady;
 	if (!n48nViews) {
 		n48nViews = static_cast<N48nView *>(IOMalloc(kViews * sizeof(N48nView)));
 		if (!n48nViews)
@@ -884,6 +889,9 @@ IOReturn RDNA4Compute::n48nOpen(const void *owner, task_t task) {
 		return kIOReturnNoMemory;
 	}
 	N48nBackend::zero(*this, s->fencePage, kPage);
+	if (trapOn && !VmTree::map(N48nBackend::make(s).tables, context.rootPhys, kN48nTrapVa, N48nBackend::poolPhysical(*this, kTrapOffset), 1,
+	                           GpuVm::kValid | GpuVm::kReadable | GpuVm::kExecutable))
+		VLOG("no page table for the shader trap handler: a bad shader will halt");
 	if (vcnReady)
 		(void)mmHubContextSet(vmid, s->client.root());   // the video queue's view of the same address space
 	N48nBackend::flush(s);

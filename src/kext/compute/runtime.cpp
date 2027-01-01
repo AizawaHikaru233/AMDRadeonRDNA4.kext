@@ -789,7 +789,7 @@ bool RDNA4Compute::ptPhysThunk(void *ctx, uint64_t off, uint64_t &phys) {
 	return p->self->ptPhys(*p->c, off, phys);
 }
 
-bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed) {
+bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed, bool readOnly) {
 	if (!poolCpu || !hasTables(c) || !bytes || (va & (GpuVm::kPageBytes - 1)) ||
 	    (mc & (GpuVm::kPageBytes - 1)))
 		return false;
@@ -804,6 +804,8 @@ bool RDNA4Compute::vmMap(RtClient &c, uint64_t va, uint64_t mc, uint64_t bytes, 
 	GpuVmTable::Policy policy = vmPolicy();
 	if (compressed)
 		policy.pteSet |= GpuVm::kDcc;
+	if (readOnly)
+		policy.pteClear |= GpuVm::kWritable;
 	if (c.sp) {
 		/* Sparse tables: GpuVmTable::treeMapVram creates the directories and PT pages the range needs; the pages it changed are synced. */
 		TreeCtx tc { this, &c };
@@ -2176,7 +2178,8 @@ IOReturn RDNA4Compute::rtOpenShared(const void *owner, uint32_t slot, RtClient *
 	c->fenceVa = c->nextVa; c->nextVa += 0x1000;
 	c->kernargVa = c->nextVa; c->nextVa += 0x1000;
 	c->ibVa = c->nextVa; c->nextVa += 0x1000;
-	if (!vmMap(*c, c->fenceVa, poolMc(qoff + kVmFence), 0x1000, false) ||
+	if (!vmMap(*c, kTrapVa, poolMc(kTrapOffset), 0x1000, true, false, true) ||
+	    !vmMap(*c, c->fenceVa, poolMc(qoff + kVmFence), 0x1000, false) ||
 	    !vmMap(*c, c->kernargVa, poolMc(qoff + kVmKernarg), 0x1000, false) ||
 	    !vmMap(*c, c->ibVa, poolMc(qoff + kVmIb), 0x1000, true) || (rdna4Step("rtOpenShared: VM context"), !vmContextInit(*c))) {
 		IOFree(c->tableShadow, kVmTableBytes); freeTable(); *c = RtClient {};
@@ -2237,7 +2240,8 @@ IOReturn RDNA4Compute::rtOpenPooled(const void *owner, uint32_t slot, RtClient *
 	c->fenceVa = c->nextVa; c->nextVa += 0x1000;
 	c->kernargVa = c->nextVa; c->nextVa += 0x1000;
 	c->ibVa = c->nextVa; c->nextVa += 0x1000;
-	if (!vmMap(*c, c->fenceVa, poolMc(c->poolOff + kVmFence), 0x1000, false) ||
+	if (!vmMap(*c, kTrapVa, poolMc(kTrapOffset), 0x1000, true, false, true) ||
+	    !vmMap(*c, c->fenceVa, poolMc(c->poolOff + kVmFence), 0x1000, false) ||
 	    !vmMap(*c, c->kernargVa, poolMc(c->poolOff + kVmKernarg), 0x1000, false) ||
 	    !vmMap(*c, c->ibVa, poolMc(c->poolOff + kVmIb), 0x1000, true)) {
 		sparseTeardown(*c, true);
@@ -4387,6 +4391,26 @@ bool RDNA4Compute::clientRead(int slot, uint64_t va, void *out, uint32_t bytes) 
 	return false;
 }
 
+// A draw whose shader does not end: a trap to every wave of its address space, whose handler (src/kext/shaders/trap.s) ends the wave, again
+// and again while the draw starts new ones, for up to 2 s. True once the lost work's fence came through.
+bool RDNA4Compute::gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why) {
+	// SQ_CMD: CMD 5 (trap), MODE 1 (every wave), CHECK_VMID, DATA the trap's number
+	const uint32_t trap = 5u | 1u << 4 | 1u << 7 | 1u << 8 | vmid << 28, index = rdGc(GrbmGfxIndex);
+	const uint32_t before = rdGc(GrbmStatus);
+	uint32_t ms = 0;
+
+	wr(IpDiscovery::HwGc, GrbmGfxIndex, 7u << 29);   // all shader engines, arrays and instances
+	for (; ms < 2000 && !fenceReached(*fenceWord, fence); ms++) {
+		wr(IpDiscovery::HwGc, SqCmd, trap);
+		IOSleep(1);
+	}
+	wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
+	const bool back = fenceReached(*fenceWord, fence);
+	RLOG("gfx: %s: a trap to the waves of address space %u, %u times: the lost work's fence %s; GRBM 0x%08x -> 0x%08x", why, vmid, ms,
+	     back ? "came through" : "did not come", before, rdGc(GrbmStatus));
+	return back;
+}
+
 /* A client's work on the graphics ring does not finish: remove what hangs and keep the ring for everybody else. True if
  * the client's fence then came through, false if the ring has to be given up (gfxClientWedge).
  * Card, 2026-10-07 (vkprobe's "fault", two boots): a shader that writes to an address nothing is mapped at leaves waves
@@ -4396,7 +4420,7 @@ bool RDNA4Compute::clientRead(int slot, uint64_t va, void *out, uint32_t bytes) 
  * a compute queue, the queue is left alone: amdgpu (mes_v12_0_reset_queue_mmio) sets the queue's bit too, which takes
  * the queue down for the MES to map again, and there is no MES here (docs/vm-client-rootcause.md section 20). A second
  * try in case one is not enough, as it sometimes is not on the compute queues.
- * It does NOT help when a draw hangs (same day, rdna4-run trifault: the colour triangle with its attribute ring unmapped):
+ * It does NOT help when a draw hangs, which gfxTrapWaves ends since 2027-01-01 (same day, rdna4-run trifault: the colour triangle with its attribute ring unmapped):
  * GRBM_STATUS 0xaa61382c, the geometry engine and the primitive assembler busy besides the SPI, unchanged by both attempts,
  * and the ring was given up as before. Two more things were tried for that and are not here (kext A5F496FD, the day's
  * last run): amdgpu's own queue reset (CP_VMID_RESET with the queue's bit as well) left CP_GFX_HQD_ACTIVE and CP_RB_ACTIVE
@@ -4425,7 +4449,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 		     (st >> 9) & 0x1ff, (st >> 18) & 1 ? "write" : "read", gcFaultVa());
 	}
 
-	bool back = false;
+	bool back = trapOn && !gfxOnlyComputeHangs() && gfxTrapWaves(vmid, fenceWord, fence, why);
 	for (uint32_t attempt = 1; attempt <= 2 && !back; attempt++) {
 		const uint32_t index = rdGc(GrbmGfxIndex);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
@@ -4473,7 +4497,7 @@ bool RDNA4Compute::gfxEndOther(const RtClient &c, const GfxWaves &waves, uint32_
 	     waves.otherPasid, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
 	if (slot < 0 || clients[slot].mesSlot < 0)
 		return gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why);
-	if (gfxOnlyComputeHangs() && gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why))
+	if ((trapOn || gfxOnlyComputeHangs()) && gfxRingRelease(waves.otherVmid, c.gfxFenceCpu, fence, why))
 		return true;   // (its queue stays with MES)
 	gfxLogWaves(why);
 	gfxClientRetire(clients[slot]);
@@ -4985,7 +5009,7 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 		 * take off a queue that hangs, and resetting it left the pipe standing for everybody (2026-12-30). Otherwise MES takes the queue
 		 * off (preempting what runs on it); what was on it is given up */
 		const GfxWaves waves = gfxWavesFor(c, false);
-		if (waves.mine && gfxOnlyComputeHangs() && gfxRingRelease(waves.mineVmid, c.gfxFenceCpu, newest, why)) {
+		if (waves.mine && (trapOn || gfxOnlyComputeHangs()) && gfxRingRelease(waves.mineVmid, c.gfxFenceCpu, newest, why)) {
 			gfxClientRetire(c);
 			return false;
 		}

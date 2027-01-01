@@ -322,6 +322,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | kext 자체가 아닌 펌웨어의 디스플레이 펌웨어를 쓴다; 디스플레이 엔진을 처음부터 시작하지 않고 펌웨어가 남긴 상태 그대로 쓴다; 리셋된 카드에서 실제 콜드 스타트를 한다. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | 전원 관리 펌웨어에 요청하는 클럭 최솟값(`rdna4-dispclk=0`: 클럭을 건드리지 않으며 4K는 쓸 수 없다). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | 컴퓨트 작업이 실행되는 위치(2, 기본값: 풀에서 할당한 주소 공간, 앱마다 하나; 1: 공유 커널 큐 2개와 주소 공간 8개); 멈춘 작업으로부터의 복구를 끈다. |
+| `rdna4-trap=0` | 셰이더 트랩 핸들러 없음: 자기 것이 아닌 메모리를 읽거나 쓰는 셰이더, 또는 끝나지 않는 셰이더가 재시동할 때까지 그래픽 링을 멈춘다. |
 | `rdna4-client-policy=root` | 컴퓨트 런타임의 클라이언트를 root로만 제한한다. 기본적으로는 로그인한 사용자와 WindowServer(네이티브 Metal 장치의 앱)도 허용하되, 자체 GPU 주소 공간(`rdna4-vm=1`)에서만, 디스플레이, 센서, 전원 호출 없이 허용한다. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | 반가상화 GPU 사용 시: WindowServer에 Apple의 Metal 플러그인을 쓴다(기본값 3: 드라이버 자체의 것); WindowServer의 대상을 VRAM에 두지 않는다. |
 | `rdna4-cursor=1` | 반가상화 GPU 없이 하드웨어 커서를 쓴다(Apple의 프레임버퍼 드라이버를 통해). |

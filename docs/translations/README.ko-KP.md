@@ -436,6 +436,7 @@ WindowServer와 Metal이다. 그대신 카드에서 Apple의 준가상 GPU를 �
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | kext 자체의것이 아니라 카드 내장프로그람(GOP)이 쓰는 현시내장프로그람; 아무것도 없는 상태에서 시작하지 않고 내장프로그람이 남겨둔대로의 현시엔진; 재설정된 카드로부터의 실제 랭기동. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | 전력관리 내장프로그람에 요구하는 클로크최소값(`rdna4-dispclk=0`: 클로크를 그대로 두며 4K 없음). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | 계산작업이 실행되는 곳(2, 기정: 저장소에서 할당되는 주소공간, 응용프로그람마다 하나; 1: 공유되는 핵심부대기렬 2개와 주소공간 8개); 멎은 작업으로부터의 복구 끔. |
+| `rdna4-trap=0` | 셰이더의 트랩처리기 없음: 자기것이 아닌 기억기를 읽거나 쓰는 셰이더, 또는 끝나지 않는 셰이더가 재기동할 때까지 도형처리고리를 멈춘다. |
 | `rdna4-client-policy=root` | 계산실행환경의 의뢰기를 root에게만 허용한다. 기정으로는 가입한 리용자와 WindowServer(고유 Metal 장치의 응용프로그람들)에게도 허용하되 자체 GPU 주소공간(`rdna4-vm=1`)에서만, 그리고 현시, 수감부, 전력 호출은 없이 허용한다. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | 준가상 GPU와 함께: WindowServer를 위한 Apple의 Metal 플러그인(기정 3: 구동프로그람 자체의것); WindowServer의 대상을 VRAM에 두지 않음. |
 | `rdna4-cursor=1` | 준가상 GPU없이 하드웨어유표(Apple의 프레임완충기 구동프로그람을 통하여). |

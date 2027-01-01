@@ -450,6 +450,7 @@ padrão).
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | O firmware de vídeo do firmware, não o próprio do kext; o display engine como o firmware o deixou, não iniciado do zero; uma partida a frio real a partir de uma placa resetada. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Os mínimos de clock pedidos ao firmware de gerenciamento de energia (`rdna4-dispclk=0`: clocks inalterados, sem 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Onde os jobs de computação rodam (2, o padrão: espaços de endereçamento de um pool, um por app; 1: duas filas de kernel compartilhadas e oito espaços de endereçamento); recuperação de um job travado desativada. |
+| `rdna4-trap=0` | Sem tratador de traps para shaders: um shader que lê ou grava memória que não tem, ou que nunca termina, para o anel gráfico até reiniciar. |
 | `rdna4-client-policy=root` | O cliente do runtime de computação apenas para root. Por padrão, também para o usuário logado e o WindowServer (os apps do dispositivo Metal nativo): só num espaço de endereçamento de GPU próprio (`rdna4-vm=1`) e sem as chamadas de vídeo, sensores e energia. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | Com a GPU paravirtual: o plug-in Metal da Apple para o WindowServer (padrão 3: o próprio do driver); os alvos do WindowServer não mantidos na VRAM. |
 | `rdna4-cursor=1` | Um cursor por hardware sem a GPU paravirtual (pelo driver de framebuffer da Apple). |
