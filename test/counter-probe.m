@@ -343,6 +343,7 @@ static void attachments(void)
 	NSArray<NSNumber *> *v = values(b, 10, NO);
 	printf("  encoders: compute %.1f us, render %.1f us, blit %.1f us\n", us(v, 0, 1), us(v, 2, 5), us(v, 6, 7));
 	WANT(us(v, 0, 1) > 50 && us(v, 2, 5) > 50, @"the long passes took no time");
+	WANT(us(v, 2, 4) < us(v, 2, 5) / 4, @"four vertices took %.1f us of the pass's %.1f", us(v, 2, 4), us(v, 2, 5));
 	within(cb, v);
 	v = values(b, 12, YES);
 	WANT(v[10].unsignedLongLongValue == MTLCounterErrorValue && v[11].unsignedLongLongValue == MTLCounterErrorValue, @"samples nobody asked for");

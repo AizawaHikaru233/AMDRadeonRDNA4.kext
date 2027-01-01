@@ -2426,6 +2426,12 @@ static bool oneRayAtATime(const Function &entry) {
 	return !asking.empty();
 }
 
+// Its rays walk on the card's own stack: the driver gives a shader that has one the memory (RDNA4_MTLC_RAY_STACK_BYTES a wave of 32)
+static bool rayStackWanted(const Function &entry) {
+	const char *const env = getenv("RDNA4_AIR2AMDGPU_RAYSTACK");
+	return env && atoi(env) && oneRayAtATime(entry);
+}
+
 static bool isRtlib(const Function &f) { return f.getName().starts_with("rdna4_rt_") || f.getName().starts_with("rdna4_rq_"); }
 
 // rtlib.c into a module that calls it (rayQuery, rayQueryCall), as gfx1201 bitcode of the same LLVM; the optimiser inlines it. "" or the
@@ -2442,13 +2448,17 @@ static std::string linkRayQueries(Module &m) {
 	if (Linker::linkModules(m, std::move(lib), Linker::LinkOnlyNeeded))
 		return "the ray query library does not link";
 	// A lane's place on the card's traversal stack, in words: after the kernel's own threadgroup memory, where the driver gives every wave of 32
-	// RDNA4_MTLC_RAY_STACK_BYTES; ~0 (registers instead) in a shader that has none
+	// RDNA4_MTLC_RAY_STACK_BYTES, or at the start of a fragment shader's wave's own (EXTRA_LDS_SIZE: translateShader); ~0 (registers instead) in a
+	// shader that has none
 	if (Function *stack = m.getFunction("rdna4_ray_stack")) {
 		for (User *u : make_early_inc_range(stack->users())) {
 			auto *c = cast<CallInst>(u);
 			IRBuilder<> b(c);
 			Value *at = b.getInt32(~0u);
-			if (any_of(m, [](const Function &f) { return f.hasFnAttribute("rdna4-ray-stack"); })) {
+			const auto with = find_if(m, [](const Function &f) { return f.hasFnAttribute("rdna4-ray-stack"); });
+			if (with != m.end() && with->getCallingConv() == CallingConv::AMDGPU_PS) {
+				at = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
+			} else if (with != m.end()) {
 				Value *own = b.CreateAnd(b.CreateAdd(b.CreateIntrinsic(b.getInt32Ty(), Intrinsic::amdgcn_groupstaticsize, {}), b.getInt32(15)), ~15u);
 				Value *wave = b.CreateMul(b.CreateIntrinsic(b.getInt32Ty(), Intrinsic::amdgcn_wave_id, {}), b.getInt32(RDNA4_MTLC_RAY_STACK_BYTES / 4));
 				Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
@@ -6431,6 +6441,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	const unsigned kTable = vertex ? 8 : 0;
 	Function *f = Function::Create(FunctionType::get(Type::getVoidTy(ctx), params, false), GlobalValue::ExternalLinkage, vertex ? "vs" : "ps", &m);
 	f->setCallingConv(vertex ? CallingConv::AMDGPU_GS : CallingConv::AMDGPU_PS);
+	if (!vertex && rayStackWanted(*air))
+		f->addFnAttr("rdna4-ray-stack");
 	if (waveArgs)
 		f->addFnAttr("rdna4-waves-of-32");
 	for (unsigned k = 0; k < (vertex ? 12u : 3u); k++)
@@ -7070,6 +7082,8 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		return "no code or no register values in the shader object";
 	if (!vertex && !f->getArg(kFirstCorner)->use_empty())
 		regs[0] |= 1u << 27;   // SPI_SHADER_PGM_RSRC1_PS.LOAD_PROVOKING_VTX
+	if (f->hasFnAttribute("rdna4-ray-stack"))
+		regs[1] |= RDNA4_MTLC_RAY_STACK_BYTES / 1024 << 8;   // SPI_SHADER_PGM_RSRC2_PS.EXTRA_LDS_SIZE: 1 KiB each
 	// (the native driver's draws have a scratch ring, the paravirtual host's have none)
 	if (localArrays && scratch > (getenv("RDNA4_DRAW_SCRATCH") ? RDNA4_MTLC_DRAW_SCRATCH : 0u))
 		return "the shader needs " + std::to_string(scratch) + " bytes of scratch memory (a local array not kept in registers)";
@@ -8594,8 +8608,7 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	said = said <= 1024 ? said : 0;
 	if (said && getenv("RDNA4_AIR2AMDGPU_GROUPS"))
 		largest = said;
-	const char *const stackEnv = getenv("RDNA4_AIR2AMDGPU_RAYSTACK");
-	const bool rayStack = stackEnv && atoi(stackEnv) && !known && !meshNote[0] && oneRayAtATime(*air);
+	const bool rayStack = !known && !meshNote[0] && rayStackWanted(*air);
 	if (rayStack)   // (its groups' size is the driver's to keep: said here it would mean twice the registers, and so fewer waves, slower)
 		kernel->addFnAttr("rdna4-ray-stack");
 	kernel->addFnAttr("amdgpu-flat-work-group-size", known ? "128,128" : (Twine("1,") + Twine(largest >= 1 && largest <= 1024 ? largest : 1024)).str());
