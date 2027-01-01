@@ -191,6 +191,16 @@ bool RDNA4Compute::recoverSharedQueue(uint32_t k, uint32_t guiltyVmid, const cha
 	 * every test after it passed. */
 	bool safe = true, proof = false, fences = false;
 	uint32_t resets = 0;
+	if (trapOn) {   // the waves ended one by one first, as a hung draw's; a reset of them may leave the queue standing (2027-01-01)
+		volatile uint32_t *word = poolDw(s.area + kVmKernarg);
+		uint32_t pkt[8];
+		*word = 0;
+		flushHdp();
+		if (s.pm.emit(pkt, Pm4::releaseMem(pkt, poolMc(s.area + kVmKernarg), 0x600DF00D))) {
+			pm4Kick(s.pm, s.doorbell, s.pm.wptr());
+			proof = fences = gfxTrapWaves(guiltyVmid, word, 0x600DF00D, tag);
+		}
+	}
 	while (resets < 4 && !fences) {
 		safe = rlcSafeMode(true) && safe;
 		grbmSelect(1, s.pipe, s.queue, 0);

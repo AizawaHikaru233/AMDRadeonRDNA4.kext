@@ -16,7 +16,8 @@ otherwise). The newest version is on top. How versions and branches work is in `
   such a write goes nowhere, as on an M5, and the shader carries on. An illegal instruction ends its shader. A draw that never ends is ended
   after 2 s: its app gets Metal's timeout error, and everybody else goes on. Vulkan has the same (`mesa-patches/0019`).
   `rdna4-trap=0` turns it off. `test/bad-shader-probe.m` and `test/bad-instruction-probe.c` on the RX 9070 XT, macOS Tahoe 26.6.2: bad
-  kernels, vertex and fragment shaders as the M5 has them, endless draws ended, and the next work right each time.
+  kernels, vertex and fragment shaders as the M5 has them, endless draws ended, and the next work right each time. Large kernels on the
+  card's compute queues are covered too: a bad read there stopped the queue until a restart, and a second one stopped all of Metal.
 - **HEIC pictures in layers.** A large HEIC is made of 512x512 tiles that are decoded into one surface; the driver took each tile's place from
   the wrong field and wrote them all at the top left, so the covers in the Games app were black and green (issue 208). Pictures of an odd
   width or height also lost their last column or row. `test/video/heic-layer.m`: 0 of 10 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, 8 and

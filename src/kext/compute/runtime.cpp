@@ -1901,6 +1901,7 @@ void RDNA4Compute::scrubFaultPage() {
 // ponytail: a client's fault that arrives while such an entry sits there is still lost, and its job then ends by
 // timeout; the waits look every 10 us at first and every millisecond after, so the gap is small. Closing it
 // needs the hub's fault interrupt.
+// With the shader trap handler (trapOn) a faulting job is not dead: its reads give 0, its writes go nowhere and it finishes, so its wait goes on.
 bool RDNA4Compute::vmJobFaulted(uint32_t vmid) {
 	const uint32_t status = rdGc(GcL2FaultStatusLo);
 	if (!status || status == 0xffffffffu)
@@ -1908,7 +1909,7 @@ bool RDNA4Compute::vmJobFaulted(uint32_t vmid) {
 	const uint32_t faulted = (status >> 20) & 0xf;
 	if (!faulted)
 		gcFaultClear();
-	return vmid && faulted == vmid;
+	return vmid && faulted == vmid && !trapOn;
 }
 
 // Where a faulting access goes. The hub's bring-up points the L2 fault default at a scratch page in VRAM, with
