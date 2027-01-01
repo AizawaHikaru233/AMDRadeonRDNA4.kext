@@ -5,6 +5,10 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Large canvases in Safari are drawn by the card.** The kext never told macOS how large a surface the card takes, so macOS went by its default of
+  4096x4096, and WebKit drew any larger canvas on the CPU: a page with a canvas as large as a 4K window ran at 7 frames a second in Safari, and runs at 72
+  now, which is WebKit's own limit there. macOS also learns that the card needs rows of a multiple of 128 bytes: about every second window width had to be copied
+  before each use (a 3600x2000 canvas: 54 frames a second before, 72 now). `test/surface-limits-probe.m`. RX 9070 XT, macOS Tahoe 26.6.2.
 - **Protected video no longer takes the login session down** (issue 218: Brave on tv.apple.com, Apple's TV app). While something protected is on a display,
   macOS draws that display into a surface the CPU has no address of. The driver made no texture of it, and WindowServer aborted. The kext now maps such a
   surface for the card, for WindowServer only; no program gets an address of it, or a texture, and screenshots leave the protected part out. Whether

@@ -834,6 +834,15 @@ public:
 		// display pipe user clients allowed (+0x47, AMD's first store; the family's newUserClient refused type 4 without it, and
 		// IOPresentment's IOAccelDisplayPipeCreate failed: "Unable to create IOAccelDisplayPipe", 2026-11-20)
 		reinterpret_cast<uint8_t *>(config)[0x47] = 1;
+		// What the family's start tells IOSurfaceRoot (updateLimits), and programs ask for (IOSurfaceGetPropertyMaximum and Alignment). The
+		// family's defaults are surfaces of 4096x4096 at most, rows of 32767 bytes at most, aligned to 64: WebKit drew a larger canvas on the
+		// CPU (1.5 frames a second at 5000x2600, 2027-01-01), and a surface of 64-aligned rows, which the card cannot walk, was copied for
+		// each use (RDNA4MTLTexture's shadow). The card takes 16384x16384 and rows of 128 bytes. The alignment of the planes' offsets
+		// (+0x4c) stays the default: video planes are sampled from a copy in VRAM because of it.
+		*reinterpret_cast<uint16_t *>(reinterpret_cast<uint8_t *>(config) + 0x30) = 16384;       // width
+		*reinterpret_cast<uint16_t *>(reinterpret_cast<uint8_t *>(config) + 0x32) = 16384;       // height
+		*reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(config) + 0x50) = 127;         // a row's bytes: the alignment's mask
+		*reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(config) + 0x54) = 0x7fffffff;  // and the most, as Apple's AMD driver has it
 	}
 	static constexpr uint32_t kMaxFramebuffers = 8;
 	bool configureDevice(IOPCIDevice *) APPLE_KEXT_OVERRIDE { return true; }
