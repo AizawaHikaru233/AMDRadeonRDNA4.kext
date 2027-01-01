@@ -5,6 +5,10 @@ Run on one card so far: a **Radeon AI PRO R9700** (`1002:7551`) passed through t
 With the steps below the whole bring-up runs (stage 7), WindowServer runs on the driver's accelerator and
 `system_profiler` reports Metal 3.
 
+A user reports the same from an **RX 9070 XT** (`1002:7550`) passed through to Tahoe 26.7 on Proxmox VE 9.3 (QEMU 11.1, Ryzen 9
+5950X on X570), driver 0.6.0 ([issue 229](https://github.com/RX4Darwin/AMDRadeonRDNA4/issues/229)). What is marked *(issue 229)*
+below comes from that report and was not repeated here.
+
 `tools/vm/proxmox/rdna4-passthrough.sh` holds the host-side steps.
 
 ## VM configuration
@@ -16,13 +20,28 @@ vga: none
 
 - **No `pcie=1`.** As a PCIe device on q35's root port, macOS stopped for good in `IOPCIConfigurator::configure()
   PCI configuration PCI0`, whatever the BAR size or `npci`. Attached as a conventional PCI device (its PCIe capability
-  hidden from the guest), it boots.
+  hidden from the guest), it boots. *(issue 229)* On that machine macOS did boot with `pcie=1`, but gave the card's BARs no
+  address: the kext logs `BAR0 (VRAM) has no address from macOS`, and there is no Metal.
 - **Small VRAM BAR.** With Resizable BAR on in the host firmware the card has a 32 GB BAR 0. Resize it to 256 MB before
   the VM starts (`smallbar`; the device must be unbound to resize). OpenCore: `ResizeAppleGpuBars` = `0`.
+  *(issue 229)* Nothing larger worked: with 1 GiB or 16 GiB macOS panics with a divide error in
+  `AppleVirtIOBlockStorageDevice::start`. The boot disk sits behind the same PCI bridge as the card and probably loses its
+  own BAR. Neither `-global q35-pcihost.pci-hole64-size=64G` nor OVMF's `X-PciMmio64Mb` changed that.
 - **A cold card.** The driver takes over a PSP sOS it finds running (it does not reset the card as amdgpu does), and
   vfio's function reset leaves it running. `coldreset` does a secondary bus reset under the card's own switch, then reads
   the PSP's registers and refuses to start the VM if the sOS still runs.
 - **The host's amdgpu once before each start** (`amdgpucycle`, below).
+- **The OpenCore disk on virtio, not `ide0`.** *(issue 229)* On `ide0` macOS's AHCI driver waited out two timeouts of 60 s at each boot.
+
+## Stopping the VM
+
+Shut macOS down from its menu and wait for `quiesce: complete system power off` on the serial console before `qm stop`; macOS does not
+power the VM off by itself *(issue 229)*. A VM stopped hard within 120 s of its start looks to the driver like a boot that hung: every later
+boot then leaves the accelerator off, so there is no Metal, until this is run once in the guest:
+
+```bash
+sudo sysctl debug.rdna4_accel=0
+```
 
 ## The host freeze: a second VM start on a card the bus reset does not clean
 

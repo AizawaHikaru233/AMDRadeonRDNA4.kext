@@ -2973,14 +2973,22 @@ IOReturn RDNA4Compute::rtImportHost(const void *owner, task_t task, uint64_t add
 	// read-only memory (RDNA4_HOST_READ_ONLY): wired for the device to read (kIODirectionOut), mapped without WRITEABLE (mapHostUnlocked)
 	IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(address, rounded, (flags & RDNA4_HOST_READ_ONLY) ? kIODirectionOut
 	                                                                                                                  : kIODirectionInOut, task);
-	if (!memory)
-		return kIOReturnNoMemory;
-	IOReturn r = memory->prepare();
+	return memory ? importUnlocked(owner, memory, address, bytes, flags, handle, gpu) : kIOReturnNoMemory;
+}
+
+IOReturn RDNA4Compute::rtImportMemory(const void *owner, IOMemoryDescriptor *memory, uint64_t bytes, uint64_t &handle, uint64_t &gpu) {
+	return importUnlocked(owner, memory, 0, bytes, 0, handle, gpu);
+}
+
+// `memory` (taken, whatever happens) wired and mapped for the client, whose address of it is `address` (0: it has none).
+IOReturn RDNA4Compute::importUnlocked(const void *owner, IOMemoryDescriptor *memory, uint64_t address, uint64_t bytes, uint64_t flags,
+                                      uint64_t &handle, uint64_t &gpu) {
+	const IOReturn r = memory->prepare();
 	if (r != kIOReturnSuccess) {
 		static uint32_t logged;
 
 		if (logged++ < 8)
-			RLOG("vmid %u: import of %llu bytes: wiring failed (0x%x)", vmClientFor(owner) ? vmClientFor(owner)->vmid : 0, rounded, r);
+			RLOG("vmid %u: import of %llu bytes: wiring failed (0x%x)", vmClientFor(owner) ? vmClientFor(owner)->vmid : 0, bytes, r);
 		memory->release();
 		return r;
 	}
@@ -3142,7 +3150,7 @@ IOReturn RDNA4Compute::mapHostUnlocked(const void *owner, IOMemoryDescriptor *me
 			b.hostDma = dma;
 			b.hostMap = map;
 			b.hostUser = userAddress;
-			if (!b.hostUser || !b.va ||
+			if ((!b.hostUser && !imported) || !b.va ||
 			    b.va + rounded < b.va || b.va + rounded > GpuVm::kVaEnd ||
 			    !vmMapHost(*c, b.va, pageBuses, rounded,
 			               (flags & RDNA4_HOST_EXECUTABLE) != 0, (flags & RDNA4_HOST_READ_ONLY) != 0)) {

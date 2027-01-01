@@ -122,6 +122,9 @@ enum {
 	 * Not seen: what reaches the memory without a mapping (a disk's or another device's DMA into it). kIOReturnUnsupported when the
 	 * running kernel lacks what it takes. */
 	kRDNA4MethodHostTouched,
+	/* IOSurface ID, bytes -> handle, GPU VA: the surface's memory mapped as ImportHost maps it, for a surface the CPU has no address of (one
+	 * made with IOSurfaceProtectionOptions: the display's while protected video is on it). WindowServer only, and nobody gets an address. */
+	kRDNA4MethodImportSurface,
 	kRDNA4MethodCount
 };
 

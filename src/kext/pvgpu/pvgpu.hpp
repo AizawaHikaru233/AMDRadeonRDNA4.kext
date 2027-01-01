@@ -219,5 +219,7 @@ void pvPresentSourcesOf(const void *client);
 IOReturn pvShareSource(const void *client, uint32_t sid, uint64_t handle, uint64_t import, uint32_t seed);
 IOReturn pvMapSource(const void *client, uint32_t sid, uint32_t seed, uint64_t &handle, uint64_t &gpu, uint64_t &bytes, uint64_t &token);
 uint64_t pvSourceToken(const void *client, uint32_t sid, uint32_t seed);
+// The first `bytes` of IOSurface `sid`'s memory (retained), or nullptr: no such surface, or a smaller one.
+IOMemoryDescriptor *pvSurfaceMemory(uint32_t sid, uint64_t bytes);
 
 #endif /* RDNA4PvGpu_hpp */

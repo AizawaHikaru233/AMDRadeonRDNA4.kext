@@ -73,6 +73,8 @@ kern_return_t rdna4_alloc_host_flags(rdna4_t *dev, uint64_t bytes, uint64_t flag
                                       void **cpu);
 /* Map a page-aligned range of this process's own memory (an IOSurface's) into its GPU address space; rdna4_free unmaps it. */
 kern_return_t rdna4_import_host(rdna4_t *dev, void *address, uint64_t bytes, uint64_t flags, rdna4_buffer_t *out);
+/* The memory of IOSurface `surface` mapped the same way, for one this process has no address of (protected). WindowServer only. */
+kern_return_t rdna4_import_surface(rdna4_t *dev, uint32_t surface, uint64_t bytes, rdna4_buffer_t *out);
 /* Whether this process used the host buffer (rdna4_alloc_host) through its address since the last call with watch 1; see
  * kRDNA4MethodHostTouched for what is not seen. *touched is 1 on any error. */
 kern_return_t rdna4_host_touched(rdna4_t *dev, const rdna4_buffer_t *buf, int watch, int *touched);

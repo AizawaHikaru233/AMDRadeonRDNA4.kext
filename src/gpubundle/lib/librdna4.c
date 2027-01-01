@@ -148,6 +148,16 @@ kern_return_t rdna4_import_host(rdna4_t *dev, void *address, uint64_t bytes, uin
 	return kr;
 }
 
+kern_return_t rdna4_import_surface(rdna4_t *dev, uint32_t surface, uint64_t bytes, rdna4_buffer_t *out) {
+	const uint64_t in[2] = { surface, bytes };
+	uint64_t o[2] = { 0 };
+	uint32_t n = 2;
+	const kern_return_t kr = IOConnectCallScalarMethod(dev->conn, kRDNA4MethodImportSurface, in, 2, o, &n);
+	if (kr == KERN_SUCCESS)
+		*out = (rdna4_buffer_t){ .handle = o[0], .gpu = o[1], .bytes = bytes };
+	return kr;
+}
+
 kern_return_t rdna4_present_source(rdna4_t *dev, uint32_t surface, const rdna4_buffer_t *buf) {
 	const uint64_t in[2] = { surface, buf ? buf->handle : 0 };
 	return IOConnectCallScalarMethod(dev->conn, kRDNA4MethodPresentSource, in, 2, NULL, NULL);

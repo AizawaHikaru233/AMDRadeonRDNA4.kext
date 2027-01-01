@@ -41,6 +41,7 @@ static_assert(Gfx12Draw::kRingBytes == Gfx12DrawCol::kColRingBytes, "one ring bl
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOSubMemoryDescriptor.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -3912,6 +3913,20 @@ static void *retainSurface(uint32_t sid) {
 	if (!entry || *reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(entry) + 0x10) != sid)
 		return nullptr;
 	return gSurfaceFns.lookup(root, sid, *reinterpret_cast<task_t const *>(static_cast<const uint8_t *>(entry) + 0x170));
+}
+
+IOMemoryDescriptor *pvSurfaceMemory(uint32_t sid, uint64_t bytes) {
+	void *s = retainSurface(sid);
+	IOMemoryDescriptor *md = s ? gSurfaceFns.memory(s) : nullptr;
+	const uint64_t base = md ? gSurfaceFns.baseOffset(s) : 0, length = md ? md->getLength() : 0;
+	const uint64_t rounded = (bytes + PAGE_MASK) & ~static_cast<uint64_t>(PAGE_MASK);
+	const bool fits = bytes && rounded >= bytes && !(base & PAGE_MASK) && base <= length && rounded <= length - base;
+	IOMemoryDescriptor *part = fits ? IOSubMemoryDescriptor::withSubRange(md, base, rounded, kIODirectionInOut) : nullptr;
+	if (!part)
+		pvlog("import: IOSurface %u: %llu bytes at %llu of its %llu: refused", sid, bytes, base, length);
+	if (s)
+		static_cast<OSObject *>(s)->release();
+	return part;
 }
 
 // The paravirtual displays' frames (pvscanout.hpp): at most height rows of at most width pixels of IOSurface `sid` into `dst`, as much as both have.

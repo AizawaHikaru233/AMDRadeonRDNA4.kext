@@ -5,6 +5,11 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Protected video no longer takes the login session down** (issue 218: Brave on tv.apple.com, Apple's TV app). While something protected is on a display,
+  macOS draws that display into a surface the CPU has no address of. The driver made no texture of it, and WindowServer aborted. The kext now maps such a
+  surface for the card, for WindowServer only; no program gets an address of it, or a texture, and screenshots leave the protected part out. Whether
+  a service's video then plays is up to its own keys, in which the driver has no part. Needs the kext and the driver bundle of the same build. `test/protected-layer-probe.m` shows an empty protected surface: the session was gone at once before on the RX 9070 XT, macOS Tahoe
+  26.6.2, and stays now.
 - **A draw that never ends is always reported to its app.** The kext ends it after 2 s, whoever waits for it longest. When that was the desktop
   and not the app itself, the app was told that the draw had finished; its next wait now fails, once. And the desktop's frames that
   wait in the kext (its queue takes one at a time) now go on while the draw is being ended: the kext waited for the newest of them, which could not

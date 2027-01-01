@@ -554,6 +554,8 @@ static MTLResourceOptions optionsOf(id<MTLResource> r)
 // The caller's own page-aligned memory (newBufferWithBytesNoCopy:, an IOSurface's), mapped into the GPU (rdna4_import_host), not copied.
 - (instancetype)initWithDevice:(RDNA4MTLDevice *)device bytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options
                    deallocator:(void (^)(void *, NSUInteger))deallocator;
+// (WindowServer) a protected IOSurface's memory: for the card only, `contents` is NULL (rdna4_import_surface)
+- (instancetype)initWithDevice:(RDNA4MTLDevice *)device protectedSurface:(IOSurfaceRef)surface length:(NSUInteger)length;
 - (void)keepOwner:(void (^)(void))release;   // called when the buffer goes
 - (void)countAsShadow;                         // (the stats' gauge)
 - (void)usedBy:(id<MTLCommandBuffer>)commandBuffer;   // (encoding) see resourceIdle
@@ -1859,6 +1861,23 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 	return self;
 }
 
+- (instancetype)initWithDevice:(RDNA4MTLDevice *)device protectedSurface:(IOSurfaceRef)surface length:(NSUInteger)length
+{
+	if (!(self = [super init]) || !device.gpu)
+		return nil;
+	_importLock = OS_UNFAIR_LOCK_INIT;
+	const kern_return_t kr = rdna4_import_surface(device.gpu, IOSurfaceGetID(surface), length, &_buf);
+	if (kr) {
+		rdna4Error([NSString stringWithFormat:@"protected IOSurface %u (%lu bytes) into the GPU", IOSurfaceGetID(surface), (unsigned long)length], kr);
+		return nil;
+	}
+	_imported = YES;
+	_device = device;
+	_length = length;
+	_options = MTLResourceStorageModePrivate;
+	return self;
+}
+
 - (void)keepOwner:(void (^)(void))release { _owner = release; }
 - (void)countAsShadow
 {
@@ -2263,7 +2282,7 @@ static void cardWroteHost(const void *at, uint64_t bytes)
 			return;
 		}
 	}
-	if (_cpu) {
+	if (_cpu || _imported) {
 		const StatTime timed { kStatFreeUs };
 		if (!_large.empty()) {
 			piecesFree(_device.gpu, _large);
@@ -3157,8 +3176,13 @@ static RDNA4MTLBuffer *importedSurface(RDNA4MTLDevice *device, IOSurfaceRef surf
 		return hit;
 	}
 	CFRetain(surface);
-	RDNA4MTLBuffer *b = [[RDNA4MTLBuffer alloc] initWithDevice:device bytesNoCopy:base length:bytes options:MTLResourceStorageModeShared
-	                                               deallocator:^(void *p, NSUInteger n) { CFRelease(surface); }];
+	// No address: a protected surface. WindowServer draws the display into one while protected video is on it, and aborted without a texture
+	// of it (issue 218); any other process is refused, as before.
+	RDNA4MTLBuffer *b = base ? [[RDNA4MTLBuffer alloc] initWithDevice:device bytesNoCopy:base length:bytes options:MTLResourceStorageModeShared
+	                                                      deallocator:^(void *p, NSUInteger n) { CFRelease(surface); }]
+	                         : [[RDNA4MTLBuffer alloc] initWithDevice:device protectedSurface:surface length:bytes];
+	if (!base)
+		[b keepOwner:^{ CFRelease(surface); }];
 	if (!b) {
 		CFRelease(surface);
 		importsReleaseAsync(evicted);
@@ -4235,7 +4259,8 @@ static void bumpPlanarSurfaceSeed(IOSurfaceRef surface)
 	_surfaceOwner = (__bridge id)surface;
 	// rows the hardware cannot walk in place (WindowServer's small surfaces, 704 bytes a row), or a format it does not have: a copy
 	if ((bpr & 127) || (offset & 255) || extended) {
-		_surfaceRows = (const uint8_t *)base + offset;
+		// ponytail: a protected surface of such rows stays black, the CPU cannot fill the copy; refreshOnCard could
+		_surfaceRows = base ? (const uint8_t *)base + offset : NULL;
 		_surfaceRowBytes = bpr;
 		_offset = 0;
 		_rowBytes = (d.width * _fm->bpp + 255) & ~(NSUInteger)255;
