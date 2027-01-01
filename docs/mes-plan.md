@@ -204,6 +204,12 @@ The hung queue holds the pipe, WindowServer's queue and the kext's own ring-0 wo
 enabling PER_PIPE"); per the earlier notes no further register sequences for hung draws without asking. The reset path stays in (it
 fails without harm and may end hangs the CP can release).
 
+**Since 2027-01-01 a hung draw is ended** by a shader trap handler (`src/kext/shaders/trap.s`; each VMID's `SQ_SHADER_TBA` and
+`SPI_GDBG_PER_VMID_CNTL.TRAP_EN`, `trap_en` in `ADD_QUEUE`, `TRAP_PRESENT` in the draw's `RSRC2`). A memory violation or an illegal
+instruction goes to it by itself; for a shader that only never ends, `SQ_CMD` traps every wave of the address space once a millisecond until
+the fence comes (`gfxTrapWaves`): a draw of 1000 instances took 125 of them, and the geometry engine and the primitive assembler went idle
+with their waves ended in order, which a reset of the waves does not give them.
+
 ## A hung compute shader on an MES queue (2026-12-30)
 
 A kernel that writes far outside its array (small dispatches go to the client's gfx queue) leaves waves that never end. `REMOVE_QUEUE` was

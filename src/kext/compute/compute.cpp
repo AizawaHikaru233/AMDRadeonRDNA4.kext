@@ -776,6 +776,9 @@ void RDNA4Compute::runStages() {
 		vmOpInProbe = false;
 		vmSurveyClientDone = false; }
 	vmShared = requestedVmShared();
+	uint32_t trap = 1;
+	(void)Trial::bootArg("rdna4-trap", trap);
+	trapOn = trap && vmShared;
 	bootQueueLive = false;
 	gcSnapValid = false;
 	smuWorkloadApplied = 0;

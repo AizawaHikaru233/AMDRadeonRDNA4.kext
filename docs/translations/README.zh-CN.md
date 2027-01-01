@@ -321,6 +321,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-dmubload=0`、`rdna4-dcninit=0`、`rdna4-coldboot=1` | 使用固件自带的显示固件，而非 kext 自己的；显示引擎保持固件留下的状态，而非从零启动；从重置后的显卡真正冷启动。 |
 | `rdna4-dispclk=<MHz>`、`rdna4-dcfclk=<MHz>`、`rdna4-uclk=<MHz>`、`rdna4-fclk=<MHz>` | 向电源管理固件请求的频率下限（`rdna4-dispclk=0`：不干预频率，没有 4K）。 |
 | `rdna4-vmshared=<0-2>`、`rdna4-hang=0` | 计算任务在哪里运行（2，默认：从地址空间池中分配，每个应用一个；1：两个共享内核队列和八个地址空间）；关闭挂起任务的恢复。 |
+| `rdna4-trap=0` | 不使用着色器陷阱处理程序：读写不属于自己的内存或永不结束的着色器会使图形环停住，直到重启。 |
 | `rdna4-client-policy=root` | 计算运行时的客户端仅限 root。默认情况下也对已登录用户和 WindowServer（原生 Metal 设备的应用）开放：仅在其独立的 GPU 地址空间中（`rdna4-vm=1`），且不提供显示、传感器和电源相关调用。 |
 | `rdna4-nativews=0`、`rdna4-nativeheld=0` | 使用半虚拟化 GPU 时：WindowServer 使用 Apple 的 Metal 插件（默认 3：驱动自己的）；WindowServer 的渲染目标不保留在显存中。 |
 | `rdna4-cursor=1` | 不使用半虚拟化 GPU 时启用硬件光标（通过 Apple 的帧缓冲驱动）。 |

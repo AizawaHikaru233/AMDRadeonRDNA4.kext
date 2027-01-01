@@ -278,7 +278,7 @@ bool RDNA4Compute::mesQueueAddLocked(RtClient &c, uint32_t slot) {
 	MesQueueFor q { c.owner, c.pasid, c.rootPhys, va, mesShadow != 0,
 	                windowServer ? static_cast<uint8_t>(AMD_PRIORITY_LEVEL_NORMAL) : mesAppPriority,
 	                // HQD priority: WindowServer's above a Vulkan session's queue while debug.rdna4_n48nmes is on
-	                windowServer ? n48nMes != 0 : mesAppPriority >= AMD_PRIORITY_LEVEL_MEDIUM, c.proc[0] ? c.proc : "?" };
+	                windowServer ? n48nMes != 0 : mesAppPriority >= AMD_PRIORITY_LEVEL_MEDIUM, c.proc[0] ? c.proc : "?", kTrapVa };
 	if (!mesQueueAddSlotLocked(q, slot))
 		return false;
 	c.mesSlot = static_cast<int8_t>(slot);
@@ -374,6 +374,8 @@ bool RDNA4Compute::mesQueueAddSlotLocked(const MesQueueFor &q, uint32_t slot) {
 	a.wptr_addr = poolMc(area + kMesUqRptr + 0x40);   // the write pointer's MC address (MES API 2 on)
 	a.queue_type = MES_QUEUE_TYPE_GFX;
 	a.vm_context_cntl = vmContextCntl();
+	a.trap_en = trapOn;
+	a.trap_handler_addr = trapOn ? q.trapVa : 0;
 	a.gds_size = kMesUqRingSize >> 2;                 // (the queue size, which amdgpu passes here)
 
 	if (!mesApiLocked(0, &a, sizeof(a), offsetof(MESAPI__ADD_QUEUE, api_status), "ADD_QUEUE (gfx queue)"))

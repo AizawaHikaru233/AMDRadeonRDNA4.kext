@@ -17,6 +17,7 @@
 //  fences stay in order. Default off; the per-client-HQD path is untouched when off.
 //
 #include "compute.hpp"
+#include "../shaders/trap_kernel.h"
 #include "klog.hpp"
 
 #include <IOKit/IOLib.h>
@@ -72,6 +73,15 @@ bool RDNA4Compute::sharedStart(uint32_t k) {
 	return s.up;
 }
 
+// Where waves of VMID `vmid` go on a memory violation or an illegal instruction. Without a handler they halt for good, and the draw or
+// dispatch and its ring with them. Leaves the VMID selected.
+void RDNA4Compute::trapSet(uint32_t vmid, uint64_t va) {
+	grbmSelect(0, 0, 0, vmid);
+	wr(IpDiscovery::HwGc, SqShaderTbaLo, trapOn ? static_cast<uint32_t>(va >> 8) : 0);
+	wr(IpDiscovery::HwGc, SqShaderTbaHi, trapOn ? static_cast<uint32_t>(va >> 40) | 1u << 31 : 0);
+	wr(IpDiscovery::HwGc, SpiGdbgPerVmidCntl, trapOn ? 1u << 3 : 0);
+}
+
 // Called under rtLock when the first shared client opens (and again after a resume): SH_MEM_CONFIG/BASES for every VMID, once, like
 // gfx_v12_0_constants_init, then both queues.
 bool RDNA4Compute::vmSharedEnsure() {
@@ -81,10 +91,15 @@ bool RDNA4Compute::vmSharedEnsure() {
 	if (!poolCpu || !gcEnsureAwake(0xfffffff0u))
 		return false;
 	rdna4Step("vmSharedEnsure: SH_MEM_CONFIG/BASES for VMIDs 1-15");
+	constexpr uint32_t trapWords = sizeof(kTrapKernel) / 4;
+	for (uint32_t i = 0; i < 0x1000 / 4; i++)   // (the page filled up with its last word, s_endpgm)
+		*poolDw(kTrapOffset + 4 * i) = kTrapKernel[i < trapWords ? i : trapWords - 1];
+	flushHdp();
 	for (uint32_t v = 1; v <= 15; v++) {
 		grbmSelect(0, 0, 0, v);
 		wr(IpDiscovery::HwGc, ShMemConfig, kShMemConfigDefault);
 		wr(IpDiscovery::HwGc, ShMemBases, kShMemBasesDefault);
+		trapSet(v, kTrapVa);
 	}
 	grbmSelect(0, 0, 0, 0);
 	bool ok = true;
@@ -176,6 +191,16 @@ bool RDNA4Compute::recoverSharedQueue(uint32_t k, uint32_t guiltyVmid, const cha
 	 * every test after it passed. */
 	bool safe = true, proof = false, fences = false;
 	uint32_t resets = 0;
+	if (trapOn) {   // the waves ended one by one first, as a hung draw's; a reset of them may leave the queue standing (2027-01-01)
+		volatile uint32_t *word = poolDw(s.area + kVmKernarg);
+		uint32_t pkt[8];
+		*word = 0;
+		flushHdp();
+		if (s.pm.emit(pkt, Pm4::releaseMem(pkt, poolMc(s.area + kVmKernarg), 0x600DF00D))) {
+			pm4Kick(s.pm, s.doorbell, s.pm.wptr());
+			proof = fences = gfxTrapWaves(guiltyVmid, word, 0x600DF00D, tag);
+		}
+	}
 	while (resets < 4 && !fences) {
 		safe = rlcSafeMode(true) && safe;
 		grbmSelect(1, s.pipe, s.queue, 0);

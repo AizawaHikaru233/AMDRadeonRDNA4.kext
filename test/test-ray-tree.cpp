@@ -49,13 +49,41 @@ static Uint10 cardBoxes(unsigned long base, float far, unsigned char, Float3 o, 
 	return r;
 }
 #define __builtin_amdgcn_image_bvh8_intersect_ray cardBoxes
+
+// ds_bvh_stack_push8_pop1_rtn as the card was seen to do it (2027-01-01): the children after `last`, the nearest on top, then the top one off.
+// A full stack loses its oldest. Its address: how many it holds in the low 5 bits, bit 30 once it has lost one, the place from bit 15 on.
+typedef unsigned Uint2 __attribute__((ext_vector_type(2)));
+typedef unsigned Uint8 __attribute__((ext_vector_type(8)));
+static bool onCard;              // the walks on that stack, or in registers
+static unsigned long lost;       // nodes it lost
+static Uint2 cardStackOp(unsigned address, unsigned last, Uint8 nodes, unsigned entries)
+{
+	static unsigned stack[2][32];
+	unsigned *const s = stack[(address >> 15 & 0x3fff) / (32 * entries)];
+	unsigned held = address & 31, flags = address & 1u << 30, from = 0;
+	if (last != 0xffffffff)
+		while (from < 8 && nodes[from++] != last)
+			;
+	for (unsigned i = 8; nodes[0] != 0xfffffff9 && i-- > from;) {
+		if (nodes[i] == 0xffffffff)
+			continue;
+		if (held == entries)
+			memmove(s, s + 1, 4 * --held), flags = 1u << 30, lost++;
+		s[held++] = nodes[i];
+	}
+	const unsigned node = held ? s[--held] : flags ? 0xffffffff : 0xfffffffe;
+	return (Uint2){ node, (address & 0x1fff8000) | flags | held };
+}
+#define __builtin_amdgcn_ds_bvh_stack_push8_pop1_rtn cardStackOp
+extern "C" unsigned rdna4_ray_stack(void) { return onCard ? 0 : 0xffffffff; }
 #include "rtlib.c"
 
 static float rnd(float lo, float hi) { return lo + (hi - lo) * (float)drand48(); }
 
-int main()
+static int all()
 {
 	int cases = 0, wrong = 0;
+	again = 0;
 	srand48(7);
 	const uint32_t counts[] = { 0, 1, 2, 3, 4, 5, 6, 7, 9, 17, 100, 1000, 20000 };
 	for (int scene = 0; scene < 7; scene++)
@@ -73,8 +101,8 @@ int main()
 				if (scene == 6 && i % 3 == 0)
 					t.v[lrand48() % 9] = i % 2 ? NAN : INFINITY, rtPlaceable(&t);
 			}
-			std::vector<RtTri> all = tris;
-			for (RtTri &t : all)
+			std::vector<RtTri> every = tris;
+			for (RtTri &t : every)
 				for (int k = 0; k < 6; k++)
 					t.v[3 + k] -= t.v[k % 3];
 			const uint64_t room = rtBytes(count, 16 * count, 5);
@@ -101,7 +129,7 @@ int main()
 					o[a] = rnd(-2, 2) + (scene == 3 ? 5000 : 0), d[a] = i % 5 == a ? 0 : rnd(-1, 1);
 				if (count && i % 3)   // at one of them
 					for (int a = 0; a < 3; a++) {
-						const RtTri &t = all[lrand48() % count];
+						const RtTri &t = every[lrand48() % count];
 						d[a] = i % 5 == a ? 0 : t.v[a] + 0.3f * (t.v[3 + a] + t.v[6 + a]) - o[a];
 					}
 				if (i % 11 == 0)
@@ -112,7 +140,7 @@ int main()
 					continue;
 				std::vector<uint32_t> meets;
 				float nearest = INFINITY;
-				for (const RtTri &t : all) {
+				for (const RtTri &t : every) {
 					const float4 a0 = { t.v[0], t.v[1], t.v[2], t.v[3] }, a1 = { t.v[4], t.v[5], t.v[6], t.v[7] }, a2 = { t.v[8], 0, 0, 0 };
 					if (const Tri m = triangle(ray, a0, a1, a2, tmin, tmax); m.det != 0)
 						meets.push_back(t.prim), nearest = fminf(nearest, m.d);
@@ -246,6 +274,15 @@ int main()
 	}
 	if (!again)   // (scene 2's rays meet everything: more than the stack holds)
 		wrong++, printf("no walk went back up: the way through the parents is not tested\n");
-	printf("test-ray-tree: %d of %d cases wrong\n", wrong, cases);
+	if (onCard && !lost)
+		wrong++, printf("the card's stack never lost a node\n");
+	printf("test-ray-tree, the way %s: %d of %d cases wrong\n", onCard ? "on the card's stack" : "in registers", wrong, cases);
 	return wrong != 0;
+}
+
+int main()
+{
+	const int registers = all();
+	onCard = true;
+	return all() | registers;
 }

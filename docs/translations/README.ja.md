@@ -321,6 +321,7 @@ sudo sh tools/package/efi.sh remove
 | `rdna4-dmubload=0`、`rdna4-dcninit=0`、`rdna4-coldboot=1` | kext 独自ではなくファームウェア側のディスプレイファームウェアを使用。ディスプレイエンジンをゼロから起動せず、ファームウェアが残した状態のまま使用。リセットしたカードからの本当のコールドスタート。 |
 | `rdna4-dispclk=<MHz>`、`rdna4-dcfclk=<MHz>`、`rdna4-uclk=<MHz>`、`rdna4-fclk=<MHz>` | 電源管理ファームウェアに要求するクロックの最低値（`rdna4-dispclk=0`：クロックには手を付けず、4K なし）。 |
 | `rdna4-vmshared=<0-2>`、`rdna4-hang=0` | コンピュートジョブの実行場所（2、デフォルト：プールからアプリごとに 1 つのアドレス空間。1：共有カーネルキュー 2 本とアドレス空間 8 つ）。ハングしたジョブからの回復をオフ。 |
+| `rdna4-trap=0` | シェーダーのトラップハンドラーなし。持っていないメモリを読み書きするシェーダーや終わらないシェーダーが、再起動までグラフィックスリングを止める。 |
 | `rdna4-client-policy=root` | コンピュートランタイムのクライアントを root のみに限定します。デフォルトではログイン中のユーザーと WindowServer（ネイティブ Metal デバイスのアプリ）も対象ですが、独自の GPU アドレス空間内（`rdna4-vm=1`）に限られ、ディスプレイ・センサー・電源関連の呼び出しは使えません。 |
 | `rdna4-nativews=0`、`rdna4-nativeheld=0` | 準仮想化 GPU 使用時：WindowServer に Apple の Metal プラグインを使用（デフォルトは 3：ドライバー独自のもの）。WindowServer の描画先を VRAM に保持しない。 |
 | `rdna4-cursor=1` | 準仮想化 GPU なしでのハードウェアカーソル（Apple のフレームバッファドライバー経由）。 |

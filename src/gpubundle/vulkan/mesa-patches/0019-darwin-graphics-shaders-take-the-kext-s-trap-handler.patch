@@ -1,0 +1,32 @@
+From 5b1f9de22f6391fc4c090ac142bef20c2f65b782 Mon Sep 17 00:00:00 2001
+From: "Sunneva N. Mariu" <sunnevanattsol@gmail.com>
+Date: Fri, 1 Jan 2027 02:05:25 +0000
+Subject: [PATCH] darwin: graphics shaders take the kext's trap handler
+
+A graphics stage enters a trap handler only with TRAP_PRESENT in its RSRC2; compute shaders need nothing on GFX12. The kext has one in every address space: a wave that touches unmapped memory reads 0 or drops its write and goes on, where it halted and took the graphics ring with it.
+
+Generated-by: LLM
+---
+ src/amd/vulkan/radv_shader.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 4de6542..fbff95d 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -2307,7 +2307,11 @@ radv_postprocess_binary_config(const struct radv_compiler_info *compiler_info, s
+    const bool trap_enabled = compiler_info->debug.trap_enabled;
+    /* On GFX12, TRAP_PRESENT doesn't exist for compute shaders and it's enabled by default. */
+    const enum ac_hw_stage hw_stage = radv_select_hw_stage(info, gfx_level);
+-   const bool trap_present = trap_enabled && (gfx_level < GFX12 || hw_stage != AC_HW_COMPUTE_SHADER);
++   bool trap_present = trap_enabled && (gfx_level < GFX12 || hw_stage != AC_HW_COMPUTE_SHADER);
++#ifdef __APPLE__
++   /* The kext's own trap handler lets a wave that touched unmapped memory go on. Without one it halts for good, and a draw with it. */
++   trap_present = hw_stage != AC_HW_COMPUTE_SHADER;
++#endif
+    unsigned vgpr_comp_cnt = 0;
+    unsigned num_input_vgprs = args->ac.num_vgprs_used;
+ 
+-- 
+2.55.0
+

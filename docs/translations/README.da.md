@@ -449,6 +449,7 @@ Alle uden indledende bindestreg (`name=1`). Funktionerne ovenfor er slået til s
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Firmwarens skærmfirmware, ikke kextens egen; display-enginen, som firmwaren efterlod den, ikke startet fra ingenting; en rigtig koldstart fra et nulstillet kort. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | De minimumsclocks, der bedes om hos strømstyringsfirmwaren (`rdna4-dispclk=0`: clocks uberørt, ingen 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Hvor compute-jobs kører (2, standarden: adresserum fra en pulje, ét pr. app; 1: to delte kernel-køer og otte adresserum); gendannelse efter et hængt job slået fra. |
+| `rdna4-trap=0` | Ingen trap-handler til shadere: en shader, der læser eller skriver hukommelse, den ikke har, eller aldrig slutter, stopper grafikringen indtil en genstart. |
 | `rdna4-client-policy=root` | Compute-runtimens klient kun for root. Som standard også for den indloggede bruger og WindowServer (den native Metal-devices apps): kun i sit eget GPU-adresserum (`rdna4-vm=1`) og uden kaldene til skærm, sensorer og strømstyring. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | Med den paravirtuelle GPU: Apples Metal-plug-in til WindowServer (standard 3: driverens eget); WindowServers render targets holdes ikke i VRAM. |
 | `rdna4-cursor=1` | En hardwarecursor uden den paravirtuelle GPU (via Apples framebuffer-driver). |

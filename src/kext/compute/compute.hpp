@@ -677,6 +677,7 @@ private:
 	static constexpr uint32_t kCodeObjCode    = kShaderOffset + 0x10000;   // up to 64 KiB
 	static constexpr uint32_t kCodeObjCodeMax = 0x10000 - 0x100;          // + prefetch pad
 	static constexpr uint32_t kKernargOffset  = kShaderOffset + 0x20000;   // up to 4 KiB
+	static constexpr uint32_t kTrapOffset     = kKernargOffset + 0x1000;   // the shader trap handler, 4 KiB, read-only in every client
 	static constexpr uint32_t kKernargMax     = 0x1000;
 	static constexpr uint32_t kSpinPolls      = 2000;     // a fence polled every 10 us for 20 ms before the waits sleep
 	static constexpr uint32_t kVaddA          = 24u << 20;            // a, b, c: 64 KiB apart
@@ -1434,6 +1435,11 @@ private:
 	void vmReleaseVmids(RtClient &c);                // client closes: every VMID it owns goes back, contexts off
 	IOReturn rtOpenPooled(const void *owner, uint32_t slot, RtClient *c);
 	bool vmSharedEnsure();
+	// The shader trap handler (src/kext/shaders/trap.s), rdna4-trap=0 turns it off: at the first page of a client's address space (rtOpenShared
+	// leaves it free), at kN48nTrapVa of a Vulkan session's
+	static constexpr uint64_t kTrapVa = GpuVm::kVaStart;
+	bool     trapOn { false };
+	void trapSet(uint32_t vmid, uint64_t va);
 	IOReturn rtOpenShared(const void *owner, uint32_t slot, RtClient *c);
 	IOReturn rtOpenInner(const void *owner);
 	bool sharedStart(uint32_t k);
@@ -1486,7 +1492,7 @@ private:
 	void releaseClientSlot(RtClient &c);
 	static void classifyClientGfx(RtClient &c, const char *name);
 	bool vmTableSync(RtClient &client, uint32_t offset, uint32_t bytes);
-	bool vmMap(RtClient &client, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed = false);
+	bool vmMap(RtClient &client, uint64_t va, uint64_t mc, uint64_t bytes, bool executable, bool compressed = false, bool readOnly = false);
 	bool vmSyncCpu(RtClient &client, uint64_t va, uint64_t end);
 	bool vmMapHost(RtClient &client, uint64_t va, const uint64_t *pageBuses,
 	               uint64_t bytes, bool executable, bool readOnly = false);   // readOnly: RDNA4_HOST_READ_ONLY, no WRITEABLE
@@ -1556,7 +1562,7 @@ private:
 	void mesQueueKickLocked(RtClient &c);
 	// The same by slot, for whoever owns the queue (a runtime client above, a Vulkan session in n48nkext.cpp): who it is for, its pages
 	// mapped at `va` of its address space
-	struct MesQueueFor { const void *owner; uint32_t pasid; uint64_t rootPhys, va; bool shadow; uint8_t priority; bool hqdHigh; const char *name; };
+	struct MesQueueFor { const void *owner; uint32_t pasid; uint64_t rootPhys, va; bool shadow; uint8_t priority; bool hqdHigh; const char *name; uint64_t trapVa; };
 	bool mesSlotReady(uint32_t slot) const;
 	void mesSlotClear(uint32_t slot);
 	bool mesQueueAddSlotLocked(const MesQueueFor &q, uint32_t slot);
@@ -1588,6 +1594,7 @@ private:
 	bool     gfxOnlyComputeHangs() const;
 	uint64_t gfxBackAt { 0 };   // when gfxRingRelease last got the pipe back (gfxClientWait)
 	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);   // end one address space's hung work
+	bool gfxTrapWaves(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);
 	void     gfxLogWaves(const char *why);   // where the shader waves are, at a gfx hang
 	void     dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t vmid);   // one stuck wave's registers and code
 	bool     clientRead(int slot, uint64_t va, void *out, uint32_t bytes);   // a client's memory by its GPU VA (caller holds rtLock)

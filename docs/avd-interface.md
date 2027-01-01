@@ -141,6 +141,8 @@ delivers 8 frames for an 8-frame clip (their contents not decoded).
   AppleGVA's parsed SPS (93, the clip's level, at 0x40; AMD's HEVC branch reads +0xe10 of it: the size, `uint32` width and
   height), 0x20 the parsed PPS, `uint32` slice count at 0x28, the slice entries at 0x30, values at 0x38, 0x3c, 0x40 and 16 bytes
   at 0x44 (content protection: zero here).
+- **A HEIC's tiles** (VideoToolbox's tile sessions, `VTTileDecompressionSession`) are all decoded into one output surface: the tile's
+  place is `w` +0x58, in bytes of a luma row, and +0x5c, in rows (zero for a video's pictures).
 - **A slice entry** (0x328 bytes): the bitstream buffer's CPU address at 0, its index in the pool at 8 (AMD looks the buffer up
   by it), the slice's offset in it at 0x10 (zero for the first; several slices not seen yet), its size at 0x18, the parsed slice
   header at 0x20 (References, below).

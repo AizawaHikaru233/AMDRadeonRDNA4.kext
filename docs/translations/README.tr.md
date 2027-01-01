@@ -452,6 +452,7 @@ herhangi bir varsayılanı kapatır).
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Kext'in kendi ekran bellenimi yerine bellenimin getirdiği ekran bellenimi; ekran motoru sıfırdan başlatılmaz, bellenimin bıraktığı gibi kalır; sıfırlanmış bir karttan gerçek bir soğuk başlatma. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Güç yönetimi belleniminden istenen minimum saat hızları (`rdna4-dispclk=0`: saat hızlarına dokunulmaz, 4K yok). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Hesaplama işlerinin nerede çalıştığı (2, varsayılan: bir havuzdan adres alanları, uygulama başına bir; 1: iki paylaşılan çekirdek kuyruğu ve sekiz adres alanı); takılan bir işten kurtarma kapalı. |
+| `rdna4-trap=0` | Shader'lar için tuzak işleyicisi yok: kendisine ait olmayan belleği okuyan ya da yazan veya hiç bitmeyen bir shader, yeniden başlatmaya kadar grafik halkasını durdurur. |
 | `rdna4-client-policy=root` | Hesaplama çalışma zamanının istemcisi yalnızca root için. Varsayılan olarak oturum açmış kullanıcı ve WindowServer (yerel Metal aygıtının uygulamaları) için de: yalnızca kendine ait bir GPU adres alanında (`rdna4-vm=1`) ve ekran, sensör ve güç çağrıları olmadan. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | Paravirtual GPU ile: WindowServer için Apple'ın Metal eklentisi (varsayılan 3: sürücünün kendisininki); WindowServer'ın hedefleri VRAM'de tutulmaz. |
 | `rdna4-cursor=1` | Paravirtual GPU olmadan bir donanım imleci (Apple'ın framebuffer sürücüsü üzerinden). |

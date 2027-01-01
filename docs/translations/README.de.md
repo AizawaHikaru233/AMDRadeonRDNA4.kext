@@ -450,6 +450,7 @@ Standard ab).
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Die Display-Firmware der Firmware statt der eigenen des Kexts; die Display-Engine so, wie die Firmware sie hinterlassen hat, nicht von Grund auf gestartet; ein echter Kaltstart aus einer zurückgesetzten Karte. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | Die bei der Power-Management-Firmware angeforderten Mindesttakte (`rdna4-dispclk=0`: Takte unangetastet, kein 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Wo Compute-Jobs laufen (2, der Standard: Adressräume aus einem Pool, einer pro App; 1: zwei gemeinsame Kernel-Queues und acht Adressräume); Wiederherstellung nach einem hängenden Job aus. |
+| `rdna4-trap=0` | Kein Trap-Handler für Shader: Ein Shader, der fremden Speicher liest oder beschreibt oder nie endet, hält den Grafik-Ring bis zu einem Neustart an. |
 | `rdna4-client-policy=root` | Der Client der Compute-Laufzeit nur für root. Standardmäßig auch für den angemeldeten Benutzer und WindowServer (die Apps des nativen Metal-Device): nur in einem eigenen GPU-Adressraum (`rdna4-vm=1`) und ohne die Display-, Sensor- und Power-Aufrufe. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | Mit der paravirtuellen GPU: Apples Metal-Plug-in für WindowServer (Standard 3: das eigene des Treibers); die Render-Targets von WindowServer nicht im VRAM gehalten. |
 | `rdna4-cursor=1` | Ein Hardware-Cursor ohne die paravirtuelle GPU (über Apples Framebuffer-Treiber). |

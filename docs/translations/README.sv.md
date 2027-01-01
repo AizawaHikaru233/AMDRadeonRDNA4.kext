@@ -456,6 +456,7 @@ Alla utan inledande bindestreck (`name=1`). Funktionerna ovan är påslagna som 
 | `rdna4-dmubload=0`, `rdna4-dcninit=0`, `rdna4-coldboot=1` | Skärmfirmwaren som firmware laddade, inte kextens egen; skärmmotorn så som firmware lämnade den, inte startad från ingenting; en riktig kallstart från ett återställt kort. |
 | `rdna4-dispclk=<MHz>`, `rdna4-dcfclk=<MHz>`, `rdna4-uclk=<MHz>`, `rdna4-fclk=<MHz>` | De lägsta klockfrekvenser som begärs av strömhanteringsfirmwaren (`rdna4-dispclk=0`: klockorna lämnas orörda, ingen 4K). |
 | `rdna4-vmshared=<0-2>`, `rdna4-hang=0` | Var compute-jobb körs (2, standard: adressutrymmen från en pool, ett per app; 1: två delade kernelköer och åtta adressutrymmen); återhämtning från ett jobb som hängt sig avstängd. |
+| `rdna4-trap=0` | Ingen trap-hanterare för shaders: en shader som läser eller skriver minne den inte har, eller aldrig tar slut, stoppar grafikringen tills datorn startas om. |
 | `rdna4-client-policy=root` | Compute-körmiljöns klient bara för root. Som standard även för den inloggade användaren och WindowServer (den nativa Metal-enhetens appar): bara i ett eget GPU-adressutrymme (`rdna4-vm=1`) och utan anropen för skärm, sensorer och strömhantering. |
 | `rdna4-nativews=0`, `rdna4-nativeheld=0` | Med den paravirtuella GPU:n: Apples Metal-plugin för WindowServer (standard 3: drivrutinens eget); WindowServers mål hålls inte i VRAM. |
 | `rdna4-cursor=1` | En hårdvarupekare utan den paravirtuella GPU:n (via Apples framebuffer-drivrutin). |
