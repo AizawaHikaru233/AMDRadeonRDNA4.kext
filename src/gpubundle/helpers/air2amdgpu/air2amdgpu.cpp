@@ -2370,6 +2370,62 @@ static Value *rayQueryCall(IRBuilder<> &b, CallInst *c, StringRef name) {
 	return nullptr;
 }
 
+// Whether the function, or one it calls, asks for intersections (AIR's calls), and never while a query is under way: from its allocate to its
+// deallocate no other one is reset or walked, nothing is intersected and no function that does is called. Then all can have the one stack.
+static bool oneRayAtATime(const Function &entry) {
+	auto walks = [](const CallInst &c, const Value *but) {
+		const Function *f = c.getCalledFunction();
+		const StringRef name = f ? f->getName() : "";
+		if (name.contains("multi_level_instancing"))   // (its way is in the query)
+			return false;
+		return name.starts_with("air.intersect.") ||
+		       ((name.starts_with("air.reset_intersection_query") || name.starts_with("air.next_intersection_query")) && c.getArgOperand(0) != but);
+	};
+	SetVector<const Function *> reached;
+	reached.insert(&entry);
+	for (size_t k = 0; k < reached.size(); k++)
+		for (const Instruction &i : instructions(*reached[k]))
+			if (auto *c = dyn_cast<CallInst>(&i); c && c->getCalledFunction())
+				reached.insert(c->getCalledFunction());
+	SmallPtrSet<const Function *, 8> asking;
+	for (bool more = true; more;) {
+		more = false;
+		for (const Function *f : reached)
+			if (!asking.count(f) && any_of(instructions(*f), [&](const Instruction &i) {
+				    auto *c = dyn_cast<CallInst>(&i);
+				    return c && (walks(*c, nullptr) || asking.count(c->getCalledFunction()));
+			    })) {
+				asking.insert(f);
+				more = true;
+			}
+	}
+	for (const Function *f : asking)
+		for (const Instruction &i : instructions(*f)) {
+			auto *made = dyn_cast<CallInst>(&i);
+			if (!made || !made->getCalledFunction() || !made->getCalledFunction()->getName().starts_with("air.allocate_intersection_query"))
+				continue;
+			SmallPtrSet<const BasicBlock *, 16> seen;
+			SmallVector<const Instruction *, 16> from = {made->getNextNode()};
+			while (!from.empty()) {
+				const Instruction *at = from.pop_back_val();
+				const BasicBlock *block = at->getParent();
+				bool over = false;
+				for (; at && !over; at = at->getNextNode())
+					if (auto *c = dyn_cast<CallInst>(at)) {
+						const Function *to = c->getCalledFunction();
+						over = to && to->getName().starts_with("air.deallocate_intersection_query") && c->getArgOperand(0) == made;
+						if (walks(*c, made) || asking.count(to))
+							return false;
+					}
+				if (!over)
+					for (const BasicBlock *next : successors(block))
+						if (seen.insert(next).second)
+							from.push_back(&next->front());
+			}
+		}
+	return !asking.empty();
+}
+
 static bool isRtlib(const Function &f) { return f.getName().starts_with("rdna4_rt_") || f.getName().starts_with("rdna4_rq_"); }
 
 // rtlib.c into a module that calls it (rayQuery, rayQueryCall), as gfx1201 bitcode of the same LLVM; the optimiser inlines it. "" or the
@@ -2385,6 +2441,24 @@ static std::string linkRayQueries(Module &m) {
 	lib->setDataLayout(m.getDataLayout());
 	if (Linker::linkModules(m, std::move(lib), Linker::LinkOnlyNeeded))
 		return "the ray query library does not link";
+	// A lane's place on the card's traversal stack, in words: after the kernel's own threadgroup memory, where the driver gives every wave of 32
+	// RDNA4_MTLC_RAY_STACK_BYTES; ~0 (registers instead) in a shader that has none
+	if (Function *stack = m.getFunction("rdna4_ray_stack")) {
+		for (User *u : make_early_inc_range(stack->users())) {
+			auto *c = cast<CallInst>(u);
+			IRBuilder<> b(c);
+			Value *at = b.getInt32(~0u);
+			if (any_of(m, [](const Function &f) { return f.hasFnAttribute("rdna4-ray-stack"); })) {
+				Value *own = b.CreateAnd(b.CreateAdd(b.CreateIntrinsic(b.getInt32Ty(), Intrinsic::amdgcn_groupstaticsize, {}), b.getInt32(15)), ~15u);
+				Value *wave = b.CreateMul(b.CreateIntrinsic(b.getInt32Ty(), Intrinsic::amdgcn_wave_id, {}), b.getInt32(RDNA4_MTLC_RAY_STACK_BYTES / 4));
+				Value *lane = b.CreateIntrinsic(Intrinsic::amdgcn_mbcnt_lo, {}, {b.getInt32(-1), b.getInt32(0)});
+				at = b.CreateAnd(b.CreateAdd(b.CreateAdd(b.CreateLShr(own, 2), wave), lane), 0x3fff);   // (not ~0 for certain: only the one walk is compiled)
+			}
+			c->replaceAllUsesWith(at);
+			c->eraseFromParent();
+		}
+		stack->eraseFromParent();
+	}
 	// inlined here and gone: a shader is one function, its entry at the start of its code (fragment shadow rays, MetalQuake)
 	for (Function &linked : make_early_inc_range(m)) {
 		if (!isRtlib(linked))
@@ -5231,7 +5305,7 @@ static std::string compile(Module &m, Function *entry, Function *air, bool pal, 
 	}
 	// A kernel that uses LDS runs a workgroup's waves on one CU (WGP_MODE 0), as RADV runs it: LDS spread over a WGP's two CUs made a
 	// tiled GEMM 1.4x slower (2026-12-21). (Compiled so too: the backend then knows the waves share one L0.)
-	const std::string cuMode = !pal && accessesLds(*entry) ? ",+cumode" : "";
+	const std::string cuMode = !pal && (accessesLds(*entry) || entry->hasFnAttribute("rdna4-ray-stack")) ? ",+cumode" : "";
 	// No registers' halves of their own ("real true16", LLVM 23's default here): with them it makes y << 16 | 1 of a 16-bit y into (y | 1) << 16 | 1
 	// (test/translator-test.sh, "halves")
 	const std::string features = "-real-true16" + cuMode;
@@ -7376,6 +7450,7 @@ static std::string lowerIntersectionTables(Module &m, ArrayRef<std::pair<uint64_
 				put(b.CreateExtractValue(call(b, matrix, columns), col));
 		if (field != result->getNumElements())
 			return "the ray query " + c->getCalledFunction()->getName().str() + " answers in an unknown way";
+		call(b, "deallocate", none);   // (oneRayAtATime)
 		c->replaceAllUsesWith(r);
 		c->eraseFromParent();
 	}
@@ -8519,6 +8594,10 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 	said = said <= 1024 ? said : 0;
 	if (said && getenv("RDNA4_AIR2AMDGPU_GROUPS"))
 		largest = said;
+	const char *const stackEnv = getenv("RDNA4_AIR2AMDGPU_RAYSTACK");
+	const bool rayStack = stackEnv && atoi(stackEnv) && !known && !meshNote[0] && oneRayAtATime(*air);
+	if (rayStack)   // (its groups' size is the driver's to keep: said here it would mean twice the registers, and so fewer waves, slower)
+		kernel->addFnAttr("rdna4-ray-stack");
 	kernel->addFnAttr("amdgpu-flat-work-group-size", known ? "128,128" : (Twine("1,") + Twine(largest >= 1 && largest <= 1024 ? largest : 1024)).str());
 	kernel->addFnAttr("rdna4-size-x-arg", std::to_string(nBuffers));   // threads_per_threadgroup.x (ldsRowShare)
 	const char *wavesEnv = getenv("RDNA4_AIR2AMDGPU_WAVES");
@@ -8739,8 +8818,8 @@ static std::string translate(StringRef input, StringRef requested, Kernel &out) 
 		return "ld.lld failed: " + linkErrors;
 	gLldSpent |= !linked.canRunAgain;
 	out.hsaco = (*elf)->getBuffer().str() + sites;
-	if (textures > 16 || said) {
-		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | said << 16 | (textureHandles ? 1u << 31 : 0)};
+	if (textures > 16 || said || rayStack) {
+		const uint32_t note[2] = {RDNA4_MTLC_KERNEL_TEXTURES, static_cast<uint32_t>(textures) | said << 16 | (textureHandles ? 1u << 31 : 0) | (rayStack ? RDNA4_MTLC_RAY_STACK_BIT : 0)};
 		out.hsaco.append(reinterpret_cast<const char *>(note), sizeof(note));
 	}
 	if (stageIn) {

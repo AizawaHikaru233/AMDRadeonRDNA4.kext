@@ -239,8 +239,13 @@ INLINE uint10 boxes(guint *as, unsigned node, Ray r, float far)
 	return __builtin_amdgcn_image_bvh8_intersect_ray((unsigned long)as >> 3, far, 0xff, (float3) { r.ox, r.oy, r.oz }, (float3) { r.dx, r.dy, r.dz }, node, all, &o, &d);
 }
 
+// The lane's place on the card's own stack (cardStack) in words, or kRtNone: this shader has none (air2amdgpu.cpp: linkRayQueries)
+extern __attribute__((const)) unsigned rdna4_ray_stack(void);
+enum { kRtCardStack = RDNA4_MTLC_RAY_STACK };
+enum { kRtPrimitives, kRtInstances, kRtLevels };   // which of its two a walk uses: a primitive structure's, one over instances; of several levels: neither
+
 // far: how far the walk looks at its start, the ray's end or the nearest hit so far
-INLINE void startWalk(RtWalk *w, float far)
+INLINE void startWalk(RtWalk *w, float far, int which)
 {
 	w->node = w->top = kRtRoot;
 	w->last = w->box = w->inner = w->outside = kRtNone;
@@ -248,6 +253,8 @@ INLINE void startWalk(RtWalk *w, float far)
 	w->far = w->first = far;
 	for (int i = 0; i < kRtStack; i++)
 		w->stack[i] = kRtNone;
+	if (which != kRtLevels && rdna4_ray_stack() != kRtNone)
+		w->held = (rdna4_ray_stack() + which * 32 * kRtCardStack) << 15;
 }
 
 INLINE unsigned pop(RtWalk *w)
@@ -332,6 +339,72 @@ INLINE unsigned nextLeaf(guint *as, Ray r, float best, int inner, RtWalk *w)
 	}
 }
 
+// ---- the same walk with the card's own stack: in the threadgroup's memory, kRtCardStack nodes of each walk for every lane
+typedef unsigned uint2 __attribute__((ext_vector_type(2)));
+typedef unsigned uint8 __attribute__((ext_vector_type(8)));
+enum { kRtCardEmpty = 0xfffffffe, kRtCardSkip = 0xfffffff9, kRtCardHeld = 31, kRtCardOver = 1u << 30 };
+
+// Pushes the nodes after `after` among `met` (kRtNone: all) but for the first of them, which it gives; without any, the next one popped: kRtCardEmpty
+// if there is none, kRtNone if it fell off the stack's end
+INLINE unsigned cardStack(RtWalk *w, unsigned after, uint8 met)
+{
+	const uint2 r = __builtin_amdgcn_ds_bvh_stack_push8_pop1_rtn(w->held, after, met, kRtCardStack);
+	w->held = r.y;
+	return r.x;
+}
+
+// nextLeaf with it. held: the stack's address, its low bits how many nodes it has; outside: how many of them are not below `inner`
+INLINE unsigned nextLeafCard(guint *as, Ray r, float best, int inner, RtWalk *w)
+{
+	for (;;) {
+		unsigned after = kRtNone, n = w->node;
+		if (n == kRtCardEmpty)
+			return kRtNone;
+		if (n == kRtNone) {
+			after = w->last;
+			if (after == w->top)
+				return kRtNone;
+			if (inner && after == w->inner)
+				leaveInner(w);
+			n = after & 4 ? as[(after >> 3) * 16 + 2] : w->box;
+			if (n == kRtNone)
+				return kRtNone;
+		} else if (inner && w->inner != kRtNone && (w->held & kRtCardHeld) < w->outside) {
+			leaveInner(w);
+		}
+		w->last = n;
+		if (!(n & 4)) {
+			w->node = cardStack(w, kRtNone, (uint8)kRtCardSkip);
+			return n;
+		}
+		w->box = n;
+		if (after == kRtNone && !(w->held & (kRtCardHeld | kRtCardOver))) {
+			w->top = n;
+			w->far = w->first = best;
+			w->inner = kRtNone;
+		} else if (inner && after == kRtNone && w->inner == kRtNone && best < w->far) {
+			w->inner = n;
+			w->outside = w->held & kRtCardHeld;
+			w->far = best;
+		}
+		const uint10 met = boxes(as, n, r, w->far);
+		const unsigned held = w->held & kRtCardHeld;
+		w->node = cardStack(w, after, met.s01234567);
+		if (inner && w->inner != kRtNone && (w->held & kRtCardHeld) == kRtCardStack - 1) {   // full: what fell off its end was outside of `inner`
+			unsigned more = held;
+			for (int i = 1; i < 8; i++)
+				more += met[i] != kRtNone;
+			const unsigned lost = more - (kRtCardStack - 1);
+			w->outside = more <= kRtCardStack - 1 ? w->outside : w->outside > lost ? w->outside - lost : 0;
+		}
+	}
+}
+
+INLINE unsigned nextPrimitives(guint *as, Ray r, float best, RtWalk *w)
+{
+	return rdna4_ray_stack() != kRtNone ? nextLeafCard(as, r, best, 1, w) : nextLeaf(as, r, best, 1, w);
+}
+
 INLINE gfloat4 *leafAt(guint *as, unsigned leaf) { return (gfloat4 *)(as + (leaf >> 3) * 16); }
 
 // The closest triangle (the first with kRtAny) of a primitive structure, in the lanes rdna4_rt_intersect gives. Boxes are an intersection
@@ -347,8 +420,8 @@ INLINE float16 primitive(Ray ray, float tmin, float tmax, guint *as, unsigned ho
 		return r;
 	float best = tmax;
 	RtWalk w;
-	startWalk(&w, tmax);
-	for (unsigned leaf; (leaf = nextLeaf(as, ray, best, 1, &w)) != kRtNone;) {
+	startWalk(&w, tmax, kRtPrimitives);
+	for (unsigned leaf; (leaf = nextPrimitives(as, ray, best, &w)) != kRtNone;) {
 		unsigned flags;
 		gfloat4 *tri = leafAt(as, leaf);
 		do {
@@ -445,7 +518,8 @@ INLINE unsigned nextInstance(guint *as, Ray ray, float best, unsigned mask, unsi
 	for (;;) {
 		unsigned i = *next;
 		if (tree) {
-			const unsigned leaf = nextLeaf(as + tree - kRtNodeBytes / 4, ray, best, 0, w);
+			guint *over = as + tree - kRtNodeBytes / 4;
+			const unsigned leaf = !deep && rdna4_ray_stack() != kRtNone ? nextLeafCard(over, ray, best, 0, w) : nextLeaf(over, ray, best, 0, w);
 			if (leaf == kRtNone)
 				return kRtNone;
 			i = as[list + leaf / (kRtNodeBytes / 8)];
@@ -476,7 +550,7 @@ float16 rdna4_rt_intersect(float ox, float oy, float oz, float dx, float dy, flo
 	float best = tmax;
 	unsigned next = 0;
 	RtWalk w;
-	startWalk(&w, tmax);
+	startWalk(&w, tmax, kRtInstances);
 	for (unsigned i; (i = nextInstance(as, ray, best, mask, how, time, 0, &next, &w)) != kRtNone;) {
 		guint *rec = recordAt(as, i);
 		const unsigned long at = recordOf(rec);
@@ -517,8 +591,8 @@ void rdna4_rq_reset(Query *q, float ox, float oy, float oz, float dx, float dy, 
 	q->next = q->options = q->at = 0;
 	q->time = time;
 	q->level = kRtNone;
-	startWalk(&q->walk, tmax);
-	startWalk(&q->instances, tmax);
+	startWalk(&q->walk, tmax, kRtPrimitives);
+	startWalk(&q->instances, tmax, kRtInstances);
 	q->done = !isRay((Ray) { ox, oy, oz, dx, dy, dz }, tmin, tmax);
 }
 
@@ -552,7 +626,7 @@ INLINE int enter(Query *q)
 	q->o[0] = r.ox, q->o[1] = r.oy, q->o[2] = r.oz;
 	q->d[0] = r.dx, q->d[1] = r.dy, q->d[2] = r.dz;
 	q->at = 0;
-	startWalk(&q->walk, q->committed.distance);
+	startWalk(&q->walk, q->committed.distance, kRtPrimitives);
 	return blas != 0;
 }
 
@@ -566,7 +640,7 @@ INLINE void startLevel(Level *l, guint *as, unsigned options, Ray r, float far)
 	l->options = options;
 	l->ray[0] = r.ox, l->ray[1] = r.oy, l->ray[2] = r.oz, l->ray[3] = r.dx, l->ray[4] = r.dy, l->ray[5] = r.dz;
 	RtWalk w;
-	startWalk(&w, far);
+	startWalk(&w, far, kRtLevels);
 	l->walk = w;
 }
 
@@ -613,7 +687,7 @@ INLINE int enterLevels(Query *q, unsigned levels)
 		q->o[0] = r.ox, q->o[1] = r.oy, q->o[2] = r.oz;
 		q->d[0] = r.dx, q->d[1] = r.dy, q->d[2] = r.dz;
 		q->at = 0;
-		startWalk(&q->walk, q->committed.distance);
+		startWalk(&q->walk, q->committed.distance, kRtPrimitives);
 		return 1;
 	}
 }
@@ -638,7 +712,7 @@ INLINE int next(Query *q, unsigned levels)
 
 		while (keys.there) {
 			if (!q->at) {
-				const unsigned leaf = nextLeaf(as, ray, q->committed.distance, 1, &q->walk);
+				const unsigned leaf = nextPrimitives(as, ray, q->committed.distance, &q->walk);
 				if (leaf == kRtNone)
 					break;
 				q->at = (leaf >> 3) * 4;

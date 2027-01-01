@@ -463,5 +463,36 @@ LL
 check yield ok
 grep -q agx3 "$T/yield.out" && echo "translator-test: FAIL: yield: still a call" && fail=1
 
+# two ray queries one after the other have their way on the card's stack; while one is between the other's steps, neither has
+query='%struct.q = type opaque
+declare ptr @air.allocate_intersection_query.triangle_data()
+declare void @air.deallocate_intersection_query.triangle_data(ptr)
+declare void @air.reset_intersection_query.triangle_data(ptr, <3 x float>, <3 x float>, float, float, ptr addrspace(1), i32, i32, i32, i32, i32, i32, i32, i32, i32, i1)
+declare i1 @air.next_intersection_query.triangle_data(ptr)
+declare float @air.get_committed_distance_intersection_query.triangle_data(ptr)
+define internal float @f(float %x) {
+  %i = bitcast float %x to i32
+  %l = zext i32 %i to i64
+  %s = inttoptr i64 %l to ptr addrspace(1)
+  %v = insertelement <3 x float> zeroinitializer, float %x, i64 0'
+made() { echo "  %$1 = call ptr @air.allocate_intersection_query.triangle_data()
+  call void @air.reset_intersection_query.triangle_data(ptr %$1, <3 x float> %v, <3 x float> %v, float 0.0, float 1.0, ptr addrspace(1) %s, i32 0, i32 0, i32 0, i32 0, i32 0, i32 3, i32 -1, i32 -1, i32 0, i1 false)"; }
+walked() { echo "  %n$1 = call i1 @air.next_intersection_query.triangle_data(ptr %$1)
+  %d$1 = call float @air.get_committed_distance_intersection_query.triangle_data(ptr %$1)
+  call void @air.deallocate_intersection_query.triangle_data(ptr %$1)"; }
+sum='  %y = fadd float %da, %db
+  ret float %y
+}'
+kernel apart 3< <(echo "$query"; made a; walked a; made b; walked b; echo "$sum")
+kernel together 3< <(echo "$query"; made a; made b; walked a; walked b; echo "$sum")
+export RDNA4_AIR2AMDGPU_RAYSTACK=1
+check apart ok
+check together ok
+unset RDNA4_AIR2AMDGPU_RAYSTACK
+if [ -x "$OBJDUMP" ]; then
+	"$OBJDUMP" -d --mcpu=gfx1201 "$T/apart.out" 2> /dev/null | grep -q ds_bvh_stack || { echo "translator-test: FAIL: apart: not on the card's stack"; fail=1; }
+	"$OBJDUMP" -d --mcpu=gfx1201 "$T/together.out" 2> /dev/null | grep -q ds_bvh_stack && echo "translator-test: FAIL: together: both on one stack" && fail=1
+fi
+
 [ $fail = 0 ] && echo "translator-test: ok"
 exit $fail

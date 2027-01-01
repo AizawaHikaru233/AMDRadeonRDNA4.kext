@@ -7324,6 +7324,7 @@ static NSError *translateFunctionNow(id<MTLFunction> function, NSArray<id<MTLFun
 		{ "RDNA4_ALLOW_SCRATCH", env & 2 ? "1" : NULL },   // (translatorEnv)
 		{ "RDNA4_AIR2AMDGPU_ALPHA", letters.empty() ? NULL : letters.c_str() },
 		{ "RDNA4_AIR2AMDGPU_GROUPS", alpha & kLargeGroups ? NULL : "512" },
+		{ "RDNA4_AIR2AMDGPU_RAYSTACK", alpha & kLargeGroups ? NULL : "1" },
 		{ "RDNA4_AIR2AMDGPU_CHECK", alpha & kChecked ? "1" : NULL },
 	};
 	std::string request;
@@ -7719,6 +7720,7 @@ enum RDNA4IndexKind { kIndexTriSeq = 1, kIndexQuadSeq = 2, kIndexTri16 = 4, kInd
 @property BOOL supportIndirectCommandBuffers;   // as its descriptor asked (any can be replayed: RDNA4MTLIndirectCommandBuffer)
 @property MTLSize requiredThreadsPerThreadgroup;   // as its descriptor asked, 0: any
 @property (nonatomic) NSUInteger maxTotalThreadsPerThreadgroup;   // as its descriptor or function says, else 1024
+@property (readonly) BOOL rayStack;              // RDNA4_MTLC_RAY_STACK_BIT
 @property (readonly) NSUInteger mostThreads;    // the largest group whose registers fit a CU at once: a larger one never starts
 - (RDNA4MTLComputePipeline *)forLargeGroups;    // the same kernel for groups past mostThreads, nil: none
 @property (readonly) const RDNA4StageInput *stageInput;   // NULL: its kernel has no [[stage_in]], [[grid_size]] or [[grid_origin]]
@@ -7956,7 +7958,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 {
 	const rdna4_program_t &p = _ringLoaded ? _ringProgram : _program;
 	const uint32_t wide = p.properties >> 10 & 1 ? 1 : 2, granules = (((p.rsrc1 & 63) + 1) * 8 + 23) / 24;
-	return MIN(1536 / 24 / granules, 16u) * 32 * wide * (p.rsrc1 >> 29 & 1 ? 4 : 2);
+	return MIN(MIN(1536 / 24 / granules, 16u) * 32 * wide * (p.rsrc1 >> 29 & 1 ? 4 : 2), _rayStack ? RDNA4_MTLC_RAY_STACK_GROUP : ~0u);
 }
 
 - (RDNA4MTLComputePipeline *)forLargeGroups
@@ -8040,7 +8042,7 @@ static std::vector<__unsafe_unretained RDNA4MTLComputePipeline *> &gLoadedComput
 			memcpy(note, (const uint8_t *)elf.bytes + elf.length - 4 * words, sizeof note);
 		if (note[0] != RDNA4_MTLC_KERNEL_TEXTURES || note[2] != (words == 4 ? RDNA4_MTLC_WRITTEN : words == 4 + RDNA4_MTLC_MESH_WORDS ? RDNA4_MTLC_MESH : RDNA4_MTLC_STAGE_IN))
 			continue;
-		_textures = MIN(MAX(note[1] & 0xffff, 16u), RDNA4_MTLC_MAX_TEXTURES), _textureHandles = note[1] >> 31, _maxTotalThreadsPerThreadgroup = note[1] >> 16 & 0x7ff;
+		_textures = MIN(MAX(note[1] & 0x7fff, 16u), RDNA4_MTLC_MAX_TEXTURES), _textureHandles = note[1] >> 31, _rayStack = (note[1] & RDNA4_MTLC_RAY_STACK_BIT) != 0, _maxTotalThreadsPerThreadgroup = note[1] >> 16 & 0x7ff;
 		break;
 	}
 	// the kernel's symbol: its name cut at 63 bytes (air2amdgpu.cpp; RDNA4_MAX_NAME)
@@ -11229,16 +11231,26 @@ static NSError *runRereading(RDNA4MTLDevice *device, RDNA4MTLComputePipeline *pi
 		__unsafe_unretained RDNA4MTLComputePipeline *pipeline = _pipeline;
 		// the textures and samplers: a table of their own (T# n at RDNA4_MTLC_TABLE_TEXTURES + 32 n, S# n at RDNA4_MTLC_TABLE_SAMPLERS + 16 n), its
 		// address after the sizes in the kernargs (air2amdgpu.cpp); shadowed IOSurfaces copied in before the dispatch
-		const uint32_t staticLds = _groupMask ? (uint32_t)pipeline.staticThreadgroupMemoryLength : 0;
-		uint32_t dynamicLds = 0;
+		const uint32_t ownLds = (uint32_t)pipeline.staticThreadgroupMemoryLength;
+		const uint32_t staticLds = pipeline.rayStack ? ((ownLds + 15u) & ~15u) + (uint32_t)(inGroup + 31) / 32 * RDNA4_MTLC_RAY_STACK_BYTES : ownLds;   // (the kernel's own and the rays')
+		uint32_t endLds = staticLds;
 		if (_groupMask) {
 			uint32_t off = (staticLds + 15u) & ~15u;
 			for (int i = 0; i < 16; i++)
 				if (_groupMask & (1u << i))
 					off = (off + _groupLengths[i] + 15u) & ~15u;
-			dynamicLds = off > staticLds ? off - staticLds : 0;
+			endLds = MAX(endLds, off);
 		}
-		step->dynamicLdsBytes = dynamicLds;
+		if (pipeline.rayStack && endLds > RDNA4_MAX_LDS) {   // no room for the rays' stack: the code without it
+			RDNA4MTLComputePipeline *const asked = _pipeline, *const large = [asked forLargeGroups];
+			if (!large)
+				return;
+			[self setComputePipelineState:large];
+			[self record:groups groupSize:groupSize grid:grid];
+			_pipeline = asked;
+			return;
+		}
+		step->dynamicLdsBytes = endLds - ownLds;
 		const uint32_t textures = pipeline.textures, tableTextures = textures | (pipeline.textureHandles ? 1u << 31 : 0);
 		if (_tableDirty || (_groupMask && _cachedStaticLds != staticLds) || _cachedTextures != tableTextures) {
 			NSMutableArray<RDNA4MTLTexture *> *shadowed = nil, *kernelTextures = nil;

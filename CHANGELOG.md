@@ -22,6 +22,12 @@ otherwise). The newest version is on top. How versions and branches work is in `
   the wrong field and wrote them all at the top left, so the covers in the Games app were black and green (issue 208). Pictures of an odd
   width or height also lost their last column or row. `test/video/heic-layer.m`: 0 of 10 wrong on the RX 9070 XT, macOS Tahoe 26.6.2, 8 and
   10 bits; HEVC videos decode to the same bytes as before.
+- **Faster ray tracing in kernels.** The way through an acceleration structure is kept on the card's own traversal stack, in threadgroup memory,
+  where it took registers and many instructions. `test/ray-bench.m` on the RX 9070 XT, macOS Tahoe 26.6.2: 7 to 21 % more rays a second in
+  23 of 24 cases, with the same hits (random rays at 2000 instances: 656 -> 769 million/s); the other one, camera rays at 10 instances by a
+  query that takes any hit, has 5 % fewer. Kernels with two queries under way at once, groups of
+  more than 512 threads and drawing stages walk as before. Against the CPU in 2,400 random scenes, 2 of 614,400 rays differ, the same two as
+  before; `test/ray-stack-probe.m`: 0 wrong beside a kernel's own threadgroup memory.
 - **Vision and Core ML networks run on the card.** Apple's Espresso, which runs the networks of Vision and of some Core ML models, asks for its
   shader library by a URL without `file:`; the driver refused that, so every network fell back to the CPU, or failed where an app asked for
   the GPU (Core Image's person segmentation gave black). The path alone counts now, as on an M5, and a library that is not there gives

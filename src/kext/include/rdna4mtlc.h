@@ -80,8 +80,15 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
  * where the kernel takes a texture past 15: textures 16-127's T#s, then, where an array of them goes past 15, textures 0-127's handles
  * (the addresses of their T#s), which an array is a pointer into. After such a kernel's code object, before the words below it:
  * {RDNA4_MTLC_KERNEL_TEXTURES, the textures (its highest index + 1) | its max_total_threads_per_threadgroup << 16 | bit 31: it reads the
- * handles}, after a kernel that says that maximum too. */
+ * handles | bit 15: RDNA4_MTLC_RAY_STACK}, after a kernel that says that maximum or has that bit too. */
 #define RDNA4_MTLC_KERNEL_TEXTURES 0x5845544bu   /* 'KTEX' */
+/* The kernel's ray queries keep their way on the card's traversal stack: right after its own threadgroup memory (to the next 16 bytes), before its
+ * threadgroup buffers, each wave of 32 of a group has RDNA4_MTLC_RAY_STACK_BYTES (32 lanes, two walks, RDNA4_MTLC_RAY_STACK words). Groups of up
+ * to RDNA4_MTLC_RAY_STACK_GROUP threads. Only for a driver that sets RDNA4_AIR2AMDGPU_RAYSTACK. */
+#define RDNA4_MTLC_RAY_STACK_BIT (1u << 15)
+#define RDNA4_MTLC_RAY_STACK 8u
+#define RDNA4_MTLC_RAY_STACK_BYTES (32u * 2u * RDNA4_MTLC_RAY_STACK * 4u)
+#define RDNA4_MTLC_RAY_STACK_GROUP 512u
 #define RDNA4_MTLC_KERNEL_TEXTURE_AT(n) ((n) < 16 ? RDNA4_MTLC_TABLE_TEXTURES + 32u * (n) : 0x400u + 32u * ((n) - 16))
 #define RDNA4_MTLC_KERNEL_TEXTURE_HANDLES 0x1200u
 #define RDNA4_MTLC_KERNEL_TABLE_BYTES 0x1600u

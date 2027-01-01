@@ -186,6 +186,12 @@ opacity modes, copies and compaction (`rtquery.h` has what a query keeps; `test/
 Metal leaves open, as an M5 has it: without a function table an intersector takes every triangle as opaque, whatever its geometry or
 `force_opacity` say, and passes boxes over; an instance's counterclockwise option does not turn a counterclockwise ray back.
 
+Since 2027-01-01 a kernel's rays keep their way down the tree on the card's own traversal stack (`ds_bvh_stack_push8_pop1_rtn`), mostly 7 to
+21 % faster than in registers: 8 nodes of each of two walks for every lane, in the group's threadgroup memory right after the kernel's own. What
+falls off its end is found again through the nodes' parents, as before. The translator (`oneRayAtATime`) leaves it to kernels that never have
+two queries under way, and the driver to groups of up to 512 threads with room for it; the others, queries over several levels and all
+drawing stages keep the way in registers. `RDNA4_AIR2AMDGPU_RAYSTACK=0` turns it off (with `RDNA4_SHADER_CACHE=0`).
+
 Intersection function tables, also 2026-12-26: an intersection that has a table becomes a query's loop in the translator
 (`lowerIntersectionTables`), with a switch over the pipeline's linked functions, all of them inlined, so there are no calls on the card. A
 table is memory: `src/kext/include/rdna4mtlc.h` has its layout. Where it has no function a triangle is hit and a box is not, as on an M5.
