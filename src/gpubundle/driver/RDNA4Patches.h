@@ -42,9 +42,10 @@ struct Cutter {
 		// (the reference's winding is meant with v down, Metal's with v up)
 		tess.Init(modes[k.partition & 3], k.counterClockwise ? PIPE_TESSELLATOR_OUTPUT_TRIANGLE_CW : PIPE_TESSELLATOR_OUTPUT_TRIANGLE_CCW);
 	}
-	// One more patch: its factors, its patch_id, its instance less the draw's base. False: more patches than a draw's
+	// One more patch: its factors, its patch_id, its instance less the draw's base, its place among the patches (a fragment function's
+	// [[primitive_id]], which an index buffer does not change). False: more patches than a draw's
 	// vertices can name, or more than 256 MB of indices.
-	bool add(const __fp16 *halves, uint32_t id, uint32_t instance)
+	bool add(const __fp16 *halves, uint32_t id, uint32_t instance, uint32_t place)
 	{
 		std::array<float, 6> f = {};
 		for (uint32_t k = 0; k < kind.factors(); k++) {
@@ -71,7 +72,7 @@ struct Cutter {
 		const uint32_t slot = (uint32_t)made.records.size();
 		if (slot >> (32 - RDNA4_MTLC_PATCH_POINT_BITS) || made.indices.size() + s.indices.size() > (64u << 20))
 			return false;
-		made.records.push_back({ s.first, id, instance, 0 });
+		made.records.push_back({ s.first, id, instance, place });
 		for (int n : s.indices)
 			made.indices.push_back(slot << RDNA4_MTLC_PATCH_POINT_BITS | (uint32_t)n);
 		return true;

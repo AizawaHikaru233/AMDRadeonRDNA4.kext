@@ -5,6 +5,13 @@ otherwise). The newest version is on top. How versions and branches work is in `
 
 ## After 0.6.0 (on `next`, no number yet)
 
+- **Less used parts of Metal 3 compared with an M5**, with random scenes, files, videos and pictures drawn on both: vertex amplification, layered
+  drawing, several viewports, own sample positions, multisample resolves, tessellation, mesh and object shaders, Metal's fast file loading, video
+  pixel conversion, SceneKit's particles. Two faults found, both fixed:
+  - A fragment function that reads `[[viewport_array_index]]` or `[[render_target_array_index]]` made the driver draw the triangles viewport by viewport, so
+    where viewports overlap a wrong one could end up on top. The vertex function's choice now reaches it with the other values, in one draw.
+  - `[[primitive_id]]` of a tessellated patch followed the patch index buffer. It is the patch's place in the draw; only `[[patch_id]]` follows the buffer.
+  `test/primitive-place-probe.m`: 4 of 6 cases wrong before on the RX 9070 XT, macOS Tahoe 26.6.2, none now.
 - **MetalFX compared with an M5.** Both upscale the same moving scene; the picture is as near to the true one on the card (AMD FSR) as on the M5, a
   little nearer in motion, less near in a still scene (35.3 dB against 38.0). What was different and is not now: a new temporal scaler's settings (motion
   scale, reversed depth, reset), which a game may rely on without setting them; `preExposure`, which did nothing; the spatial scaler refused two different formats,

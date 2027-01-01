@@ -129,15 +129,16 @@ static inline uint32_t rdna4_mtlc_table_tag(uint32_t tag, const char *name)
 /* The vertex stage's u64 address of a drawPatches' block, for a post-tessellation function (its RGFX blob's "TESS" record). 0xd18 of the state
  * page. The block: {u64 address of the control points' indices, u32 their bytes (0: none), u32 control points a patch, u64 address of the
  * points, u64 address of the patches}; a point is {float u, v}, a patch {u32 its first point, u32 patch_id, u32 its instance, less the draw's
- * base instance, u32 0}. The draw's vertices are patch << RDNA4_MTLC_PATCH_POINT_BITS | point (65 x 65 at most). */
+ * base instance, u32 its place in the draw, from the first patch's on}. The draw's vertices are patch << RDNA4_MTLC_PATCH_POINT_BITS | point
+ * (65 x 65 at most). */
 #define RDNA4_MTLC_TABLE_PATCHES (0xd18u - 0x400u)
 #define RDNA4_MTLC_PATCH_POINT_BITS 13
 /* The fragment stage's u64 sample positions, for get_sample_position: a byte a sample, signed 4-bit x and y in 1/16 pixel from the centre
  * (PA_SC_AA_SAMPLE_LOCS_PIXEL_*_0 and _1). 0xd28 of the state page. The PV host leaves it 0: the centre. */
 #define RDNA4_MTLC_TABLE_SAMPLE_POSITIONS (0xd28u - 0x800u)
 /* Both stages': of the state page (the vertex stage's table is at 0x400 of it, the fragment stage's at 0x800), the u32 view of a vertex
- * amplified draw, run once for each: its [[amplification_id]] | the views << 16; then the layer and the viewport it goes into, for a fragment
- * function that reads them. The PV host leaves them 0. */
+ * amplified draw, run once for each: its [[amplification_id]] | the views << 16; then what its mapping adds to the layer and the viewport, for a
+ * fragment function that reads them. The PV host leaves them 0. */
 #define RDNA4_MTLC_STATE_VIEW 0xd30u
 #define RDNA4_MTLC_STATE_INTO 0xd34u /* u32 layer, u32 viewport */
 /* The u64 address of the command buffer's log, for shaders that write one (os_log), 0: none. Of the state page for a draw's stages, of a

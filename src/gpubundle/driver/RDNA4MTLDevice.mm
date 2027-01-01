@@ -8253,8 +8253,7 @@ enum { kMaxBufferIndex = 31, kTableBuffers = 31 };   // a stage's table holds bu
 // the arguments as text} (reflection), {"SCRT", u32 its bytes of scratch a lane} for a shader that uses scratch (older translations
 // have none: drawn as if it fits the ring), {"TESS", corners | control points << 8} for a post-tessellation one, and last {"ROGS", u32 the code's dword} for a fragment shader with raster order groups.
 enum { kRgfxMagic = 0x58464752u, kHead = 8, kTxrd = 0x44525854u, kTxwr = 0x52575854u, kPosm = 0x4d534f50u, kScrt = 0x54524353u,
-       kMrts = 0x5354524du, kArgr = 0x52475241u, kRogs = 0x53474f52u, kPsfl = 0x4c465350u, kTess = 0x53534554u,
-       kPlce = 0x45434c50u };
+       kMrts = 0x5354524du, kArgr = 0x52475241u, kRogs = 0x53474f52u, kPsfl = 0x4c465350u, kTess = 0x53534554u };
 
 enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 
@@ -8284,7 +8283,6 @@ enum { kViews = 8 };   // the most views a draw is amplified to, as an M5
 // write, by its header, among them: zeros); 0: to target 0 only
 @property (readonly, direct) uint32_t mrtExports;
 // the fragment function has raster order groups (its blob's ROGS record): run once a pixel and primitive, overlapping ones in their order
-@property (readonly, direct) BOOL readsPlace;            // the fragment code reads the layer or viewport it is drawn into (the blob's PLCE record)
 @property (readonly, direct) BOOL rasterOrdered;
 @property (readonly, direct) BOOL wave64;                // the fragment code is for waves of 64 pixels (the blob's PSFL record)
 @property (readonly, direct) BOOL keepsPixels;           // the fragment code never discards a pixel nor writes memory (the same record)
@@ -9300,7 +9298,6 @@ static BOOL readsPrimitiveId(NSData *blob)
 	MTLPixelFormat _formats[8];
 	uint32_t _textures[2], _posm[2];   // _posm: 0 or 1 + the attribute, the buffer
 	uint32_t _scratchBytes;
-	BOOL _readsPlace;
 	BOOL _rasterOrdered, _wave64, _keepsPixels, _perSample, _masksSamples, _givesStencil, _alphaInZ, _onlyDiscards, _testsEarly, _storesMemory;
 	patches::Kind _tessellation;
 	uint32_t _waitAt;                  // the dword of the fragment code that is its s_wait_event
@@ -9593,8 +9590,6 @@ static BOOL integerFormat(MTLPixelFormat f)
 		}
 		if (next && (const uint8_t *)(next + 2) <= end && next[0] == kScrt)
 			_scratchBytes = MAX(_scratchBytes, next[1]), next += 2;
-		if (k && next && (const uint8_t *)(next + 2) <= end && next[0] == kPlce)
-			_readsPlace = YES, next += 2;
 		if (!k && next && (const uint8_t *)(next + 2) <= end && next[0] == kTess) {
 			const MTLTessellationControlPointIndexType type = desc.tessellationControlPointIndexType;
 			_tessellation = { .corners = next[1] & 0xff, .points = next[1] >> 8, .partition = (uint32_t)desc.tessellationPartitionMode,
@@ -9709,7 +9704,6 @@ static BOOL integerFormat(MTLPixelFormat f)
 - (uint32_t)views { return _views; }
 - (uint32_t)scratchBytes { return _scratchBytes; }
 - (BOOL)rasterOrdered { return _rasterOrdered; }
-- (BOOL)readsPlace { return _readsPlace; }
 - (BOOL)wave64 { return _wave64; }
 - (BOOL)keepsPixels { return _keepsPixels; }
 - (BOOL)perSample { return _perSample; }
@@ -11900,7 +11894,7 @@ static NSError *cutPatches(RDNA4MTLDevice *device, RDNA4MTLCommandBuffer *cb, Pa
 		if (NSError *why = read(p.factors, p.factorsGpu, at, halves.data(), each * bytes, @"tessellation factors"))
 			return why;
 		for (NSUInteger k = 0; k < p.count; k++)
-			if (!cutter.add(&halves[kind.perPatch() ? k * kind.factors() : 0], indexed ? ids[k] : (uint32_t)(p.start + k), (uint32_t)i))
+			if (!cutter.add(&halves[kind.perPatch() ? k * kind.factors() : 0], indexed ? ids[k] : (uint32_t)(p.start + k), (uint32_t)i, (uint32_t)(p.start + k)))
 				return rdna4Error(@"more patches than a draw can have", 0);
 	}
 	const patches::Made &made = cutter.made;
@@ -13615,12 +13609,14 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 			// them, layers that are not slices the same distance apart (multisampled ones, a depth of fewer slices, stand-ins of one level)
 			// and a fragment shader that may read its target (framebuffer fetch), which is one layer's image. ponytail: that one is told by
 			// the header's bit for writing memory too, so a layered draw whose fragments write buffers is a draw a layer still. Nor a view of an
-			// amplified draw whose mapping moves it to another layer or viewport, nor a fragment function that asks which it is drawn into
-			// (STATE_INTO, the draw's), nor layers of a shader that exports several attachments where those cannot be drawn at once
+			// amplified draw whose mapping moves it to another layer or viewport, nor layers of a shader that exports several attachments where
+			// those cannot be drawn at once. Layers that cannot be one draw are one each, of every viewport: its primitives keep their order
 			static const BOOL layerDraws = !getenv("RDNA4_LAYERDRAWS") || atoi(getenv("RDNA4_LAYERDRAWS"));
 			RDNA4Several several;
-			bool atOnce = layerDraws && (layers || !viewports.empty()) && (pipeline.vs[7] >> 19 & 1) && !(layers && (pipeline.ps[7] >> 17 & 1)) &&
-			              !layerFrom && !viewportFrom && !pipeline.readsPlace;
+			bool atOnce = layerDraws && (layers || !viewports.empty()) && (pipeline.vs[7] >> 19 & 1) &&
+			              !layerFrom && !viewportFrom;
+			const bool viewportsAtOnce = atOnce && !viewports.empty();
+			atOnce = atOnce && !(layers && (pipeline.ps[7] >> 17 & 1));
 			if (atOnce && layers) {
 				auto apart = [&](NSArray<RDNA4MTLTexture *> *of, bool stencil) {   // the depth block's slices: as many bytes as its levels take
 					RDNA4MTLTexture *first = of.firstObject;
@@ -13644,9 +13640,9 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 					atOnce = allAtOnce(layerTarget(dd.attachment, 0, target), beside);
 				}
 			}
-			if (atOnce)
-				several.layers = (uint32_t)layers, several.viewports = (uint32_t)viewports.size();
-			for (size_t v = 0; v < viewports.size() && atOnce; v++) {
+			if (atOnce || viewportsAtOnce)
+				several.layers = atOnce ? (uint32_t)layers : 0, several.viewports = (uint32_t)viewports.size();
+			for (size_t v = 0; v < viewports.size() && viewportsAtOnce; v++) {
 				const MTLViewport &from = viewports[v];
 				auto &to = several.viewport[v];
 				to = { { (float)from.originX, (float)from.originY, (float)from.width, (float)from.height }, { (float)from.znear, (float)from.zfar } };
@@ -13656,18 +13652,18 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 				else
 					memcpy(to.scissor, v ? several.viewport[v - 1].scissor : dd.scissor, sizeof to.scissor);
 			}
-			dd.several = atOnce ? &several : NULL;
+			dd.several = atOnce || viewportsAtOnce ? &several : NULL;
 
 			const uint64_t t0 = drawUs();
 			const uint64_t visibility = dd.visibility;
 			uint8_t *const visibilityBegun = dd.visibilityBegun;
 			const NSUInteger runs = MAX(layers, (NSUInteger)1);
-			for (NSUInteger run = 0; run < (dd.several ? 1 : runs * MAX(viewports.size(), (size_t)1)) && !why; run++) {
+			for (NSUInteger run = 0; run < (atOnce ? 1 : viewportsAtOnce ? runs : runs * MAX(viewports.size(), (size_t)1)) && !why; run++) {
 				const NSUInteger l = run % runs, v = run / runs;
 				// (a view's mapping adds to what the function picked, 0 if nothing)
 				if ((layers && (picksLayer ? l < layerFrom : l != layerFrom)) || (!viewports.empty() && (picksViewport ? v < viewportFrom : v != viewportFrom)))
 					continue;
-				dd.into[0] = (uint32_t)l, dd.into[1] = (uint32_t)v;
+				dd.into[0] = (uint32_t)layerFrom, dd.into[1] = (uint32_t)viewportFrom;
 				dd.visibility = visibility ? visibility + run * kVisibilityRecord : 0;
 				dd.visibilityBegun = visibility ? visibilityBegun + run : NULL;
 				dd.layer = layers && picksLayer ? (uint32_t)(l - layerFrom) + 1 : 0;
@@ -13686,7 +13682,7 @@ static NSError *countOnCpu(RDNA4MTLDevice *device, id<MTLBuffer> results, const 
 					}
 				}
 				if (pipeline.vs[7] >> 19 & 1) {   // the first of them | how many there are << 16
-					dd.layer = !layers || !picksLayer ? 0 : dd.several ? several.layers << 16 : (uint32_t)(l - layerFrom) | 1u << 16;
+					dd.layer = !layers || !picksLayer ? 0 : atOnce ? several.layers << 16 : (uint32_t)(l - layerFrom) | 1u << 16;
 					dd.viewportIndex = viewports.empty() || !picksViewport ? 0 : dd.several ? several.viewports << 16 : (uint32_t)(v - viewportFrom) | 1u << 16;
 				}
 				if (dd.several && several.viewports)   // (each viewport has its own)

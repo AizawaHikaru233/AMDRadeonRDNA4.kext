@@ -5761,6 +5761,8 @@ static uint64_t shaderScratch(ArrayRef<char> object) {
 // A vertex function's name + this: the same function, which writes each primitive's number for a fragment function's [[primitive_id]] too;
 // and the name of a mesh function's own among the values between the stages.
 static const char kPrimitiveId[] = ":primitive-id";
+// The layer and the viewport that a vertex function picks, among those values as well, for a fragment function that asks where it is drawn
+static const char *const kPlace[2] = {":layer", ":viewport"};
 
 // An interpolant<T, P> argument, a pointer in AIR, as kPulledWords floats by value: the four parameters as they come from the hardware, i and j
 // at the centre and at the centroid, and at the centre i / w, j / w and 1 / w, which are linear over the screen: a place's from the centre's and
@@ -6050,7 +6052,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	};
 	int primitiveArgument = -1;   // fragment: its [[primitive_id]]
 	bool waveArgs = false;        // fragment: told its lane or how many there are: kept in waves of 32, as such kernels are
-	bool readsPlace = false;   // a fragment function's [[render_target_array_index]] or [[viewport_array_index]] (record "PLCE")
+	int placeArgument[2] = {-1, -1};   // fragment: its [[render_target_array_index]], [[viewport_array_index]]
 	for (const MDOperand &op : inputs->operands()) {
 		const auto *a = cast<MDNode>(op);
 		const unsigned index = static_cast<unsigned>(mdInt(a, 0));
@@ -6189,10 +6191,12 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			from[index] = kind == "air.threads_per_simdgroup" ? 34 : kind == "air.thread_index_in_simdgroup" ? 32 : 33;
 			waveArgs = true;
 		}
-		else if (!vertex && kind == "air.render_target_array_index")
-			from[index] = 14, readsPlace = true;
-		else if (!vertex && kind == "air.viewport_array_index")
-			from[index] = 15, readsPlace = true;
+		else if (!vertex && (kind == "air.render_target_array_index" || kind == "air.viewport_array_index")) {
+			const bool viewport = kind == "air.viewport_array_index";
+			placeArgument[viewport] = static_cast<int>(index);
+			from[index] = 400 + static_cast<int>(vars.size());
+			vars.push_back({index, fnv(kPlace[viewport]), true, 0});
+		}
 		else
 			return std::string(vertex ? "vertex" : "fragment") + " input " + kind + " is not supported yet";
 	}
@@ -6462,6 +6466,10 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		if (!vertex && e->isIntegerTy() && !v.flat)
 			return "an integer fragment input that is not flat";
 	}
+	if (exportsIndices)
+		for (const int member : {layerMember, viewportMember})
+			if (member >= 0 && vars.size() + primitiveId < RDNA4_MTLC_VALUES)
+				vars.push_back({static_cast<unsigned>(member), fnv(kPlace[member == viewportMember]), false, 0});
 	if (primitiveId && patch)   // a patch's triangles have its number
 		vars.push_back({0, fnv(kPrimitiveId), false, 0, false, true});
 
@@ -6685,7 +6693,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		Value *i = b.CreateAdd(f->getArg(kInstanceId), f->getArg(kBaseInstance));
 		return ofInstance ? b.CreateAdd(i, ofInstance) : i;
 	};
-	auto ofView = [&](int what, Type *t) {   // 12-15: which view of an amplified draw's this is, of how many; the layer and viewport it goes into
+	auto ofView = [&](int what, Type *t) {   // 12-15: which view of an amplified draw's this is, of how many; what its mapping adds to the layer and the viewport
 		const uint64_t at = (what < 14 ? RDNA4_MTLC_STATE_VIEW : RDNA4_MTLC_STATE_INTO + 4 * (what - 14)) - (vertex ? 0x400 : 0x800);
 		Value *v = b.CreateAlignedLoad(i32, b.CreateIntToPtr(b.CreateAdd(table(), b.getInt64(at)), PointerType::get(ctx, 4)), Align(4));
 		v = what == 12 ? b.CreateAnd(v, 0xffff) : what == 13 ? b.CreateBinaryIntrinsic(Intrinsic::umax, b.CreateLShr(v, 16), b.getInt32(1)) : v;
@@ -6734,6 +6742,9 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			               : from[k] >= 200 ? resource(k, RDNA4_MTLC_TEXTURE_AT(static_cast<unsigned>(from[k] - 200)), 32)
 			               : from[k] >= 100 ? buffer(static_cast<unsigned>(from[k] - 100), air->getArg(k)->getType())
 			                              : PoisonValue::get(air->getArg(k)->getType()));
+		for (int k = 0; k < 2; k++)
+			if (const int at = placeArgument[k]; at >= 0)
+				args[static_cast<unsigned>(at)] = b.CreateAdd(args[static_cast<unsigned>(at)], ofView(14 + k, air->getArg(static_cast<unsigned>(at))->getType()));
 		return b.CreateCall(air, args);
 	};
 	auto exportF32 = [&](unsigned target, Value *v4, bool vm, bool done = true) {
@@ -6801,11 +6812,11 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 		};
 		b.CreateCondBr(b.CreateICmpULT(lane, vertices), pos, afterPos);
 		b.SetInsertPoint(pos);
-		Value *vid = b.CreateAdd(f->getArg(kVertexId), f->getArg(kFirstVertex));
+		Value *vid = b.CreateAdd(f->getArg(kVertexId), f->getArg(kFirstVertex)), *patchPlaceIs = nullptr;
 		if (controlPoints)
 			if (const std::string why = defineControlPoints(); !why.empty())
 				return why;
-		if (patch) {   // which patch of the draw's and which point of it: {the patch's first point, the patch, the instance}, {u, v}
+		if (patch) {   // which patch of the draw's and which point of it: {the patch's first point, the patch, the instance, its place in the draw}, {u, v}
 			auto at = [&](uint64_t list, Value *n, uint64_t bytes, Type *t) {
 				Value *address = b.CreateAdd(ofPatches(list, b.getInt64Ty()), b.CreateMul(b.CreateZExt(n, b.getInt64Ty()), b.getInt64(bytes)));
 				return b.CreateAlignedLoad(t, b.CreateIntToPtr(address, PointerType::get(ctx, 1)), Align(4));
@@ -6813,6 +6824,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			Value *record = at(24, b.CreateLShr(vid, RDNA4_MTLC_PATCH_POINT_BITS), 16, FixedVectorType::get(i32, 4));
 			Value *point = b.CreateAnd(vid, (1u << RDNA4_MTLC_PATCH_POINT_BITS) - 1);
 			patchIs = b.CreateExtractElement(record, 1), ofInstance = b.CreateExtractElement(record, 2);
+			patchPlaceIs = b.CreateExtractElement(record, 3);
 			uv = at(16, b.CreateAdd(b.CreateExtractElement(record, uint64_t(0)), point), 8, FixedVectorType::get(f32, 2));
 		}
 		Value *r = callAir(vid);
@@ -6859,7 +6871,7 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 			exportF32(12 + k, positions[k], false, k + 1 == positions.size());
 		std::vector<Value *> values;
 		for (const Var &v : vars)
-			values.push_back(toVec4(v.primitive ? patchIs : b.CreateExtractValue(r, v.index)));
+			values.push_back(toVec4(v.primitive ? patchPlaceIs : b.CreateExtractValue(r, v.index)));
 		pos = b.GetInsertBlock();   // (an attribute may have made more blocks)
 		b.CreateBr(afterPos);
 		b.SetInsertPoint(afterPos);
@@ -7167,10 +7179,6 @@ static std::string translateShader(Module &m, Function *air, const MDNode *md, b
 	if (scratch) {
 		const uint32_t scrt[2] = {0x54524353 /* "SCRT" */, static_cast<uint32_t>(scratch)};
 		out.hsaco.append(reinterpret_cast<const char *>(scrt), sizeof(scrt));
-	}
-	if (readsPlace) {   // {"PLCE", 1}: a fragment function that reads the layer or the viewport it is drawn into: a draw for each
-		const uint32_t place[2] = {0x45434c50 /* "PLCE" */, 1};
-		out.hsaco.append(reinterpret_cast<const char *>(place), sizeof(place));
 	}
 	if (patch) {   // {"TESS", the corners of its patches | the control points it says they have << 8 (0: it does not say)}
 		const uint32_t tess[2] = {0x53534554 /* "TESS" */, (mdString(patch, 1) == "quad" ? 4u : 3u) |
