@@ -17517,6 +17517,38 @@ enum { kSlots = 512, kBatchSlots = 128 };
 enum { kCountedStep = 512, kCountedBytes = 1 << 18 };   // (countOnCard:: 512 of them, each done before the next one is made)
 enum { kArgsStep = 256, kArgsBytes = 1 << 20 };   // (whole L2 lines of 128 bytes: a line read by one dispatch holds nothing of the next one's)
 
+// A rasterization rate map. Metal leaves a GPU free to draw finer than asked, and this one draws everything at the full rate: the physical
+// pixels are the screen's, a pass with a map is drawn as one without, and shaders' decoders change nothing (air2amdgpu.cpp), whatever the
+// parameters say. ponytail: no pixel is saved; the card's own variable rate shading (PA_SC_VRS_RATE) could save their shading.
+@interface RDNA4MTLRateMap : NSObject <MTLRasterizationRateMap>
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRasterizationRateMapDescriptor *)descriptor;
+@end
+
+@implementation RDNA4MTLRateMap
+@synthesize device = _device, label = _label, screenSize = _screenSize, layerCount = _layerCount;
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRasterizationRateMapDescriptor *)descriptor
+{
+	if ((self = [super init]))
+		_device = device, _label = [descriptor.label copy], _layerCount = descriptor.layerCount,
+		_screenSize = MTLSizeMake(descriptor.screenSize.width, descriptor.screenSize.height, 1);
+	return self;
+}
+- (MTLSize)physicalGranularity { return MTLSizeMake(32, 32, 1); }   // (the M5's)
+- (MTLSizeAndAlign)parameterBufferSizeAndAlign { return { 16, 4 }; }
+- (void)copyParameterDataToBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset
+{
+	uint8_t *const at = (uint8_t *)buffer.contents;
+	if (at && buffer.length >= 16 && offset <= buffer.length - 16) {
+		memset(at + offset, 0, 16);
+		if (buffer.storageMode == MTLStorageModeManaged)
+			[buffer didModifyRange:NSMakeRange(offset, 16)];
+	}
+}
+- (MTLSize)physicalSizeForLayer:(NSUInteger)layer { return _screenSize; }
+- (MTLCoordinate2D)mapScreenToPhysicalCoordinates:(MTLCoordinate2D)at forLayer:(NSUInteger)layer { return at; }
+- (MTLCoordinate2D)mapPhysicalToScreenCoordinates:(MTLCoordinate2D)at forLayer:(NSUInteger)layer { return at; }
+@end
+
 // A fence keeps no state (VectorKit makes one: Maps, 2026-11-20). The steps of every command buffer go to the card in the order of the
 // commits, on the device's one work queue, so an update that a wait can mean is always ahead of it, and a wait waits for all that is ahead
 // of it, whichever fence it names; one that nothing has updated never hangs. What the card itself overlaps of that:
@@ -22319,6 +22351,11 @@ static id computeReflection(RDNA4MTLDevice *device, id<MTLFunction> function, MT
 }
 
 - (id<MTLFence>)newFence { return [[RDNA4MTLFence alloc] initWithDevice:self]; }
+- (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)count { return count && count <= kViews; }
+- (id<MTLRasterizationRateMap>)newRasterizationRateMapWithDescriptor:(MTLRasterizationRateMapDescriptor *)descriptor
+{
+	return [self supportsRasterizationRateMapWithLayerCount:descriptor.layerCount] ? [[RDNA4MTLRateMap alloc] initWithDevice:self descriptor:descriptor] : nil;
+}
 - (id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)descriptor error:(NSError **)error API_AVAILABLE(macos(15.0))
 {
 	if (error)

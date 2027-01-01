@@ -3714,6 +3714,8 @@ static std::string legalize(Function &k) {
 			r = arcSine(b, op == "asin", c->getArgOperand(0), !fast && !c->getType()->getScalarType()->isHalfTy());
 		} else if (op == "ldexp") {   // (x, n): x * 2^n (Dawn's, Chrome's compositor)
 			r = b.CreateIntrinsic(Intrinsic::ldexp, {c->getType(), c->getArgOperand(1)->getType()}, {c->getArgOperand(0), c->getArgOperand(1)});
+		} else if (name.starts_with("map_screen_to_physical_coordinates.") || name.starts_with("map_physical_to_screen_coordinates.")) {
+			r = c->getArgOperand(0);   // (every rate map of this driver's is the full rate: RDNA4MTLRateMap)
 		} else if (op == "clz" || op == "ctz") {   // (x, is zero poison)
 			r = b.CreateIntrinsic(op == "clz" ? Intrinsic::ctlz : Intrinsic::cttz, {c->getType()}, {c->getArgOperand(0), b.getFalse()});
 		} else if (op == "extract_bits.u" || op == "extract_bits.s") {   // (x, offset, bits): bits 0 -> 0 (SPIRV-Cross's MSL, FSR 3)
